@@ -1254,6 +1254,7 @@ async fn reconcile_operation<P: OperationProvider>(operation: Operation, provide
             }
         }
     } else if observed == Observation::Absent && operation.kind == KIND_INSTALL {
+        let _ = provider.restore(&plan).await;
         finish(
             &operation,
             STATE_FAILED,

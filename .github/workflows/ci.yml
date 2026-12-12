@@ -50,7 +50,8 @@ jobs:
                       libwayland-dev \
                       libegl1-mesa-dev \
                       patchelf \
-                      xdg-utils
+                      xdg-utils \
+                      desktop-file-utils
 
             - uses: dtolnay/rust-toolchain@stable
               with:

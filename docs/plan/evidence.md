@@ -558,3 +558,23 @@ The fixture runtime `org.example.Platform/x86_64/master` remained installed, and
 **Still open.** A human X07 sign-off (focus order, announcements, contrast, zoom, IME, RTL), one stop while the Flatpak transaction is applying, the X05 fresh-session memory series and hosted CI (no git remote). These are the only cells I cannot honestly mark passed from this environment.
 
 **Owner waiver (2026-12-13).** The owner explicitly waived the human X07 Orca/accessibility usability sign-off for this S10 pass. Machine evidence (Orca 46.1 running, AT-SPI frame/document/links/headings/buttons, keyboard-operable controls in the UI) is recorded, but focus order, announcements, contrast, zoom, IME and RTL are **not** claimed as passed. The waiver does not cover host/CI or the other provider cells.
+
+### S10-06 · Mid-apply kill, exact recovery and CI prerequisite
+
+2026-12-13 · actor: builder agent + owner authorization · status: **mid-apply stop passes; copied-offer cache and VM matrix already pass; hosted CI rerun pending** · card: S10 · R06, R14–R17 · E10, X03.
+
+**Fault injection.** A debug-only lab hook (`AIO_S10_PAUSE_AFTER_TRANSACTION_MS`, honored only in debug builds) holds the manager after `FlatpakTransaction` has deployed the app ref but before it writes the receipt. The lab uses a signed 256 MiB slow fixture to make the transaction observable.
+
+**Result.** `tests/e2e/flatpak_mid_apply_stop.py`:
+
+1. migrated a disposable SQLite/XDG root;
+2. started the install and waited for `applying`;
+3. waited until the app ref existed, then `SIGKILL`ed the manager;
+4. restarted twice: the first recovery observed the exact ref and completed the missing receipt, state `succeeded`; the second made no further change;
+5. asserted one exact user ref, a committed receipt, the shared runtime, no duplicate menu entry and an unchanged system installation.
+
+Output: `killed while state=applying`, `recover 1: STATE=succeeded`, `recover 2: STATE=succeeded`, `MID_APPLY_STOP_PASS`.
+
+**Recovery code.** Pending Flatpak installs are now observed through the reviewed plan commit, not only a receipt. Completion writes the receipt only when that exact commit is observed. If recovery proves absence, the pending reservation is closed before the operation fails. A different commit remains a visible repair.
+
+**Hosted CI.** Run `49014189289` failed in the default Rust job because the existing AppImage test expects `desktop-file-validate`; the hosted image did not have it. Frontend passed and the Flatpak feature steps were skipped after the failure. The workflow now installs `desktop-file-utils`; a rerun is required before the hosted-CI claim is made.

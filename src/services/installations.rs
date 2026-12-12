@@ -1280,6 +1280,13 @@ async fn apply_flatpak_install(paths: &DesktopPaths, plan: &FlatpakInstallPlan) 
         close_reservation(&plan.installation_key).await;
         return Err(Failure::Known("commit_changed".to_owned()));
     }
+    // Lab fault injection for the mid-apply kill test. Release builds ignore it.
+    #[cfg(debug_assertions)]
+    if let Ok(milliseconds) = std::env::var("AIO_S10_PAUSE_AFTER_TRANSACTION_MS")
+        && let Ok(milliseconds) = milliseconds.parse::<u64>()
+    {
+        std::thread::sleep(std::time::Duration::from_millis(milliseconds.min(30_000)));
+    }
     let receipt = Receipt {
         receipt_version: 1,
         installation_key: plan.installation_key.clone(),
@@ -1344,14 +1351,22 @@ async fn observe_flatpak_install(plan: &FlatpakInstallPlan) -> Observation {
     #[cfg(feature = "flatpak")]
     {
         use crate::services::packages::flatpak;
-        let Some(receipt) = parse_stored_receipt(&installation) else {
+        if let Some(receipt) = parse_stored_receipt(&installation) {
+            let crate::services::library::Locator::Flatpak { reference, commit, .. } = &receipt.locator else {
+                return Observation::Different;
+            };
+            return match flatpak::observe(reference) {
+                Ok(Some(installed)) if installed.commit == *commit => Observation::Exact,
+                Ok(Some(_)) => Observation::Different,
+                Ok(None) => Observation::Absent,
+                Err(_) => Observation::Unknown,
+            };
+        }
+        if installation.state != "pending" {
             return Observation::Different;
-        };
-        let crate::services::library::Locator::Flatpak { reference, commit, .. } = &receipt.locator else {
-            return Observation::Different;
-        };
-        match flatpak::observe(reference) {
-            Ok(Some(installed)) if installed.commit == *commit => Observation::Exact,
+        }
+        match flatpak::observe(&plan.reference) {
+            Ok(Some(installed)) if installed.commit == plan.commit => Observation::Exact,
             Ok(Some(_)) => Observation::Different,
             Ok(None) => Observation::Absent,
             Err(_) => Observation::Unknown,
@@ -1365,6 +1380,7 @@ async fn observe_flatpak_install(plan: &FlatpakInstallPlan) -> Observation {
 
 #[cfg(feature = "flatpak")]
 async fn complete_flatpak_install(paths: &DesktopPaths, plan: &FlatpakInstallPlan) -> Result<(), Failure> {
+    use crate::services::packages::flatpak;
     let app_dir = paths.app_dir(&plan.installation_key);
     let installation = load_installation(&plan.installation_key)
         .await
@@ -1373,7 +1389,54 @@ async fn complete_flatpak_install(paths: &DesktopPaths, plan: &FlatpakInstallPla
     if installation.state == "installed" {
         return Ok(());
     }
-    let (bytes, receipt) = read_receipt_in(&app_dir).map_err(|_| Failure::Known("missing_receipt".to_owned()))?;
+    if installation.state != "pending" {
+        return Err(Failure::Known("not_pending".to_owned()));
+    }
+    let observed = flatpak::observe(&plan.reference)
+        .map_err(|error| Failure::Known(error.code.to_owned()))?
+        .ok_or_else(|| Failure::Known("not_observed".to_owned()))?;
+    if observed.commit != plan.commit {
+        return Err(Failure::Known("commit_changed".to_owned()));
+    }
+    let (bytes, receipt) = match read_receipt_in(&app_dir) {
+        Ok((bytes, receipt)) => (bytes, receipt),
+        Err(_) => {
+            crate::services::library::ensure_private_dir(&app_dir)
+                .map_err(|error| Failure::Known(format!("storage:{error}")))?;
+            let receipt = Receipt {
+                receipt_version: 1,
+                installation_key: plan.installation_key.clone(),
+                operation_key: plan.operation_key.clone(),
+                generation: 1,
+                provider: FLATPAK_PROVIDER.to_owned(),
+                profile: FLATPAK_PROFILE.to_owned(),
+                identity: ReceiptIdentity {
+                    native_id: plan.native_id.clone(),
+                    version: "unknown".to_owned(),
+                    arch: plan.arch.clone(),
+                    channel: plan.branch.clone(),
+                },
+                origin: ReceiptOrigin {
+                    kind: if plan.source_key.is_some() { "source" } else { "file" }.to_owned(),
+                    label: plan.origin_label.clone(),
+                    source_key: plan.source_key.clone(),
+                },
+                artifact_pin: sha256_hex(&plan.reference),
+                inventory_digest: None,
+                locator: crate::services::library::Locator::Flatpak {
+                    scope: "user".to_owned(),
+                    reference: plan.reference.clone(),
+                    origin: observed.origin.clone(),
+                    commit: observed.commit.clone(),
+                },
+                exports: Vec::new(),
+            };
+            write_receipt_in(&app_dir, &receipt).map_err(|error| Failure::Known(format!("receipt:{error}")))?;
+            let bytes = crate::services::library::receipt_bytes(&receipt)
+                .map_err(|error| Failure::Known(format!("receipt:{error}")))?;
+            (bytes, receipt)
+        }
+    };
     let digest = receipt_digest(&receipt).map_err(|error| Failure::Known(format!("receipt:{error}")))?;
     let receipt_json = String::from_utf8(bytes).map_err(|_| Failure::Known("receipt_invalid".to_owned()))?;
     let locator_json = serde_json::to_string(&receipt.locator).map_err(|error| Failure::Unknown(error.to_string()))?;
@@ -1550,6 +1613,17 @@ impl OperationProvider for AppImageProvider {
             && let Some(remove) = plan.removal.as_ref()
         {
             restore_remove(&self.paths, &self.applications, remove).await?;
+        }
+        #[cfg(feature = "flatpak")]
+        if plan.kind == KIND_INSTALL
+            && let Some(flatpak) = plan.flatpak.as_ref()
+            && let Ok(Some(installation)) = load_installation(&flatpak.installation_key).await
+            && installation.state == "pending"
+            && crate::services::packages::flatpak::observe(&flatpak.reference)
+                .map(|observed| observed.is_none())
+                .unwrap_or(false)
+        {
+            close_reservation(&flatpak.installation_key).await;
         }
         Ok(())
     }
