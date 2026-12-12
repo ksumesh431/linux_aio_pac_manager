@@ -1,15 +1,136 @@
-import { Head, Link } from '@inertiajs/react';
-import type { ReactNode } from 'react';
+import { Form, Head, Link, router } from '@inertiajs/react';
+import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 
 import ManagerLayout from '../../layouts/ManagerLayout';
+import { requestKey } from '../../lib/request';
 import type { InstallationRow, Paginator } from '../../types/installation';
 
 interface Props {
     installations: Paginator<InstallationRow>;
 }
 
+interface DragState {
+    key: string;
+    name: string;
+    source: string;
+    x: number;
+    y: number;
+}
+
 function Installed({ installations }: Props) {
     const rows = installations.data;
+    const [drag, setDrag] = useState<DragState | null>(null);
+    const dragRef = useRef<{
+        key: string;
+        pointerId: number;
+        startX: number;
+        startY: number;
+        active: boolean;
+        requestKey: string;
+    } | null>(null);
+    const suppressClick = useRef(false);
+    const focusTargets = useRef<Record<string, HTMLButtonElement | null>>({});
+    const removeKeys = useMemo(
+        () => Object.fromEntries(rows.map((row) => [row.installationKey, requestKey()])),
+        [installations],
+    );
+    const checkKeys = useMemo(
+        () => Object.fromEntries(rows.map((row) => [row.installationKey, requestKey()])),
+        [installations],
+    );
+
+    useEffect(() => {
+        if (!drag) {
+            return;
+        }
+        const cancel = () => {
+            const current = dragRef.current;
+            dragRef.current = null;
+            setDrag(null);
+            if (current) {
+                focusTargets.current[current.key]?.focus();
+            }
+        };
+        const onKey = (event: KeyboardEvent) => {
+            if (event.key === 'Escape') {
+                event.preventDefault();
+                cancel();
+            }
+        };
+        window.addEventListener('keydown', onKey);
+        window.addEventListener('blur', cancel);
+        return () => {
+            window.removeEventListener('keydown', onKey);
+            window.removeEventListener('blur', cancel);
+        };
+    }, [drag]);
+
+    const begin = (row: InstallationRow, event: React.PointerEvent<HTMLDivElement>) => {
+        if (!row.canRemove || event.button !== 0) return;
+        const target = event.target as HTMLElement;
+        if (target.closest('button, a, input, form')) return;
+        dragRef.current = {
+            key: row.installationKey,
+            pointerId: event.pointerId,
+            startX: event.clientX,
+            startY: event.clientY,
+            active: false,
+            requestKey: requestKey(),
+        };
+        try {
+            event.currentTarget.setPointerCapture(event.pointerId);
+        } catch {
+            // Synthetic pointers (tests) and some touch stacks cannot capture; hit-testing still works.
+        }
+    };
+
+    const move = (row: InstallationRow, event: React.PointerEvent<HTMLDivElement>) => {
+        const current = dragRef.current;
+        if (!current || current.pointerId !== event.pointerId || current.key !== row.installationKey) return;
+        if (!current.active) {
+            const distance = Math.hypot(event.clientX - current.startX, event.clientY - current.startY);
+            if (distance < 6) return;
+            current.active = true;
+        }
+        event.preventDefault();
+        setDrag({
+            key: row.installationKey,
+            name: row.name,
+            source: row.sourceLabel,
+            x: event.clientX,
+            y: event.clientY,
+        });
+    };
+
+    const finish = (row: InstallationRow, event: React.PointerEvent<HTMLDivElement>) => {
+        const current = dragRef.current;
+        dragRef.current = null;
+        setDrag(null);
+        if (!current || current.pointerId !== event.pointerId || !current.active) {
+            return;
+        }
+        const hit = document.elementFromPoint(event.clientX, event.clientY)?.closest('[data-removal-target]');
+        if (!hit) {
+            focusTargets.current[row.installationKey]?.focus();
+            return;
+        }
+        suppressClick.current = true;
+        router.post('/removal-plans', {
+            request_key: current.requestKey,
+            installation_key: row.installationKey,
+            revision: row.revision,
+            mode: 'remove',
+        });
+    };
+
+    const cancelDrag = (row: InstallationRow, event: React.PointerEvent<HTMLDivElement>) => {
+        const current = dragRef.current;
+        dragRef.current = null;
+        setDrag(null);
+        if (current && current.pointerId === event.pointerId) {
+            focusTargets.current[row.installationKey]?.focus();
+        }
+    };
 
     return (
         <>
@@ -19,7 +140,7 @@ function Installed({ installations }: Props) {
                 <header className="mb-8">
                     <h1 className="text-2xl font-semibold tracking-tight">Installed</h1>
                     <p className="mt-2 text-sm text-[#706f6c] dark:text-[#a1a09a]">
-                        Applications managed by AIO PAC Manager.
+                        Applications managed by AIO PAC Manager. Drag a row to the Remove target or use its button.
                     </p>
                 </header>
 
@@ -33,25 +154,166 @@ function Installed({ installations }: Props) {
                 ) : (
                     <ul className="divide-y divide-[#e3e3e0] overflow-hidden rounded-xl border border-[#e3e3e0] dark:divide-[#2a2a27] dark:border-[#2a2a27]">
                         {rows.map((row) => (
-                            <li
-                                key={row.installationKey}
-                                className="flex items-center gap-4 bg-white/60 px-5 py-4 dark:bg-[#161615]"
-                            >
-                                <span
-                                    aria-hidden="true"
-                                    className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-[#1b1b18]/5 text-sm font-semibold dark:bg-white/10"
+                            <li key={row.installationKey} className="bg-white/60 dark:bg-[#161615]">
+                                <div
+                                    data-installation-key={row.installationKey}
+                                    onPointerDown={(event) => begin(row, event)}
+                                    onPointerMove={(event) => move(row, event)}
+                                    onPointerUp={(event) => finish(row, event)}
+                                    onPointerCancel={(event) => cancelDrag(row, event)}
+                                    onClickCapture={(event) => {
+                                        if (suppressClick.current) {
+                                            suppressClick.current = false;
+                                            event.preventDefault();
+                                            event.stopPropagation();
+                                        }
+                                    }}
+                                    className={`px-5 py-4 ${row.canRemove ? 'cursor-grab active:cursor-grabbing' : ''} ${
+                                        drag?.key === row.installationKey ? 'bg-[#e8f0ff] dark:bg-[#12203a]' : ''
+                                    }`}
                                 >
-                                    {row.name.slice(0, 1).toUpperCase()}
-                                </span>
-                                <div className="min-w-0 flex-1">
-                                    <p className="truncate text-sm font-medium">{row.name}</p>
-                                    <p className="mt-0.5 truncate text-xs text-[#706f6c] dark:text-[#a1a09a]">
-                                        {row.version} · {row.providerLocation} · {row.sourceLabel}
-                                    </p>
+                                    <div className="flex items-center gap-4">
+                                        <span
+                                            aria-hidden="true"
+                                            className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-[#1b1b18]/5 text-sm font-semibold dark:bg-white/10"
+                                        >
+                                            {row.name.slice(0, 1).toUpperCase()}
+                                        </span>
+                                        <div className="min-w-0 flex-1">
+                                            <p className="truncate text-sm font-medium">{row.name}</p>
+                                            <p className="mt-0.5 truncate text-xs text-[#706f6c] dark:text-[#a1a09a]">
+                                                {row.version} · {row.providerLocation} · {row.sourceLabel}
+                                            </p>
+                                            {row.problemCode && (
+                                                <p className="mt-1 text-xs text-[#7a2e1f] dark:text-[#f0b9a9]">
+                                                    Needs attention: {row.problemCode.replaceAll('_', ' ')}
+                                                </p>
+                                            )}
+                                        </div>
+                                        <p className="hidden shrink-0 text-xs text-[#706f6c] sm:block dark:text-[#a1a09a]">
+                                            {row.locationLabel}
+                                        </p>
+                                    </div>
+
+                                    <div className="mt-3 flex flex-wrap items-center gap-2">
+                                        {row.canOpen && (
+                                            <Form
+                                                action={`/installations/${row.installationKey}/launches`}
+                                                method="post"
+                                            >
+                                                {({ processing }) => (
+                                                    <>
+                                                        <input type="hidden" name="revision" value={row.revision} />
+                                                        <button
+                                                            type="submit"
+                                                            disabled={processing}
+                                                            className="rounded-md bg-[#1b1b18] px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50 dark:bg-[#ededec] dark:text-[#111110]"
+                                                        >
+                                                            Open
+                                                        </button>
+                                                    </>
+                                                )}
+                                            </Form>
+                                        )}
+                                        {row.canReveal && (
+                                            <Form
+                                                action={`/installations/${row.installationKey}/reveals`}
+                                                method="post"
+                                            >
+                                                {({ processing }) => (
+                                                    <>
+                                                        <input type="hidden" name="revision" value={row.revision} />
+                                                        <button
+                                                            type="submit"
+                                                            disabled={processing}
+                                                            className="rounded-md border border-[#1b1b18]/15 px-3 py-1.5 text-xs font-medium disabled:opacity-50 dark:border-white/20"
+                                                        >
+                                                            Show in folder
+                                                        </button>
+                                                    </>
+                                                )}
+                                            </Form>
+                                        )}
+                                        {row.canCheck && (
+                                            <Form action={`/installations/${row.installationKey}/checks`} method="post">
+                                                {({ processing }) => (
+                                                    <>
+                                                        <input
+                                                            type="hidden"
+                                                            name="request_key"
+                                                            value={checkKeys[row.installationKey]}
+                                                        />
+                                                        <input type="hidden" name="revision" value={row.revision} />
+                                                        <button
+                                                            type="submit"
+                                                            disabled={processing}
+                                                            className="rounded-md border border-[#1b1b18]/15 px-3 py-1.5 text-xs font-medium disabled:opacity-50 dark:border-white/20"
+                                                        >
+                                                            {row.state === 'needs_repair' ? 'Check again' : 'Check'}
+                                                        </button>
+                                                    </>
+                                                )}
+                                            </Form>
+                                        )}
+                                        {row.canRemove && (
+                                            <Form action="/removal-plans" method="post">
+                                                {({ processing }) => (
+                                                    <>
+                                                        <input
+                                                            type="hidden"
+                                                            name="request_key"
+                                                            value={removeKeys[row.installationKey]}
+                                                        />
+                                                        <input
+                                                            type="hidden"
+                                                            name="installation_key"
+                                                            value={row.installationKey}
+                                                        />
+                                                        <input type="hidden" name="revision" value={row.revision} />
+                                                        <input type="hidden" name="mode" value="remove" />
+                                                        <button
+                                                            ref={(element) => {
+                                                                focusTargets.current[row.installationKey] = element;
+                                                            }}
+                                                            type="submit"
+                                                            disabled={processing}
+                                                            className="rounded-md px-3 py-1.5 text-xs font-medium text-[#7a2e1f] hover:bg-[#7a2e1f]/5 disabled:opacity-50 dark:text-[#f0b9a9] dark:hover:bg-white/10"
+                                                        >
+                                                            Remove…
+                                                        </button>
+                                                    </>
+                                                )}
+                                            </Form>
+                                        )}
+                                        {row.canRemoveMissing && (
+                                            <Form action="/removal-plans" method="post">
+                                                {({ processing }) => (
+                                                    <>
+                                                        <input
+                                                            type="hidden"
+                                                            name="request_key"
+                                                            value={removeKeys[row.installationKey]}
+                                                        />
+                                                        <input
+                                                            type="hidden"
+                                                            name="installation_key"
+                                                            value={row.installationKey}
+                                                        />
+                                                        <input type="hidden" name="revision" value={row.revision} />
+                                                        <input type="hidden" name="mode" value="missing_entry" />
+                                                        <button
+                                                            type="submit"
+                                                            disabled={processing}
+                                                            className="rounded-md border border-[#e3b4a8] px-3 py-1.5 text-xs font-medium text-[#7a2e1f] disabled:opacity-50 dark:border-[#5a2f27] dark:text-[#f0b9a9]"
+                                                        >
+                                                            Remove missing entry…
+                                                        </button>
+                                                    </>
+                                                )}
+                                            </Form>
+                                        )}
+                                    </div>
                                 </div>
-                                <p className="hidden shrink-0 text-xs text-[#706f6c] sm:block dark:text-[#a1a09a]">
-                                    {row.locationLabel}
-                                </p>
                             </li>
                         ))}
                     </ul>
@@ -87,6 +349,21 @@ function Installed({ installations }: Props) {
                     </nav>
                 )}
             </div>
+
+            {drag && (
+                <div
+                    data-removal-target
+                    className="fixed inset-x-0 bottom-6 z-50 mx-auto w-[min(34rem,calc(100vw-3rem))] rounded-xl border-2 border-dashed border-[#b42318] bg-[#fff4f0] p-5 text-center shadow-lg dark:border-[#f0b9a9] dark:bg-[#22110d]"
+                >
+                    <p className="text-sm font-semibold text-[#7a2e1f] dark:text-[#f0b9a9]">Drop to remove</p>
+                    <p className="mt-1 text-sm text-[#4b4b47] dark:text-[#c9c8c2]">
+                        {drag.name} · {drag.source}
+                    </p>
+                    <p className="mt-1 text-xs text-[#706f6c] dark:text-[#a1a09a]">
+                        Release outside or press Escape to keep it.
+                    </p>
+                </div>
+            )}
         </>
     );
 }

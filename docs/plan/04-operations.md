@@ -15,13 +15,14 @@
 
 Pseudocode denotes ownership and results, not an extra framework. Implement plain functions and a closed `match` over providers. Extract a runner or network seam only where a real side effect needs a fake. Avoid one trait per table or use case.
 
+The closed provider set grows on the owning cards: `appimage`, `tar`, `flatpak`, `apt`, `dnf`, `pacman`, `aur`, `apk`, `xbps` (S17.a), `slackware` (S17.b) and conditionally `snap` (S25). A recognized family alone cannot create an executable plan. Both new distro providers use the existing guest transaction.
+
 ```text
 Intent = Install(LocalInput | Selection) | Remove(installationKey, revision, mode)
        | Check(installationKey, revision)
        | SourceChange(change) | CatalogSync(sourceKey, revision) | DirectorySync
 LocalInput = NativeItem(batchKey, itemIndex, safeLabel, stagedDigest?)
 Selection = Exact(appKey, offerKey, generation, sourceRevision) | Auto(appKey, catalogRevision)
-Provider = appimage | tar | flatpak | apt | dnf | pacman | aur | apk
 Planning = Choice(allowed ids) | Review(Plan) | Rejected(Failure)
 Observation = Absent | Exact(ObservedIdentity) | Different(summary) | Unknown(reason)
 Effect = NotStarted | Staged | MayHaveChanged | Verified
@@ -125,14 +126,18 @@ The diagram shows the main paths. The following transition table is normative, i
 | I5 publish | `publish_intent` → `entry_present` → `exports_present` | Construct and sync receipt and launcher in stage. Publish entry no-replace. Publish verified external exports only when required. Log intent per export. A launcher refuses a non-installed SQL row. |
 | I6 finish | `installed` | One transaction stores locator, receipt bytes/digest, `installed` state, timestamps, `succeeded` and visible result. Clean unneeded scratch; retain failed cleanup as a visible maintenance item. Signal the UI. Never auto-run the new app. |
 
+**Snap extension only:** [S25's reviewed daemon sequence](15-snap.md#review-and-install) runs inside I3–I4. Keep intent, daemon change ID where provided and independent observation **per effect**, including assertion acceptance. A client timeout or OS authorization dismissal after an earlier effect requires [provider reconciliation](15-snap.md#recovery-decisions), never a repeated install.
+
 If preparation fails before any external effect, remove only private stage data, close the reservation as `removed` with no `installed_at`, and report failure or cancellation. A confirmed install that succeeded externally but lacks its receipt must be reconciled, not reinstalled.
 
 ## Remove
 
 1. Create a removal plan for one `installationKey` and expected revision. Read the immutable locator and inventory, observe the provider, list owned exports and preserved data. A missing copy is a reconciliation case. An unmanaged or mismatched copy is not a removal candidate.
 2. On confirmation, take the exclusive per-app lock without waiting indefinitely. If launched/running, show `in_use` and let the user close it. Recheck SQL revision, provider identity, inventory and export digests. A changed or extra file halts before deletion. Never terminate arbitrary user processes.
+   - S25 only: complete the [Snap retention and activity checks](15-snap.md#launch-and-removal) before step 3. An already-created snapshot must be accounted for even if removal does not proceed.
 3. Commit `removing` and `withdraw_intent`; the fast launcher now refuses the copy. Withdraw verified manager-owned exports and atomically move the entry to `retired/<operationKey>`. Never traverse a link to another tree. A verified failure before provider mutation can restore unchanged artifacts without overwriting new files.
 4. Write `remove_intent`. For a portable app the withdrawn tree contains the payload. For Flatpak remove the exact owned user app ref, excluding unrelated runtimes, other branches and user data. For a guest remove only its owned derived image and owned inactive transient resources; refuse external consumers. Do not prune base layers globally.
+   - S25 only: recheck the same system instance and ownership generation, then follow the authorized removal change to its observed result. Leave the system export and retained data to snapd.
 5. Check absence from live `apps/`, owned exports and the exact provider. Finish verified private cleanup (file-by-file from inventory for portable content), then commit `removed`, `removed_at` and `succeeded`. Retain `user-data/`, external settings and documents. Record residual cleanup separately if it cannot be proven safe; show `needs_repair` until required cleanup is complete.
 6. A second removal of a successfully removed key reports **Already removed** from its tombstone with no new effect. Never use the latest copy of the same app as a replacement target. An interrupted removal cannot authorize a new provider uninstall on restart.
 

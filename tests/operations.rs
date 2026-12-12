@@ -9,8 +9,7 @@ use tempfile::tempdir;
 fn intent(marker: &str) -> Intent {
     Intent {
         marker: marker.to_owned(),
-        choices: Vec::new(),
-        choice: None,
+        ..Intent::default()
     }
 }
 
@@ -97,7 +96,7 @@ async fn choices_are_selected_and_carried_into_the_plan(_app: Application) -> la
         Intent {
             marker: "choice".to_owned(),
             choices: vec!["fast".to_owned(), "safe".to_owned()],
-            choice: None,
+            ..Intent::default()
         },
     )
     .await
@@ -216,6 +215,13 @@ async fn manager_counts_are_projected_for_the_shell(app: Application) -> laravel
         choices: Vec::new(),
         choice: None,
         required_acknowledgements: Vec::new(),
+        install: None,
+        tar: None,
+        removal: None,
+        check: None,
+        source: None,
+        catalog: None,
+        flatpak: None,
     };
     Operation::factory()
         .needs_repair(&serde_json::to_string(&plan).unwrap())
@@ -240,6 +246,13 @@ async fn confirmations_must_match_required_acknowledgements(_app: Application) -
         choices: Vec::new(),
         choice: None,
         required_acknowledgements: vec!["reviewed_recipe".to_owned()],
+        install: None,
+        tar: None,
+        removal: None,
+        check: None,
+        source: None,
+        catalog: None,
+        flatpak: None,
     };
     let plan_json = serde_json::to_string(&plan).unwrap();
     let digest = sha256_hex(plan_json.as_bytes());

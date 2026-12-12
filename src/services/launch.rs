@@ -1,0 +1,405 @@
+//! Launching and revealing an installed AppImage copy without the manager UI.
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+
+use rusqlite::{Connection, OpenFlags};
+
+use crate::models::Installation;
+use crate::services::installations;
+use crate::services::library::{AppLock, DesktopPaths, app_lock, desktop_data_dir};
+use crate::services::packages::appimage::{self, FUSE_DEVICE};
+
+#[derive(Debug, Clone)]
+pub struct LaunchRecord {
+    pub installation_key: String,
+    pub provider: String,
+    pub state: String,
+    pub receipt_json: Option<String>,
+    pub receipt_digest: Option<String>,
+}
+
+impl From<Installation> for LaunchRecord {
+    fn from(installation: Installation) -> Self {
+        Self {
+            installation_key: installation.public_key,
+            provider: installation.provider,
+            state: installation.state,
+            receipt_json: installation.receipt_json,
+            receipt_digest: installation.receipt_digest,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct LaunchError {
+    pub code: &'static str,
+    pub message: String,
+}
+
+impl LaunchError {
+    fn new(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct Launched {
+    pub child: Child,
+    _lock: AppLock,
+}
+
+impl Launched {
+    pub fn wait(mut self) -> std::io::Result<std::process::ExitStatus> {
+        self.child.wait()
+    }
+}
+
+/// Verify the recorded copy and start it through the desktop-provided environment.
+pub fn launch_record(
+    paths: &DesktopPaths,
+    applications: &Path,
+    record: &LaunchRecord,
+) -> Result<Launched, LaunchError> {
+    let runtime = appimage::fuse_available(Path::new(FUSE_DEVICE));
+    launch_with(paths, applications, record, runtime)
+}
+
+pub fn launch_with(
+    paths: &DesktopPaths,
+    applications: &Path,
+    record: &LaunchRecord,
+    runtime_available: bool,
+) -> Result<Launched, LaunchError> {
+    let receipt = verify_record(paths, applications, record)?;
+    if record.provider == installations::FLATPAK_PROVIDER {
+        #[cfg(feature = "flatpak")]
+        {
+            let crate::services::library::Locator::Flatpak { reference, .. } = &receipt.locator else {
+                return Err(LaunchError::new(
+                    "invalid_locator",
+                    "the recorded entry is not a Flatpak ref",
+                ));
+            };
+            let lock = app_lock(paths, &record.installation_key, false, false).map_err(|error| match error {
+                crate::services::library::LibraryError::InUse => {
+                    LaunchError::new("in_use", "this installation is being changed right now")
+                }
+                other => LaunchError::new("lock_failed", other.to_string()),
+            })?;
+            let child = crate::services::packages::flatpak::launch(reference)
+                .map_err(|error| LaunchError::new(error.code, error.message))?;
+            return Ok(Launched { child, _lock: lock });
+        }
+        #[cfg(not(feature = "flatpak"))]
+        return Err(LaunchError::new(
+            "provider_unavailable",
+            "this build does not include the Flatpak provider",
+        ));
+    }
+    if !runtime_available {
+        return Err(LaunchError::new(
+            "missing_runtime",
+            "FUSE is not available, so this AppImage cannot start. Nothing was extracted or substituted.",
+        ));
+    }
+    let lock = app_lock(paths, &record.installation_key, false, false).map_err(|error| match error {
+        crate::services::library::LibraryError::InUse => {
+            LaunchError::new("in_use", "this installation is being changed right now")
+        }
+        other => LaunchError::new("lock_failed", other.to_string()),
+    })?;
+
+    let app_dir = paths.app_dir(&record.installation_key);
+    let (entry, working_dir) = match &receipt.locator {
+        crate::services::library::Locator::Portable { entry, working_dir } => (entry, working_dir),
+        _ => {
+            return Err(LaunchError::new(
+                "invalid_locator",
+                "the recorded entry is not portable",
+            ));
+        }
+    };
+    let payload = app_dir.join(entry);
+    let working_dir = working_dir
+        .as_ref()
+        .map(|directory| app_dir.join(directory))
+        .unwrap_or_else(|| app_dir.clone());
+    let mut command = Command::new(&payload);
+    command
+        .current_dir(&working_dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .env_clear();
+    for (name, value) in ordinary_environment() {
+        command.env(name, value);
+    }
+    let child = command.spawn().map_err(|error| {
+        let code = if error.kind() == std::io::ErrorKind::PermissionDenied {
+            "not_executable"
+        } else {
+            "launch_failed"
+        };
+        LaunchError::new(code, format!("the installed copy could not start: {error}"))
+    })?;
+    Ok(Launched { child, _lock: lock })
+}
+
+/// Reveal `apps/<installationKey>/` in the user's file manager.
+pub fn reveal_record(paths: &DesktopPaths, applications: &Path, record: &LaunchRecord) -> Result<(), LaunchError> {
+    verify_record(paths, applications, record)?;
+    let app_dir = paths.app_dir(&record.installation_key);
+    Command::new("xdg-open")
+        .arg(&app_dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|error| LaunchError::new("reveal_failed", format!("the folder could not be opened: {error}")))?;
+    Ok(())
+}
+
+fn verify_record(
+    paths: &DesktopPaths,
+    applications: &Path,
+    record: &LaunchRecord,
+) -> Result<crate::services::library::Receipt, LaunchError> {
+    if record.provider == installations::FLATPAK_PROVIDER {
+        return verify_flatpak_record(paths, record);
+    }
+    if !matches!(
+        record.provider.as_str(),
+        installations::PROVIDER | installations::TAR_PROVIDER
+    ) {
+        return Err(LaunchError::new(
+            "unsupported_provider",
+            "this provider cannot be started",
+        ));
+    }
+    installations::verify_installed_copy(
+        paths,
+        applications,
+        &record.installation_key,
+        &record.state,
+        record.receipt_json.as_deref(),
+        record.receipt_digest.as_deref(),
+    )
+    .map_err(|code| LaunchError::new(code, launch_message(code)))
+}
+
+fn verify_flatpak_record(
+    paths: &DesktopPaths,
+    record: &LaunchRecord,
+) -> Result<crate::services::library::Receipt, LaunchError> {
+    if record.state != "installed" {
+        return Err(LaunchError::new("not_installed", launch_message("not_installed")));
+    }
+    let stored = record
+        .receipt_json
+        .as_deref()
+        .ok_or_else(|| LaunchError::new("invalid_receipt", "the installation receipt is missing"))?;
+    let receipt: crate::services::library::Receipt = serde_json::from_str(stored)
+        .map_err(|_| LaunchError::new("invalid_receipt", "the installation receipt is invalid"))?;
+    receipt
+        .validate()
+        .map_err(|_| LaunchError::new("invalid_receipt", "the installation receipt is invalid"))?;
+    if receipt.installation_key != record.installation_key {
+        return Err(LaunchError::new("receipt_mismatch", "the installation receipt changed"));
+    }
+    let expected = record
+        .receipt_digest
+        .as_deref()
+        .ok_or_else(|| LaunchError::new("invalid_receipt", "the installation receipt is missing"))?;
+    if crate::services::library::receipt_digest(&receipt)
+        .map_err(|_| LaunchError::new("invalid_receipt", "the installation receipt is invalid"))?
+        != expected
+    {
+        return Err(LaunchError::new("receipt_changed", "the installation receipt changed"));
+    }
+    let app_dir = paths.app_dir(&record.installation_key);
+    let (bytes, disk_receipt) = crate::services::library::read_receipt_in(&app_dir)
+        .map_err(|_| LaunchError::new("missing_receipt", "the installation receipt is missing"))?;
+    if crate::services::library::sha256_hex(&bytes) != expected {
+        return Err(LaunchError::new("receipt_changed", "the installation receipt changed"));
+    }
+    #[cfg(feature = "flatpak")]
+    {
+        let crate::services::library::Locator::Flatpak {
+            scope,
+            reference,
+            origin,
+            commit,
+        } = &disk_receipt.locator
+        else {
+            return Err(LaunchError::new(
+                "invalid_locator",
+                "the recorded entry is not a Flatpak ref",
+            ));
+        };
+        if scope != "user" {
+            return Err(LaunchError::new(
+                "invalid_locator",
+                "only user Flatpak refs can be launched",
+            ));
+        }
+        match crate::services::packages::flatpak::observe(reference) {
+            Ok(Some(installed)) if installed.commit == *commit && installed.origin == *origin => {}
+            Ok(Some(_)) => {
+                return Err(LaunchError::new(
+                    "external_drift",
+                    "the Flatpak ref changed since it was installed",
+                ));
+            }
+            Ok(None) => {
+                return Err(LaunchError::new(
+                    "missing_payload",
+                    "the Flatpak ref is no longer installed",
+                ));
+            }
+            Err(_) => {
+                return Err(LaunchError::new(
+                    "provider_unavailable",
+                    "the Flatpak provider is unavailable",
+                ));
+            }
+        }
+        Ok(disk_receipt)
+    }
+    #[cfg(not(feature = "flatpak"))]
+    {
+        let _ = &disk_receipt;
+        Err(LaunchError::new(
+            "provider_unavailable",
+            "this build does not include the Flatpak provider",
+        ))
+    }
+}
+
+fn launch_message(code: &'static str) -> &'static str {
+    match code {
+        "not_installed" => "this installation is not installed",
+        "missing_payload" => "the installed copy is missing",
+        "not_executable" => "the installed copy is not executable",
+        "changed_payload" => "the installed copy changed since it was installed",
+        "missing_receipt" => "the installation receipt is missing",
+        "receipt_changed" => "the installation receipt changed",
+        "missing_export" => "the desktop entry is missing",
+        _ => "the installation could not be verified",
+    }
+}
+
+fn ordinary_environment() -> Vec<(OsString, OsString)> {
+    const KEEP: &[&str] = &[
+        "HOME",
+        "USER",
+        "LOGNAME",
+        "PATH",
+        "SHELL",
+        "LANG",
+        "LANGUAGE",
+        "TERM",
+        "TZ",
+        "DISPLAY",
+        "WAYLAND_DISPLAY",
+        "DBUS_SESSION_BUS_ADDRESS",
+        "XDG_RUNTIME_DIR",
+        "XDG_SESSION_TYPE",
+        "XDG_CURRENT_DESKTOP",
+        "XDG_DATA_DIRS",
+        "XDG_CONFIG_DIRS",
+        "XDG_DATA_HOME",
+        "XDG_CONFIG_HOME",
+        "XDG_CACHE_HOME",
+        "XDG_STATE_HOME",
+    ];
+    std::env::vars_os()
+        .filter(|(name, _)| {
+            let name = name.to_string_lossy();
+            KEEP.contains(&name.as_ref()) || name.starts_with("LC_")
+        })
+        .collect()
+}
+
+/// Entry point for `--launch <installationKey>` from an exported desktop entry.
+pub fn run_cli(installation_key: &str) -> i32 {
+    let data_dir = match desktop_data_dir() {
+        Ok(path) => path,
+        Err(error) => {
+            eprintln!("AIO PAC Manager: {error}");
+            return 2;
+        }
+    };
+    let paths = DesktopPaths::from_data_dir(data_dir);
+    let record = match load_record(&paths.database, installation_key) {
+        Ok(record) => record,
+        Err(error) => {
+            eprintln!("AIO PAC Manager: {}", error.message);
+            return 2;
+        }
+    };
+    let applications = match installations::applications_dir() {
+        Ok(path) => path,
+        Err(error) => {
+            eprintln!("AIO PAC Manager: {error}");
+            return 2;
+        }
+    };
+    match launch_record(&paths, &applications, &record) {
+        Ok(launched) => match launched.wait() {
+            Ok(status) => status.code().unwrap_or(0),
+            Err(error) => {
+                eprintln!("AIO PAC Manager: the application could not be waited for: {error}");
+                2
+            }
+        },
+        Err(error) => {
+            eprintln!("AIO PAC Manager: {}", error.message);
+            2
+        }
+    }
+}
+
+fn load_record(database: &Path, installation_key: &str) -> Result<LaunchRecord, LaunchError> {
+    if installation_key.len() != 32
+        || !installation_key
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+    {
+        return Err(LaunchError::new("invalid_key", "the installation key is invalid"));
+    }
+    let connection = Connection::open_with_flags(
+        database,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|_| LaunchError::new("schema", "Open AIO PAC Manager once to finish setup."))?;
+    connection
+        .query_row(
+            "SELECT provider, state, receipt_json, receipt_digest FROM installations WHERE public_key = ?1",
+            [installation_key],
+            |row| {
+                Ok(LaunchRecord {
+                    installation_key: installation_key.to_owned(),
+                    provider: row.get(0)?,
+                    state: row.get(1)?,
+                    receipt_json: row.get(2)?,
+                    receipt_digest: row.get(3)?,
+                })
+            },
+        )
+        .map_err(|error| match error {
+            rusqlite::Error::QueryReturnedNoRows => {
+                LaunchError::new("unknown_installation", "this installation does not exist")
+            }
+            _ => LaunchError::new("schema", "Open AIO PAC Manager once to finish setup."),
+        })
+}
+
+#[must_use]
+pub fn managed_copy_dir(paths: &DesktopPaths, installation_key: &str) -> PathBuf {
+    paths.app_dir(installation_key)
+}

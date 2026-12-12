@@ -1,0 +1,365 @@
+mod common;
+
+use std::fs;
+
+use app::models::{Installation, Operation};
+use app::services::installations::AppImageProvider;
+use app::services::library::generate_key;
+use laravel::testing::prelude::*;
+use laravel_rust_tauri::testing::TauriFake;
+use tempfile::tempdir;
+
+async fn find_operation(key: &str) -> Operation {
+    Operation::query()
+        .filter(Operation::public_key.eq(key))
+        .first()
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+#[laravel::test]
+async fn the_preview_install_button_starts_one_reviewed_operation(app: Application) -> laravel::Result<()> {
+    let temp = tempdir().unwrap();
+    let data = temp.path().join("data");
+    let applications = temp.path().join("applications");
+    let fake = TauriFake::new().with_data_dir(&data);
+    let _tauri = app.swap(fake.handle());
+    let source = common::appimage_type2(&temp.path().join("Clock.AppImage"));
+    fake.script_open_files(Some(vec![source]));
+
+    let response = app.post("/file-selections").await;
+    response.assert_redirect();
+    let location = response.header("location").expect("redirect location").to_owned();
+    let batch_key = location.trim_start_matches("/intake/").to_owned();
+
+    let page = app.get(&location).await;
+    page.assert_ok().assert_inertia().component("Intake/Preview");
+    let intake_key = page
+        .assert_inertia()
+        .prop("batch.items.0.intakeKey")
+        .and_then(|value| value.as_str())
+        .expect("an intake key")
+        .to_owned();
+
+    let response = app
+        .post(format!("/intake/{batch_key}/installations"))
+        .form([("request_key", generate_key()), ("intake_key", intake_key.clone())])
+        .await;
+    response.assert_redirect();
+    let location = response.header("location").expect("activity location").to_owned();
+    let operation_key = location.trim_start_matches("/activity/").to_owned();
+    let operation = find_operation(&operation_key).await;
+    assert_eq!(operation.kind, "install");
+    assert!(operation.state == "queued_plan" || operation.state == "planning");
+
+    let provider = AppImageProvider::new(&data, &applications);
+    app::services::operations::run_until_idle(&provider, 8).await.unwrap();
+    let reviewed = find_operation(&operation_key).await;
+    assert_eq!(reviewed.state, "awaiting_review");
+    let digest = reviewed.plan_digest.clone().unwrap();
+
+    app.post(format!("/activity/{operation_key}/confirmations"))
+        .form([("revision", reviewed.revision.to_string()), ("plan_digest", digest)])
+        .await
+        .assert_redirect();
+    app::services::operations::run_until_idle(&provider, 8).await.unwrap();
+    assert_eq!(find_operation(&operation_key).await.state, "succeeded");
+    assert_eq!(Installation::query().count().await?, 1);
+
+    let installation = Installation::query().first().await?.unwrap();
+    let second = app
+        .post(format!("/intake/{batch_key}/installations"))
+        .form([("request_key", generate_key()), ("intake_key", intake_key)])
+        .await;
+    second.assert_redirect();
+    app::services::operations::run_until_idle(&provider, 8).await.unwrap();
+    let duplicate = Operation::query()
+        .order_by(Operation::id.desc())
+        .first()
+        .await?
+        .unwrap();
+    assert_eq!(duplicate.state, "failed");
+    assert_eq!(duplicate.error_code.as_deref(), Some("already_installed"));
+
+    let removal = app
+        .post("/removal-plans")
+        .form([
+            ("request_key", generate_key()),
+            ("installation_key", installation.public_key.clone()),
+            ("revision", installation.revision.to_string()),
+            ("mode", "remove".to_owned()),
+        ])
+        .await;
+    removal.assert_redirect();
+    app::services::operations::run_until_idle(&provider, 8).await.unwrap();
+    let removal_operation = Operation::query()
+        .filter(Operation::kind.eq("remove"))
+        .first()
+        .await?
+        .unwrap();
+    assert_eq!(removal_operation.state, "awaiting_review");
+    let digest = removal_operation.plan_digest.clone().unwrap();
+    app.post(format!("/activity/{}/confirmations", removal_operation.public_key))
+        .form([
+            ("revision", removal_operation.revision.to_string()),
+            ("plan_digest", digest),
+        ])
+        .await
+        .assert_redirect();
+    app::services::operations::run_until_idle(&provider, 8).await.unwrap();
+    assert_eq!(Installation::query().first().await?.unwrap().state, "removed");
+    assert!(!data.join("apps").join(&installation.public_key).exists());
+    assert!(fs::read_dir(&applications).unwrap().next().is_none());
+    Ok(())
+}
+
+#[laravel::test]
+async fn preview_mode_cannot_start_install_launch_reveal_or_removal(app: Application) {
+    app.post("/intake/00000000000000000000000000000000/installations")
+        .form([("request_key", generate_key()), ("intake_key", generate_key())])
+        .await
+        .assert_not_found();
+    app.post("/installations/00000000000000000000000000000000/launches")
+        .form([("revision", "1".to_owned())])
+        .await
+        .assert_not_found();
+    app.post("/installations/00000000000000000000000000000000/reveals")
+        .form([("revision", "1".to_owned())])
+        .await
+        .assert_not_found();
+    app.post("/removal-plans")
+        .form([
+            ("request_key", generate_key()),
+            ("installation_key", generate_key()),
+            ("revision", "1".to_owned()),
+            ("mode", "remove".to_owned()),
+        ])
+        .await
+        .assert_not_found();
+}
+
+#[laravel::test]
+async fn desktop_checks_reach_review_and_missing_entry_cleanup_is_guarded(app: Application) -> laravel::Result<()> {
+    let temp = tempdir().unwrap();
+    let data = temp.path().join("data");
+    let applications = temp.path().join("applications");
+    let fake = TauriFake::new().with_data_dir(&data);
+    let _tauri = app.swap(fake.handle());
+    let source = common::appimage_type2(&temp.path().join("Clock.AppImage"));
+    let item = {
+        let registry = app::services::intake::IntakeRegistry::default();
+        app::services::intake::accept_paths(&registry, &data, vec![source])
+            .await
+            .unwrap()
+            .items
+            .into_iter()
+            .next()
+            .unwrap()
+    };
+    let provider = AppImageProvider::new(&data, &applications);
+    let intent = app::services::operations::Intent {
+        marker: "install".to_owned(),
+        intake_key: Some(item.intake_key),
+        source_name: Some(item.safe_name),
+        source_sha256: Some(item.sha256),
+        installation_key: Some(generate_key()),
+        ..app::services::operations::Intent::default()
+    };
+    let install = app::services::operations::submit(&generate_key(), "install", "Clock", intent)
+        .await
+        .unwrap();
+    app::services::operations::run_until_idle(&provider, 8).await.unwrap();
+    let planned = find_operation(&install.public_key).await;
+    app::services::operations::confirm(
+        &planned.public_key,
+        planned.revision,
+        &planned.plan_digest.clone().unwrap(),
+        &[],
+    )
+    .await
+    .unwrap();
+    app::services::operations::run_until_idle(&provider, 8).await.unwrap();
+    let installed = Installation::query().first().await?.unwrap();
+    let key = installed.public_key.clone();
+
+    let invalid = app
+        .post("/removal-plans")
+        .form([
+            ("request_key", generate_key()),
+            ("installation_key", key.clone()),
+            ("revision", installed.revision.to_string()),
+            ("mode", "missing_entry".to_owned()),
+        ])
+        .await;
+    invalid.assert_redirect();
+    assert!(Operation::query().filter(Operation::kind.eq("remove")).count().await? == 0);
+
+    let response = app
+        .post(format!("/installations/{key}/checks"))
+        .form([
+            ("request_key", generate_key()),
+            ("revision", installed.revision.to_string()),
+        ])
+        .await;
+    response.assert_redirect();
+    let location = response.header("location").expect("activity location").to_owned();
+    let check_key = location.trim_start_matches("/activity/").to_owned();
+    app::services::operations::run_until_idle(&provider, 8).await.unwrap();
+    let reviewed = find_operation(&check_key).await;
+    assert_eq!(reviewed.kind, "check");
+    assert_eq!(reviewed.state, "awaiting_review");
+    let active = app
+        .post(format!("/installations/{key}/checks"))
+        .form([
+            ("request_key", generate_key()),
+            ("revision", installed.revision.to_string()),
+        ])
+        .await;
+    active.assert_redirect();
+    assert_eq!(
+        active.header("location"),
+        Some(format!("/activity/{check_key}").as_str())
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn preview_mode_cannot_run_an_installation_check(app: Application) {
+    app.post("/installations/00000000000000000000000000000000/checks")
+        .form([("request_key", generate_key()), ("revision", "1".to_owned())])
+        .await
+        .assert_not_found();
+}
+
+#[laravel::test]
+async fn a_tar_preview_choice_reaches_review_and_installs(app: Application) -> laravel::Result<()> {
+    let temp = tempdir().unwrap();
+    let data = temp.path().join("data");
+    let applications = temp.path().join("applications");
+    let fake = TauriFake::new().with_data_dir(&data);
+    let _tauri = app.swap(fake.handle());
+    let source = common::tar_multi(
+        &temp.path().join("multi.tar.zst"),
+        app::services::packages::archive::Compression::Zstd,
+    );
+    fake.script_open_files(Some(vec![source]));
+
+    let response = app.post("/file-selections").await;
+    response.assert_redirect();
+    let location = response.header("location").expect("redirect location").to_owned();
+    let batch_key = location.trim_start_matches("/intake/").to_owned();
+    let page = app.get(&location).await;
+    page.assert_ok()
+        .assert_inertia()
+        .component("Intake/Preview")
+        .equals("batch.items.0.family", "tar")
+        .equals("batch.items.0.providerAvailable", true);
+    let intake_key = page
+        .assert_inertia()
+        .prop("batch.items.0.intakeKey")
+        .and_then(|value| value.as_str())
+        .expect("intake key")
+        .to_owned();
+
+    let response = app
+        .post(format!("/intake/{batch_key}/installations"))
+        .form([("request_key", generate_key()), ("intake_key", intake_key)])
+        .await;
+    response.assert_redirect();
+    let operation_key = response
+        .header("location")
+        .expect("activity location")
+        .trim_start_matches("/activity/")
+        .to_owned();
+    let provider = AppImageProvider::new(&data, &applications);
+    app::services::operations::run_until_idle(&provider, 8).await.unwrap();
+    let choosing = find_operation(&operation_key).await;
+    assert_eq!(choosing.state, "awaiting_choice");
+    assert_eq!(
+        choosing
+            .plan_json
+            .as_deref()
+            .and_then(|json| serde_json::from_str::<serde_json::Value>(json).ok())
+            .and_then(|value| value.get("choices").cloned())
+            .unwrap(),
+        serde_json::json!(["bin/clock", "bin/helper"])
+    );
+
+    app.post(format!("/activity/{operation_key}/choices"))
+        .form([
+            ("revision", choosing.revision.to_string()),
+            ("choice_id", "bin/helper".to_owned()),
+        ])
+        .await
+        .assert_redirect();
+    app::services::operations::run_until_idle(&provider, 8).await.unwrap();
+    let reviewed = find_operation(&operation_key).await;
+    assert_eq!(reviewed.state, "awaiting_review");
+    app.post(format!("/activity/{operation_key}/confirmations"))
+        .form([
+            ("revision", reviewed.revision.to_string()),
+            ("plan_digest", reviewed.plan_digest.clone().unwrap()),
+        ])
+        .await
+        .assert_redirect();
+    app::services::operations::run_until_idle(&provider, 8).await.unwrap();
+    let installation = Installation::query().first().await?.unwrap();
+    assert_eq!(installation.provider, "tar");
+    assert_eq!(find_operation(&operation_key).await.state, "succeeded");
+    assert!(
+        data.join("apps")
+            .join(&installation.public_key)
+            .join("payload/bin/helper")
+            .is_file()
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn f09_preview_shows_package_families_without_install_actions(app: Application) -> laravel::Result<()> {
+    let temp = tempdir().unwrap();
+    let data = temp.path().join("data");
+    let fake = TauriFake::new().with_data_dir(&data);
+    let _tauri = app.swap(fake.handle());
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/f09");
+    fake.script_open_files(Some(vec![
+        fixtures.join("portable.tgz"),
+        fixtures.join("clock.xbps"),
+        fixtures.join("desk-clock-1.2-x86_64-2.txz"),
+        fixtures.join("mixed.tar.gz"),
+    ]));
+    let response = app.post("/file-selections").await;
+    response.assert_redirect();
+    let location = response.header("location").expect("redirect location").to_owned();
+    let page = app.get(&location).await;
+    page.assert_ok()
+        .assert_inertia()
+        .component("Intake/Preview")
+        .equals("batch.items.0.family", "tar")
+        .equals("batch.items.0.providerAvailable", true)
+        .equals("batch.items.1.family", "xbps")
+        .equals("batch.items.1.providerAvailable", false)
+        .equals("batch.items.1.reasonCode", "provider_unavailable")
+        .equals("batch.items.2.family", "slackware")
+        .equals("batch.items.2.providerAvailable", false)
+        .equals("batch.items.3.family", "ambiguous")
+        .equals("batch.items.3.providerAvailable", false)
+        .equals("batch.items.3.reasonCode", "ambiguous_archive");
+
+    let batch_key = location.trim_start_matches("/intake/").to_owned();
+    let xbps_key = page
+        .assert_inertia()
+        .prop("batch.items.1.intakeKey")
+        .and_then(|value| value.as_str())
+        .expect("xbps intake key")
+        .to_owned();
+    let operations = Operation::query().count().await?;
+    let response = app
+        .post(format!("/intake/{batch_key}/installations"))
+        .form([("request_key", generate_key()), ("intake_key", xbps_key)])
+        .await;
+    response.assert_redirect();
+    assert_eq!(Operation::query().count().await?, operations);
+    Ok(())
+}

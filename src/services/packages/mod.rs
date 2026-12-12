@@ -1,0 +1,13 @@
+pub mod appimage;
+pub mod archive;
+#[cfg(feature = "flatpak")]
+pub mod flatpak;
+
+pub use appimage::{
+    AppImageError, AppImageInfo, DesktopMetadata, FUSE_DEVICE, ImageKind, exec_allowed, filesystem_allows_exec,
+    fuse_available, inspect,
+};
+pub use archive::{
+    ArchiveEntry, ArchiveError, ArchiveLimits, ArchiveMetadata, ArchivePreview, Compression, EntryKind, Inventory,
+    InventoryEntry, TarMarkers,
+};

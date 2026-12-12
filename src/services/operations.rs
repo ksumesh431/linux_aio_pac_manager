@@ -15,6 +15,9 @@ use crate::services::library::{generate_key, sha256_hex};
 
 pub const KIND_INSTALL: &str = "install";
 pub const KIND_REMOVE: &str = "remove";
+pub const KIND_CHECK: &str = "check";
+pub const KIND_SOURCE_CHANGE: &str = "source_change";
+pub const KIND_CATALOG_SYNC: &str = "catalog_sync";
 
 pub const STATE_QUEUED_PLAN: &str = "queued_plan";
 pub const STATE_PLANNING: &str = "planning";
@@ -49,7 +52,7 @@ impl From<laravel::Error> for OperationError {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Intent {
     pub marker: String,
@@ -57,9 +60,37 @@ pub struct Intent {
     pub choices: Vec<String>,
     #[serde(default)]
     pub choice: Option<String>,
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub source_key: Option<String>,
+    #[serde(default)]
+    pub source_definition: Option<crate::services::sources::SourceDefinition>,
+    #[serde(default)]
+    pub offer_key: Option<String>,
+    #[serde(default)]
+    pub generation: Option<String>,
+    #[serde(default)]
+    pub source_revision: Option<i64>,
+    #[serde(default)]
+    pub flatpak_remote: Option<String>,
+    #[serde(default)]
+    pub flatpak_ref: Option<String>,
+    #[serde(default)]
+    pub intake_key: Option<String>,
+    #[serde(default)]
+    pub source_name: Option<String>,
+    #[serde(default)]
+    pub source_sha256: Option<String>,
+    #[serde(default)]
+    pub installation_key: Option<String>,
+    #[serde(default)]
+    pub expected_revision: Option<i64>,
+    #[serde(default)]
+    pub mode: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Plan {
     pub operation_key: String,
@@ -71,6 +102,20 @@ pub struct Plan {
     pub choice: Option<String>,
     #[serde(default)]
     pub required_acknowledgements: Vec<String>,
+    #[serde(default)]
+    pub install: Option<crate::services::installations::InstallPlan>,
+    #[serde(default)]
+    pub tar: Option<crate::services::installations::TarPlan>,
+    #[serde(default)]
+    pub removal: Option<crate::services::installations::RemovePlan>,
+    #[serde(default)]
+    pub check: Option<crate::services::installations::CheckPlan>,
+    #[serde(default)]
+    pub source: Option<crate::services::sources::SourceChangePlan>,
+    #[serde(default)]
+    pub catalog: Option<crate::services::catalog::CatalogSyncPlan>,
+    #[serde(default)]
+    pub flatpak: Option<crate::services::installations::FlatpakInstallPlan>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -98,10 +143,45 @@ pub enum Failure {
     Unknown(String),
 }
 
-#[allow(async_fn_in_trait)]
 pub trait OperationProvider {
-    async fn apply(&self, plan: &Plan) -> Result<Observation, Failure>;
-    async fn observe(&self, plan: &Plan) -> Observation;
+    fn apply(&self, plan: &Plan) -> impl std::future::Future<Output = Result<Observation, Failure>> + Send;
+    fn observe(&self, plan: &Plan) -> impl std::future::Future<Output = Observation> + Send;
+
+    fn apply_source(&self, _plan: &Plan) -> impl std::future::Future<Output = Result<Observation, Failure>> + Send {
+        async { Err(Failure::Known("unsupported_operation".to_owned())) }
+    }
+
+    fn observe_source(&self, _plan: &Plan) -> impl std::future::Future<Output = Observation> + Send {
+        async { Observation::Unknown }
+    }
+
+    fn apply_catalog(&self, _plan: &Plan) -> impl std::future::Future<Output = Result<Observation, Failure>> + Send {
+        async { Err(Failure::Known("unsupported_operation".to_owned())) }
+    }
+
+    fn observe_catalog(&self, _plan: &Plan) -> impl std::future::Future<Output = Observation> + Send {
+        async { Observation::Unknown }
+    }
+
+    /// Commit the manager-owned publication after an exact observation.
+    fn complete(&self, _plan: &Plan) -> impl std::future::Future<Output = Result<(), Failure>> + Send {
+        async { Ok(()) }
+    }
+
+    /// Restore an interrupted change when the effect provably did not take place.
+    fn restore(&self, _plan: &Plan) -> impl std::future::Future<Output = Result<(), Failure>> + Send {
+        async { Ok(()) }
+    }
+
+    /// The private workspace this provider plans staged local files from.
+    fn workspace(&self) -> Option<&std::path::Path> {
+        None
+    }
+
+    /// The user's exported application entries, when the provider owns one.
+    fn applications(&self) -> Option<&std::path::Path> {
+        None
+    }
 }
 
 /// Used by the desktop shell until a real package provider lands.
@@ -176,7 +256,10 @@ impl OperationsState {
 
 pub async fn submit(request_key: &str, kind: &str, label: &str, intent: Intent) -> Result<Operation, OperationError> {
     validate_key("requestKey", request_key)?;
-    if !matches!(kind, KIND_INSTALL | KIND_REMOVE) {
+    if !matches!(
+        kind,
+        KIND_INSTALL | KIND_REMOVE | KIND_CHECK | KIND_SOURCE_CHANGE | KIND_CATALOG_SYNC
+    ) {
         return Err(OperationError::Invalid("unsupported operation kind".to_owned()));
     }
     validate_label(label)?;
@@ -434,13 +517,16 @@ pub async fn run_once<P: OperationProvider>(provider: &P) -> Result<bool, Operat
         return Ok(true);
     }
     if let Some(operation) = first_in_state(STATE_QUEUED_PLAN).await? {
-        plan_operation(operation).await?;
+        plan_operation(operation, provider.workspace(), provider.applications()).await?;
         return Ok(true);
     }
     Ok(false)
 }
 
-pub fn spawn(state: Inject<OperationsState>) -> laravel::Result<()> {
+pub fn spawn<P: OperationProvider + Send + Sync + 'static>(
+    state: Inject<OperationsState>,
+    provider: P,
+) -> laravel::Result<()> {
     task::background(async move {
         loop {
             if state.is_stopping() {
@@ -448,7 +534,7 @@ pub fn spawn(state: Inject<OperationsState>) -> laravel::Result<()> {
             }
             let notified = state.wake.notified();
             tokio::pin!(notified);
-            let worked = run_until_idle(&UnavailableProvider, 16).await.unwrap_or(false);
+            let worked = run_until_idle(&provider, 16).await.unwrap_or(false);
             if !worked {
                 notified.await;
             }
@@ -515,7 +601,11 @@ pub async fn recover_pending() -> Result<(), OperationError> {
     Ok(())
 }
 
-async fn plan_operation(operation: Operation) -> Result<(), OperationError> {
+async fn plan_operation(
+    operation: Operation,
+    workspace: Option<&std::path::Path>,
+    applications: Option<&std::path::Path>,
+) -> Result<(), OperationError> {
     if !transition(
         &operation,
         STATE_QUEUED_PLAN,
@@ -549,6 +639,13 @@ async fn plan_operation(operation: Operation) -> Result<(), OperationError> {
             choices: intent.choices,
             choice: None,
             required_acknowledgements: Vec::new(),
+            install: None,
+            tar: None,
+            removal: None,
+            check: None,
+            source: None,
+            catalog: None,
+            flatpak: None,
         };
         let plan_json = serde_json::to_string(&plan)?;
         let public_key = operation.public_key.clone();
@@ -571,20 +668,351 @@ async fn plan_operation(operation: Operation) -> Result<(), OperationError> {
         return Ok(());
     }
 
-    let plan = Plan {
+    let mut plan = Plan {
         operation_key: operation.public_key.clone(),
         kind: operation.kind.clone(),
-        marker: intent.marker,
-        choices: intent.choices,
-        choice: selected,
+        marker: intent.marker.clone(),
+        choices: intent.choices.clone(),
+        choice: selected.clone(),
         required_acknowledgements: Vec::new(),
+        install: None,
+        tar: None,
+        removal: None,
+        check: None,
+        source: None,
+        catalog: None,
+        flatpak: None,
     };
+
+    if operation.kind == KIND_INSTALL
+        && (intent.flatpak_ref.is_some() || intent.mode.as_deref() == Some("bundle") && intent.intake_key.is_some())
+    {
+        let Some(workspace) = workspace else {
+            finish(
+                &operation,
+                STATE_FAILED,
+                Some("provider_unavailable"),
+                None,
+                json!({ "reason": "no provider can resolve the Flatpak ref" }),
+            )
+            .await?;
+            return Ok(());
+        };
+        match crate::services::installations::plan_flatpak_install(
+            &crate::services::installations::paths_for(workspace),
+            &operation.public_key,
+            &intent,
+        )
+        .await
+        {
+            Ok(flatpak) => {
+                plan.marker = flatpak.display_name.clone();
+                plan.flatpak = Some(flatpak);
+            }
+            Err(failure) => {
+                finish(
+                    &operation,
+                    STATE_FAILED,
+                    Some(failure.code),
+                    None,
+                    json!({ "reason": failure.message }),
+                )
+                .await?;
+                return Ok(());
+            }
+        }
+    } else if operation.kind == KIND_INSTALL && intent.offer_key.is_some() && intent.intake_key.is_none() {
+        let Some(workspace) = workspace else {
+            finish(
+                &operation,
+                STATE_FAILED,
+                Some("provider_unavailable"),
+                None,
+                json!({ "reason": "no provider can fetch the offer" }),
+            )
+            .await?;
+            return Ok(());
+        };
+        match crate::services::catalog::prepare_offer(&crate::services::installations::paths_for(workspace), &intent)
+            .await
+        {
+            Ok(prepared) => {
+                let is_tar = prepared.provider == "tar";
+                let mut inner = intent.clone();
+                inner.intake_key = Some(prepared.intake_key);
+                inner.source_name = Some(prepared.source_name);
+                inner.source_sha256 = Some(prepared.source_sha256);
+                inner.provider = Some(prepared.provider);
+                inner.source_key = Some(prepared.source_key);
+                inner.source_revision = Some(prepared.source_revision);
+                inner.offer_key = Some(prepared.offer_key);
+                let result = if is_tar {
+                    crate::services::installations::plan_tar_install(
+                        &crate::services::installations::paths_for(workspace),
+                        &operation.public_key,
+                        &inner,
+                        selected.as_deref(),
+                    )
+                    .await
+                    .map(|tar| {
+                        plan.marker = tar.display_name.clone();
+                        plan.choices = if tar.entry.is_none() {
+                            tar.choices.clone()
+                        } else {
+                            Vec::new()
+                        };
+                        plan.tar = Some(tar);
+                    })
+                } else {
+                    crate::services::installations::plan_install(
+                        &crate::services::installations::paths_for(workspace),
+                        &operation.public_key,
+                        &inner,
+                    )
+                    .await
+                    .map(|install| {
+                        plan.marker = install.display_name.clone();
+                        plan.install = Some(install);
+                    })
+                };
+                if let Err(failure) = result {
+                    finish(
+                        &operation,
+                        STATE_FAILED,
+                        Some(failure.code),
+                        None,
+                        json!({ "reason": failure.message }),
+                    )
+                    .await?;
+                    return Ok(());
+                }
+            }
+            Err(failure) => {
+                finish(
+                    &operation,
+                    STATE_FAILED,
+                    Some(failure.code),
+                    None,
+                    json!({ "reason": failure.message }),
+                )
+                .await?;
+                return Ok(());
+            }
+        }
+    } else if operation.kind == KIND_INSTALL && intent.intake_key.is_some() {
+        let Some(workspace) = workspace else {
+            finish(
+                &operation,
+                STATE_FAILED,
+                Some("provider_unavailable"),
+                None,
+                json!({ "reason": "no provider can read the staged file" }),
+            )
+            .await?;
+            return Ok(());
+        };
+        let result = if intent.provider.as_deref() == Some("tar") {
+            crate::services::installations::plan_tar_install(
+                &crate::services::installations::paths_for(workspace),
+                &operation.public_key,
+                &intent,
+                selected.as_deref(),
+            )
+            .await
+            .map(|tar| {
+                plan.marker = tar.display_name.clone();
+                plan.choices = if tar.entry.is_none() {
+                    tar.choices.clone()
+                } else {
+                    Vec::new()
+                };
+                plan.tar = Some(tar);
+            })
+        } else {
+            crate::services::installations::plan_install(
+                &crate::services::installations::paths_for(workspace),
+                &operation.public_key,
+                &intent,
+            )
+            .await
+            .map(|install| {
+                plan.marker = install.display_name.clone();
+                plan.install = Some(install);
+            })
+        };
+        if let Err(failure) = result {
+            finish(
+                &operation,
+                STATE_FAILED,
+                Some(failure.code),
+                None,
+                json!({ "reason": failure.message }),
+            )
+            .await?;
+            return Ok(());
+        }
+    } else if operation.kind == KIND_REMOVE && intent.installation_key.is_some() {
+        let (Some(workspace), Some(applications)) = (workspace, applications) else {
+            finish(
+                &operation,
+                STATE_FAILED,
+                Some("provider_unavailable"),
+                None,
+                json!({ "reason": "no provider can verify the installed copy" }),
+            )
+            .await?;
+            return Ok(());
+        };
+        let revision = intent.expected_revision.unwrap_or(0);
+        tracing::info!(operation = %operation.public_key, "planning removal");
+        match crate::services::installations::plan_remove(
+            &crate::services::installations::paths_for(workspace),
+            applications,
+            intent.installation_key.as_deref().unwrap_or_default(),
+            &operation.public_key,
+            revision,
+            intent.mode.as_deref().unwrap_or("remove"),
+        )
+        .await
+        {
+            Ok(removal) => {
+                tracing::info!(operation = %operation.public_key, "removal plan built");
+                plan.marker = removal.display_name.clone();
+                plan.removal = Some(removal);
+            }
+            Err(failure) => {
+                finish(
+                    &operation,
+                    STATE_FAILED,
+                    Some(failure.code),
+                    None,
+                    json!({ "reason": failure.message }),
+                )
+                .await?;
+                return Ok(());
+            }
+        }
+    } else if operation.kind == KIND_CHECK && intent.installation_key.is_some() {
+        let (Some(workspace), Some(applications)) = (workspace, applications) else {
+            finish(
+                &operation,
+                STATE_FAILED,
+                Some("provider_unavailable"),
+                None,
+                json!({ "reason": "no provider can observe the installed copy" }),
+            )
+            .await?;
+            return Ok(());
+        };
+        match crate::services::installations::plan_check(
+            &crate::services::installations::paths_for(workspace),
+            applications,
+            intent.installation_key.as_deref().unwrap_or_default(),
+            intent.expected_revision.unwrap_or(0),
+        )
+        .await
+        {
+            Ok(check) => {
+                plan.marker = check.display_name.clone();
+                plan.check = Some(check);
+            }
+            Err(failure) => {
+                finish(
+                    &operation,
+                    STATE_FAILED,
+                    Some(failure.code),
+                    None,
+                    json!({ "reason": failure.message }),
+                )
+                .await?;
+                return Ok(());
+            }
+        }
+    }
+
+    if plan.tar.as_ref().is_some_and(|tar| tar.entry.is_none()) && !plan.choices.is_empty() {
+        let planned_key = plan.tar.as_ref().map(|tar| tar.installation_key.clone());
+        let plan_json = serde_json::to_string(&plan)?;
+        let public_key = operation.public_key.clone();
+        let updated = db::query!(
+            "UPDATE operations SET state = 'awaiting_choice', plan_json = {plan_json}, plan_digest = NULL, expires_at = NULL, installation_key = {planned_key}, phase = NULL, revision = revision + 1, updated_at = CURRENT_TIMESTAMP \
+             WHERE public_key = {public_key} AND state = 'planning'"
+        )
+        .update()
+        .await?;
+        if updated > 0 {
+            append_event(
+                operation.id,
+                "choice_required",
+                STATE_AWAITING_CHOICE,
+                Some("inspect"),
+                json!({}),
+            )
+            .await?;
+        }
+        return Ok(());
+    }
+
+    if operation.kind == KIND_CATALOG_SYNC {
+        match crate::services::catalog::plan_sync(&intent).await {
+            Ok(catalog) => {
+                plan.marker = catalog.label.clone();
+                plan.catalog = Some(catalog);
+            }
+            Err(failure) => {
+                finish(
+                    &operation,
+                    STATE_FAILED,
+                    Some(failure.code),
+                    None,
+                    json!({ "reason": failure.message }),
+                )
+                .await?;
+                return Ok(());
+            }
+        }
+    }
+
+    if operation.kind == KIND_SOURCE_CHANGE {
+        match crate::services::sources::plan_change(&intent).await {
+            Ok(source) => {
+                plan.marker = source.label.clone();
+                plan.source = Some(source);
+            }
+            Err(failure) => {
+                finish(
+                    &operation,
+                    STATE_FAILED,
+                    Some(failure.code),
+                    None,
+                    json!({ "reason": failure.message }),
+                )
+                .await?;
+                return Ok(());
+            }
+        }
+    }
+
+    let planned_source_key = plan
+        .source
+        .as_ref()
+        .and_then(|source| source.source_key.clone())
+        .or_else(|| plan.catalog.as_ref().map(|catalog| catalog.source_key.clone()));
+    let planned_installation_key = plan
+        .install
+        .as_ref()
+        .map(|install| install.installation_key.clone())
+        .or_else(|| plan.tar.as_ref().map(|tar| tar.installation_key.clone()))
+        .or_else(|| plan.flatpak.as_ref().map(|flatpak| flatpak.installation_key.clone()))
+        .or_else(|| plan.removal.as_ref().map(|removal| removal.installation_key.clone()))
+        .or_else(|| plan.check.as_ref().map(|check| check.installation_key.clone()))
+        .or_else(|| operation.installation_key.clone());
     let plan_json = serde_json::to_string(&plan)?;
     let digest = sha256_hex(plan_json.as_bytes());
     let expires = laravel::now().plus(15.minutes()).timestamp();
     let public_key = operation.public_key.clone();
     let updated = db::query!(
-        "UPDATE operations SET state = 'awaiting_review', plan_json = {plan_json}, plan_digest = {digest}, expires_at = {expires}, phase = NULL, revision = revision + 1, updated_at = CURRENT_TIMESTAMP \
+        "UPDATE operations SET state = 'awaiting_review', plan_json = {plan_json}, plan_digest = {digest}, expires_at = {expires}, installation_key = {planned_installation_key}, source_key = {planned_source_key}, phase = NULL, revision = revision + 1, updated_at = CURRENT_TIMESTAMP \
          WHERE public_key = {public_key} AND state = 'planning'"
     )
     .update()
@@ -629,7 +1057,14 @@ async fn apply_operation<P: OperationProvider>(operation: Operation, provider: &
     }
     let plan = plan_for(&operation)?;
 
-    match provider.apply(&plan).await {
+    let applied = if operation.kind == KIND_SOURCE_CHANGE {
+        provider.apply_source(&plan).await
+    } else if operation.kind == KIND_CATALOG_SYNC {
+        provider.apply_catalog(&plan).await
+    } else {
+        provider.apply(&plan).await
+    };
+    match applied {
         Ok(observation) => {
             if !transition(
                 &operation,
@@ -644,7 +1079,13 @@ async fn apply_operation<P: OperationProvider>(operation: Operation, provider: &
                 return Ok(());
             }
             let operation = load(&operation.public_key).await?;
-            let observed = provider.observe(&plan).await;
+            let observed = if operation.kind == KIND_SOURCE_CHANGE {
+                provider.observe_source(&plan).await
+            } else if operation.kind == KIND_CATALOG_SYNC {
+                provider.observe_catalog(&plan).await
+            } else {
+                provider.observe(&plan).await
+            };
             if agrees(&operation.kind, observation) && agrees(&operation.kind, observed) {
                 transition(
                     &operation,
@@ -656,14 +1097,40 @@ async fn apply_operation<P: OperationProvider>(operation: Operation, provider: &
                 )
                 .await?;
                 let operation = load(&operation.public_key).await?;
-                finish(
-                    &operation,
-                    STATE_SUCCEEDED,
-                    None,
-                    Some(1000),
-                    json!({ "observation": observed.as_str() }),
-                )
-                .await?;
+                match provider.complete(&plan).await {
+                    Ok(()) => {
+                        finish(
+                            &operation,
+                            STATE_SUCCEEDED,
+                            None,
+                            Some(1000),
+                            json!({ "observation": observed.as_str() }),
+                        )
+                        .await?;
+                    }
+                    Err(Failure::Known(code)) => {
+                        transition(
+                            &operation,
+                            STATE_PUBLISHING,
+                            STATE_NEEDS_REPAIR,
+                            Some("reconcile"),
+                            "publication_failed",
+                            json!({ "reason": code }),
+                        )
+                        .await?;
+                    }
+                    Err(Failure::Unknown(reason)) => {
+                        transition(
+                            &operation,
+                            STATE_PUBLISHING,
+                            STATE_NEEDS_REPAIR,
+                            Some("reconcile"),
+                            "publication_uncertain",
+                            json!({ "reason": reason }),
+                        )
+                        .await?;
+                    }
+                }
             } else {
                 transition(
                     &operation,
@@ -709,16 +1176,83 @@ async fn reconcile_operation<P: OperationProvider>(operation: Operation, provide
     }
     let operation = load(&operation.public_key).await?;
     let plan = plan_for(&operation)?;
-    let observed = provider.observe(&plan).await;
+    let observed = if operation.kind == KIND_SOURCE_CHANGE {
+        provider.observe_source(&plan).await
+    } else if operation.kind == KIND_CATALOG_SYNC {
+        provider.observe_catalog(&plan).await
+    } else {
+        provider.observe(&plan).await
+    };
     if agrees(&operation.kind, observed) {
-        finish(
-            &operation,
-            STATE_SUCCEEDED,
-            None,
-            Some(1000),
-            json!({ "observation": observed.as_str(), "reconciled": true }),
-        )
-        .await?;
+        match provider.complete(&plan).await {
+            Ok(()) => {
+                finish(
+                    &operation,
+                    STATE_SUCCEEDED,
+                    None,
+                    Some(1000),
+                    json!({ "observation": observed.as_str(), "reconciled": true }),
+                )
+                .await?;
+            }
+            Err(Failure::Known(code)) => {
+                transition(
+                    &operation,
+                    STATE_RECONCILING,
+                    STATE_NEEDS_REPAIR,
+                    Some("reconcile"),
+                    "publication_failed",
+                    json!({ "reason": code }),
+                )
+                .await?;
+            }
+            Err(Failure::Unknown(reason)) => {
+                transition(
+                    &operation,
+                    STATE_RECONCILING,
+                    STATE_NEEDS_REPAIR,
+                    Some("reconcile"),
+                    "publication_uncertain",
+                    json!({ "reason": reason }),
+                )
+                .await?;
+            }
+        }
+    } else if observed == Observation::Exact && operation.kind == KIND_REMOVE {
+        match provider.restore(&plan).await {
+            Ok(()) => {
+                finish(
+                    &operation,
+                    STATE_FAILED,
+                    Some("interrupted_removal"),
+                    None,
+                    json!({ "observation": observed.as_str(), "restored": true }),
+                )
+                .await?;
+            }
+            Err(Failure::Known(code)) => {
+                transition(
+                    &operation,
+                    STATE_RECONCILING,
+                    STATE_NEEDS_REPAIR,
+                    Some("reconcile"),
+                    "restore_failed",
+                    json!({ "reason": code }),
+                )
+                .await?;
+            }
+            Err(Failure::Unknown(reason)) => {
+                transition(
+                    &operation,
+                    STATE_RECONCILING,
+                    STATE_NEEDS_REPAIR,
+                    Some("reconcile"),
+                    "restore_uncertain",
+                    json!({ "reason": reason }),
+                )
+                .await?;
+            }
+        }
     } else if observed == Observation::Absent && operation.kind == KIND_INSTALL {
         finish(
             &operation,
@@ -746,6 +1280,8 @@ fn agrees(kind: &str, observation: Observation) -> bool {
     match kind {
         KIND_INSTALL => observation == Observation::Exact,
         KIND_REMOVE => observation == Observation::Absent,
+        KIND_CHECK => true,
+        KIND_SOURCE_CHANGE | KIND_CATALOG_SYNC => observation == Observation::Exact,
         _ => false,
     }
 }
@@ -896,6 +1432,62 @@ async fn wake_executor() {
     if let Ok(state) = laravel::resolve::<OperationsState>().await {
         state.wake();
     }
+}
+
+/// The unresolved refresh operation for one source, if any.
+pub async fn unresolved_catalog_sync(source_key: &str) -> Result<Option<Operation>, OperationError> {
+    Ok(Operation::query()
+        .filter(Operation::source_key.eq(source_key))
+        .filter(Operation::kind.eq(KIND_CATALOG_SYNC))
+        .filter(
+            Operation::state.is_in(
+                [
+                    STATE_QUEUED_PLAN,
+                    STATE_PLANNING,
+                    STATE_AWAITING_REVIEW,
+                    STATE_QUEUED_APPLY,
+                    STATE_APPLYING,
+                    STATE_VERIFYING,
+                    STATE_PUBLISHING,
+                    STATE_NEEDS_REPAIR,
+                    STATE_QUEUED_RECONCILE,
+                    STATE_RECONCILING,
+                ]
+                .map(str::to_owned)
+                .to_vec(),
+            ),
+        )
+        .order_by(Operation::id.desc())
+        .first()
+        .await?)
+}
+
+/// The unresolved operation that currently owns one installation slot, if any.
+pub async fn unresolved_for_installation(installation_key: &str) -> Result<Option<Operation>, OperationError> {
+    Ok(Operation::query()
+        .filter(Operation::installation_key.eq(installation_key))
+        .filter(
+            Operation::state.is_in(
+                [
+                    STATE_QUEUED_PLAN,
+                    STATE_PLANNING,
+                    STATE_AWAITING_CHOICE,
+                    STATE_AWAITING_REVIEW,
+                    STATE_QUEUED_APPLY,
+                    STATE_APPLYING,
+                    STATE_VERIFYING,
+                    STATE_PUBLISHING,
+                    STATE_NEEDS_REPAIR,
+                    STATE_QUEUED_RECONCILE,
+                    STATE_RECONCILING,
+                ]
+                .map(str::to_owned)
+                .to_vec(),
+            ),
+        )
+        .order_by(Operation::id.desc())
+        .first()
+        .await?)
 }
 
 pub async fn visible_counts() -> Result<(u64, u64), OperationError> {

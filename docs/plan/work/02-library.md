@@ -44,9 +44,22 @@ Each format is one vertical feature: local intake and/or verified offer, useful 
 
 **Gate:** E07 and common journey per decoder; X01–X03, X05, X07 and X08. Record any unsupported archive layout precisely instead of routing it to a shell.
 
+## S07.a
+
+**Archive routing and portable aliases · R13–R16, R25, R26 · after S07.** End result: ordinary `.tgz` and `.txz` apps complete the portable journey. Void and Slackware packages have a distinct, non-installable preview until their own cards.
+
+**Read:** [S07 evidence](../evidence.md#s07-01--portable-tar-lifecycle), [archive dispatch](../07-intake.md#archive-dispatch), [tar rules](../07-intake.md#tar-applications), [limits](../11-validation.md#limits), [E07.a](../13-scenarios.md#e07a). Gzip and xz are already detected by content; the gap is family selection.
+
+1. Add F09 paired examples to `tests/fixtures/`, `tests/archive.rs` and `tests/intake.rs`. Reproduce the same suffix with two different meanings. Put a valid `AppRun` first and a decisive package marker after entry 2,001, beyond S07's early scan. Record the observed result before changing the classifier.
+2. In `src/services/packages/archive.rs` reuse the S07 decoders and name normalization. Replace first-match and prefix-only decisions in `markers` with a complete bounded scan. In `src/services/intake.rs` ensure `refine_tar` never turns a scan error into a portable result. Match the picker and drop paths.
+3. In `Intake/Preview.tsx` and its typed props show **Void Linux (XBPS)** or **Slackware** and the unavailable reason. Check `src/http/handlers/intake_installations.rs` and the planning and apply paths in `src/services/installations.rs`. Recheck staged bytes even for a stale preview that previously said `tar`. Prove a direct request cannot reserve a portable slot or reach extraction in `tests/installations_http.rs` and `tests/installations.rs`.
+4. Exercise portable aliases through the existing install, entry choice, launch and removal paths. Confirm naming the same bytes `.tar.xz` or `.txz` cannot create a second slot. Reopen an S07 installation and check its original receipt and launcher. Repeat Alpine, Arch and AUR rejection cases. Leave source configuration and guest installation to S17.a/S17.b.
+
+**Gate:** E07.a, common journey for both portable aliases, X01–X03, X05, X07 and X08. Stop on any package reaching portable extraction, even with its provider missing. After evidence, next is [S08](#s08).
+
 ## S08
 
-**Repository management · R17 · after S07.** End result: add/edit/enable/disable/retire the first real typed source. Begin with `portable` only; each provider card adds its own variant.
+**Repository management · R17 · after S07.a.** End result: add/edit/enable/disable/retire the first real typed source. Begin with `portable` only; each provider card adds its own variant.
 
 **Read:** [source schema](../03-storage.md#source-tables), [definitions](../09-repositories.md#source-definitions), [mutations](../09-repositories.md#mutations), [signed documents](../09-repositories.md#signed-documents), [E08](../13-scenarios.md#e08).
 
@@ -66,7 +79,7 @@ Each format is one vertical feature: local intake and/or verified offer, useful 
 1. Add `catalog_state` and `offers` migrations, model(s), indexes and stable offer IDs. Add `tests/catalog_sync.rs` for valid generation, invalid partial replacement, stale revision and restart. Build a bounded, typed portable-index parser reusing S08 signature policy.
 2. Implement `catalog_sync` in the executor with batches, pointer swap, revision bump and cleanup. Add refresh and icon routes, `services/catalog.rs`, normalized raster handling with fallback, and deterministic paginated reads. Verify disabled/retired sources disappear immediately.
 3. Render real `Catalog/Index` rows, source label, freshness, explicit **Install from [source]** and pointer gesture. Add `install_plans::store` accepting `policy=exact` only at this point. Revalidate offer, source revision and artifact pin; hand verified staged downloads to the existing AppImage/tar actions.
-4. Test last-good browse offline, stale or changed artifact refusal, malformed icon, signed empty list, cancellation and generation swap. Complete installed launcher and removal proof from each available portable offer.
+4. Test last-good browse offline, stale or changed artifact refusal, malformed icon, signed empty list, cancellation and generation swap. Repeat the [S07.a dispatch cases](../07-intake.md#archive-dispatch) with a signed portable offer. Complete installed launcher and removal proof from each available portable offer.
 
 **Gate:** E09, X01–X07 as applicable and X08. No recommendation or switching by package name. Inspect memory/DB cost with a large generation.
 

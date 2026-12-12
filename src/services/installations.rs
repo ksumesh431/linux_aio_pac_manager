@@ -1,0 +1,2973 @@
+//! AppImage installation lifecycle: plan, apply, observe, launch and safe removal.
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Write};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+
+use laravel::db;
+use laravel::model::create;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::models::Installation;
+use crate::services::library::{
+    DesktopPaths, Receipt, ReceiptExport, ReceiptIdentity, ReceiptOrigin, generate_key, read_receipt_in,
+    receipt_digest, sha256_hex, write_receipt_in,
+};
+use crate::services::operations::{
+    Failure, Intent, KIND_CHECK, KIND_INSTALL, KIND_REMOVE, Observation, OperationProvider, Plan,
+};
+use crate::services::packages::appimage::{self, AppImageError};
+
+pub const PROVIDER: &str = "appimage";
+pub const TAR_PROVIDER: &str = "tar";
+pub const FLATPAK_PROVIDER: &str = "flatpak";
+pub const FLATPAK_PROFILE: &str = "flatpak-user";
+pub const PROFILE: &str = "portable";
+pub const ENTRY: &str = "payload/app.AppImage";
+pub const GENERIC_ICON: &str = "application-x-executable";
+const ICON_LIMIT: usize = 512 * 1024;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallPlan {
+    pub installation_key: String,
+    pub operation_key: String,
+    pub intake_key: String,
+    pub provider: String,
+    pub profile: String,
+    pub native_id: String,
+    pub version: String,
+    pub arch: String,
+    pub channel: String,
+    pub display_name: String,
+    pub source_label: String,
+    pub source_sha256: String,
+    pub source_size: u64,
+    #[serde(default)]
+    pub source_key: Option<String>,
+    #[serde(default)]
+    pub source_revision: Option<i64>,
+    #[serde(default)]
+    pub offer_key: Option<String>,
+    pub image_kind: String,
+    pub metadata_source: String,
+    pub has_icon: bool,
+    pub location_label: String,
+    pub effects: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RemovePlan {
+    pub installation_key: String,
+    #[serde(default)]
+    pub operation_key: String,
+    #[serde(default = "default_remove_mode")]
+    pub mode: String,
+    pub revision: i64,
+    pub display_name: String,
+    pub provider: String,
+    pub profile: String,
+    pub version: String,
+    pub location_label: String,
+    pub retained_data_label: String,
+    pub exports: Vec<String>,
+    pub effects: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckPlan {
+    pub installation_key: String,
+    pub revision: i64,
+    pub display_name: String,
+    pub provider: String,
+    pub profile: String,
+    pub status: String,
+    pub problem_code: Option<String>,
+    pub missing_exports: Vec<String>,
+    pub effects: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TarPlan {
+    pub installation_key: String,
+    pub operation_key: String,
+    pub intake_key: String,
+    pub provider: String,
+    pub profile: String,
+    pub native_id: String,
+    pub version: String,
+    pub arch: String,
+    pub channel: String,
+    pub display_name: String,
+    pub source_label: String,
+    pub source_sha256: String,
+    pub source_size: u64,
+    #[serde(default)]
+    pub source_key: Option<String>,
+    #[serde(default)]
+    pub source_revision: Option<i64>,
+    #[serde(default)]
+    pub offer_key: Option<String>,
+    pub compression: String,
+    pub wrapper: Option<String>,
+    pub entry: Option<String>,
+    pub working_dir: Option<String>,
+    pub choices: Vec<String>,
+    pub entry_count: u64,
+    pub expanded_bytes: u64,
+    pub inventory_digest: String,
+    pub has_icon: bool,
+    pub location_label: String,
+    pub effects: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlanFailure {
+    pub code: &'static str,
+    pub message: String,
+}
+
+impl PlanFailure {
+    fn new(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+}
+
+/// Inspect the staged bytes and build the exact install review.
+pub async fn plan_install(
+    paths: &DesktopPaths,
+    operation_key: &str,
+    intent: &Intent,
+) -> Result<InstallPlan, PlanFailure> {
+    let intake_key = intent
+        .intake_key
+        .as_deref()
+        .ok_or_else(|| PlanFailure::new("invalid_request", "the staged file reference is missing"))?;
+    require_key(intake_key).map_err(|_| PlanFailure::new("invalid_request", "the staged file reference is invalid"))?;
+    let installation_key = intent
+        .installation_key
+        .clone()
+        .filter(|key| require_key(key).is_ok())
+        .unwrap_or_else(generate_key);
+    let staged = paths.staging_root(intake_key).join("input");
+    verify_staged_file(&staged)?;
+
+    let source_sha256 = crate::services::library::sha256_file(&staged)
+        .map_err(|error| PlanFailure::new("unreadable", error.to_string()))?;
+    if let Some(expected) = &intent.source_sha256
+        && expected != &source_sha256
+    {
+        return Err(PlanFailure::new(
+            "input_changed",
+            "the staged file changed since it was inspected",
+        ));
+    }
+    let info = appimage::inspect(&staged).map_err(image_failure)?;
+    if !appimage::filesystem_allows_exec(&paths.apps) {
+        return Err(PlanFailure::new(
+            "noexec_filesystem",
+            "the application directory does not allow executables",
+        ));
+    }
+
+    let source_label = intent
+        .source_name
+        .clone()
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| "AppImage".to_owned());
+    let display_name = info
+        .metadata
+        .name
+        .clone()
+        .unwrap_or_else(|| fallback_name(&source_label));
+    let native_id = info
+        .metadata
+        .native_id
+        .clone()
+        .unwrap_or_else(|| format!("local.{}", &source_sha256[..16]));
+    let ownership_key = ownership_key(&native_id, &info.arch);
+
+    if let Some(existing) = Installation::query()
+        .filter(Installation::ownership_key.eq(&ownership_key))
+        .filter(Installation::state.ne("removed"))
+        .first()
+        .await
+        .map_err(database_failure)?
+    {
+        return Err(PlanFailure::new(
+            "already_installed",
+            format!("{} is already installed", existing.display_name),
+        ));
+    }
+    if paths.app_dir(&installation_key).exists() {
+        return Err(PlanFailure::new(
+            "already_installed",
+            "the reserved installation directory already exists",
+        ));
+    }
+
+    let mut warnings = vec![
+        "An installed AppImage is a native user program, not a sandbox. It runs with your user account.".to_owned(),
+    ];
+    if !appimage::fuse_available(Path::new(appimage::FUSE_DEVICE)) {
+        warnings.push("FUSE is not available on this machine, so the image cannot start yet.".to_owned());
+    }
+
+    Ok(InstallPlan {
+        installation_key: installation_key.clone(),
+        operation_key: operation_key.to_owned(),
+        intake_key: intake_key.to_owned(),
+        provider: PROVIDER.to_owned(),
+        profile: PROFILE.to_owned(),
+        native_id,
+        version: info.metadata.version.clone().unwrap_or_else(|| "unknown".to_owned()),
+        arch: info.arch.clone(),
+        channel: "local".to_owned(),
+        display_name,
+        source_label,
+        source_sha256,
+        source_size: info.size,
+        source_key: intent.source_key.clone(),
+        source_revision: intent.source_revision,
+        offer_key: intent.offer_key.clone(),
+        image_kind: info.kind.as_str().to_owned(),
+        metadata_source: info.metadata_source.to_owned(),
+        has_icon: info.icon.is_some(),
+        location_label: format!("apps/{installation_key}/"),
+        effects: vec![
+            format!("Copy the AppImage to apps/{installation_key}/payload/app.AppImage"),
+            "Add a private launcher and a desktop menu entry".to_owned(),
+            "Keep your original file unchanged".to_owned(),
+        ],
+        warnings,
+    })
+}
+
+/// Inspect a staged tar archive and build its install or entry-choice plan.
+pub async fn plan_tar_install(
+    paths: &DesktopPaths,
+    operation_key: &str,
+    intent: &Intent,
+    selected: Option<&str>,
+) -> Result<TarPlan, PlanFailure> {
+    let intake_key = intent
+        .intake_key
+        .as_deref()
+        .ok_or_else(|| PlanFailure::new("invalid_request", "the staged file reference is missing"))?;
+    require_key(intake_key).map_err(|_| PlanFailure::new("invalid_request", "the staged file reference is invalid"))?;
+    let installation_key = intent
+        .installation_key
+        .clone()
+        .filter(|key| require_key(key).is_ok())
+        .unwrap_or_else(generate_key);
+    let staged = paths.staging_root(intake_key).join("input");
+    verify_staged_file(&staged)?;
+    if let Some(failure) = tar_family_refusal(&staged, intent.source_name.as_deref().unwrap_or("archive")) {
+        return Err(failure);
+    }
+    let source_sha256 = crate::services::library::sha256_file(&staged)
+        .map_err(|error| PlanFailure::new("unreadable", error.to_string()))?;
+    if let Some(expected) = &intent.source_sha256
+        && expected != &source_sha256
+    {
+        return Err(PlanFailure::new(
+            "input_changed",
+            "the staged archive changed since it was inspected",
+        ));
+    }
+    let preview = crate::services::packages::archive::inspect(&staged)
+        .map_err(|error| PlanFailure::new(error.code, error.message))?;
+    if preview.entry.is_none() && preview.choices.is_empty() {
+        return Err(PlanFailure::new(
+            "no_entrypoint",
+            "the archive has no compatible executable entry",
+        ));
+    }
+    let entry = match selected {
+        Some(selected) => {
+            if !preview.choices.iter().any(|choice| choice == selected) && preview.entry.as_deref() != Some(selected) {
+                return Err(PlanFailure::new(
+                    "invalid_choice",
+                    "the selected entry is not in this plan",
+                ));
+            }
+            Some(selected.to_owned())
+        }
+        None => preview.entry.clone(),
+    };
+    if !crate::services::packages::appimage::filesystem_allows_exec(&paths.apps) {
+        return Err(PlanFailure::new(
+            "noexec_filesystem",
+            "the application directory does not allow executables",
+        ));
+    }
+
+    let source_label = intent
+        .source_name
+        .clone()
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| "archive".to_owned());
+    let display_name = preview
+        .metadata
+        .name
+        .clone()
+        .unwrap_or_else(|| fallback_name(&source_label));
+    let native_id = preview
+        .metadata
+        .native_id
+        .clone()
+        .unwrap_or_else(|| format!("local.{}", &source_sha256[..16]));
+    let arch = host_arch().to_owned();
+    let ownership_key = ownership_key(&native_id, &arch);
+    if let Some(existing) = Installation::query()
+        .filter(Installation::ownership_key.eq(&ownership_key))
+        .filter(Installation::state.ne("removed"))
+        .first()
+        .await
+        .map_err(database_failure)?
+    {
+        return Err(PlanFailure::new(
+            "already_installed",
+            format!("{} is already installed", existing.display_name),
+        ));
+    }
+    if paths.app_dir(&installation_key).exists() {
+        return Err(PlanFailure::new(
+            "already_installed",
+            "the reserved installation directory already exists",
+        ));
+    }
+
+    let work = paths.staging_root(intake_key).join("work");
+    fs::create_dir_all(&work).map_err(|error| PlanFailure::new("storage", error.to_string()))?;
+    set_mode(&work, 0o700).map_err(|error| PlanFailure::new("storage", error.to_string()))?;
+    let inventory_bytes = preview
+        .inventory
+        .to_json()
+        .map_err(|error| PlanFailure::new(error.code, error.message))?;
+    write_plan_file(&work.join("inventory.json"), &inventory_bytes)?;
+    if let Some(icon) = &preview.metadata.icon {
+        write_plan_file(&work.join("icon.png"), icon)?;
+    }
+    let inventory_digest = preview.inventory.digest();
+    let working_dir = entry.as_ref().map(|entry| {
+        let parent = entry.rsplit_once('/').map(|(dir, _)| dir).unwrap_or("");
+        if parent.is_empty() {
+            "payload".to_owned()
+        } else {
+            format!("payload/{parent}")
+        }
+    });
+    let mut warnings =
+        vec!["Extracted application files run natively with your user account, not in a sandbox.".to_owned()];
+    if preview.wrapper.is_some() {
+        warnings.push("One common top-level directory is treated as the application root.".to_owned());
+    }
+    let effects = vec![
+        format!("Extract the archive into apps/{installation_key}/payload/"),
+        if entry.is_some() {
+            "Use the selected executable as the launch entry".to_owned()
+        } else {
+            "Choose one executable before installing".to_owned()
+        },
+        "Add a private launcher and a desktop menu entry".to_owned(),
+        "Keep your original archive unchanged".to_owned(),
+    ];
+
+    Ok(TarPlan {
+        installation_key: installation_key.clone(),
+        operation_key: operation_key.to_owned(),
+        intake_key: intake_key.to_owned(),
+        provider: TAR_PROVIDER.to_owned(),
+        profile: PROFILE.to_owned(),
+        native_id,
+        version: preview.metadata.version.clone().unwrap_or_else(|| "unknown".to_owned()),
+        arch,
+        channel: "local".to_owned(),
+        display_name,
+        source_label,
+        source_sha256,
+        source_size: fs::metadata(&staged).map(|metadata| metadata.len()).unwrap_or(0),
+        source_key: intent.source_key.clone(),
+        source_revision: intent.source_revision,
+        offer_key: intent.offer_key.clone(),
+        compression: preview.compression.as_str().to_owned(),
+        wrapper: preview.wrapper.clone(),
+        entry,
+        working_dir,
+        choices: preview.choices.clone(),
+        entry_count: preview.inventory.paths.len() as u64,
+        expanded_bytes: preview.total_bytes,
+        inventory_digest,
+        has_icon: preview.metadata.icon.is_some(),
+        location_label: format!("apps/{installation_key}/"),
+        effects,
+        warnings,
+    })
+}
+
+fn write_plan_file(path: &Path, bytes: &[u8]) -> Result<(), PlanFailure> {
+    let mut options = OpenOptions::new();
+    options.write(true).create(true).truncate(true).mode(0o600);
+    let mut file = options
+        .open(path)
+        .map_err(|error| PlanFailure::new("storage", error.to_string()))?;
+    file.write_all(bytes)
+        .map_err(|error| PlanFailure::new("storage", error.to_string()))?;
+    file.sync_all()
+        .map_err(|error| PlanFailure::new("storage", error.to_string()))
+}
+
+/// Build the removal review for one installed copy.
+pub async fn plan_remove(
+    paths: &DesktopPaths,
+    applications: &Path,
+    installation_key: &str,
+    operation_key: &str,
+    expected_revision: i64,
+    mode: &str,
+) -> Result<RemovePlan, PlanFailure> {
+    require_key(installation_key)
+        .map_err(|_| PlanFailure::new("invalid_request", "the installation key is invalid"))?;
+    if !matches!(mode, "remove" | "missing_entry") {
+        return Err(PlanFailure::new("invalid_mode", "this removal mode is not available"));
+    }
+    let installation = Installation::query()
+        .filter(Installation::public_key.eq(installation_key))
+        .first()
+        .await
+        .map_err(database_failure)?
+        .ok_or_else(|| PlanFailure::new("unknown_installation", "the installation does not exist"))?;
+    if installation.state == "removed" {
+        return Err(PlanFailure::new(
+            "already_removed",
+            "this installation was already removed",
+        ));
+    }
+    if installation.revision != expected_revision {
+        return Err(PlanFailure::new("changed", "the installation changed; reload it"));
+    }
+    #[cfg(feature = "flatpak")]
+    if installation.provider == FLATPAK_PROVIDER {
+        let removal = RemovePlan {
+            installation_key: installation_key.to_owned(),
+            operation_key: operation_key.to_owned(),
+            mode: mode.to_owned(),
+            revision: installation.revision,
+            display_name: installation.display_name.clone(),
+            provider: installation.provider.clone(),
+            profile: installation.profile.clone(),
+            version: installation.version.clone(),
+            location_label: format!("apps/{installation_key}/"),
+            retained_data_label: "Flatpak application data and other refs are kept".to_owned(),
+            exports: Vec::new(),
+            effects: vec![
+                "Remove exactly this user Flatpak app ref".to_owned(),
+                "Keep the shared runtime, other branches and user data".to_owned(),
+                "Leave system Flatpak installations untouched".to_owned(),
+            ],
+            warnings: vec![
+                "Only the user installation is changed. No system scope, global cleanup or dependency sweep runs."
+                    .to_owned(),
+            ],
+        };
+        flatpak_plan_remove(&installation, &removal)?;
+        return Ok(removal);
+    }
+    #[cfg(not(feature = "flatpak"))]
+    if installation.provider == FLATPAK_PROVIDER {
+        return Err(PlanFailure::new(
+            "provider_unavailable",
+            "this build does not include the Flatpak provider",
+        ));
+    }
+    let receipt = parse_stored_receipt(&installation);
+    let app_dir = paths.app_dir(installation_key);
+    let payload = receipt
+        .as_ref()
+        .and_then(|receipt| match &receipt.locator {
+            crate::services::library::Locator::Portable { entry, .. } => Some(app_dir.join(entry)),
+            _ => None,
+        })
+        .unwrap_or_else(|| app_dir.join(ENTRY));
+
+    let (effects, warnings, exports) = if mode == "missing_entry" {
+        if installation.state != "needs_repair" || installation.problem_code.as_deref() != Some("missing_entry") {
+            return Err(PlanFailure::new(
+                "not_missing",
+                "only a copy whose absence was verified can be cleaned up this way",
+            ));
+        }
+        if payload.exists() {
+            return Err(PlanFailure::new("not_missing", "the installed copy is present again"));
+        }
+        let mut warnings = vec![
+            "The application files are already gone. This removes only the manager's record and launcher.".to_owned(),
+        ];
+        if paths.app_dir(installation_key).exists() {
+            warnings.push("Other files in the managed directory are preserved.".to_owned());
+        }
+        (
+            vec![
+                "Remove the manager's installation record".to_owned(),
+                "Remove any remaining owned launcher metadata".to_owned(),
+                "Do not run or reinstall the package".to_owned(),
+            ],
+            warnings,
+            receipt.as_ref().map(export_names).unwrap_or_default(),
+        )
+    } else {
+        if installation.state != "installed" {
+            return Err(PlanFailure::new(
+                "not_installed",
+                "only a fully installed copy can be removed",
+            ));
+        }
+        tracing::info!(installation = installation_key, "verifying installed copy for removal");
+        verify_installed_files(paths, applications, installation_key, &installation)
+            .await
+            .map_err(|code| PlanFailure::new(code, "the installed copy is not intact; check it before removing"))?;
+        tracing::info!(installation = installation_key, "installed copy verified for removal");
+        let receipt = receipt.ok_or_else(|| PlanFailure::new("invalid_receipt", "the stored receipt is missing"))?;
+        (
+            vec![
+                "Remove the manager-owned AppImage copy".to_owned(),
+                "Remove the desktop menu entry".to_owned(),
+                "Keep your original file and application data".to_owned(),
+            ],
+            Vec::new(),
+            export_names(&receipt),
+        )
+    };
+
+    Ok(RemovePlan {
+        installation_key: installation_key.to_owned(),
+        operation_key: operation_key.to_owned(),
+        mode: mode.to_owned(),
+        revision: installation.revision,
+        display_name: installation.display_name,
+        provider: installation.provider,
+        profile: installation.profile,
+        version: installation.version,
+        location_label: format!("apps/{installation_key}/"),
+        retained_data_label: "Application data is kept on removal".to_owned(),
+        exports,
+        effects,
+        warnings,
+    })
+}
+
+/// Observe one installed copy and build the read-only check review.
+pub async fn plan_check(
+    paths: &DesktopPaths,
+    applications: &Path,
+    installation_key: &str,
+    expected_revision: i64,
+) -> Result<CheckPlan, PlanFailure> {
+    require_key(installation_key)
+        .map_err(|_| PlanFailure::new("invalid_request", "the installation key is invalid"))?;
+    let installation = Installation::query()
+        .filter(Installation::public_key.eq(installation_key))
+        .first()
+        .await
+        .map_err(database_failure)?
+        .ok_or_else(|| PlanFailure::new("unknown_installation", "the installation does not exist"))?;
+    if installation.state == "removed" {
+        return Err(PlanFailure::new(
+            "already_removed",
+            "this installation was already removed",
+        ));
+    }
+    if !matches!(installation.state.as_str(), "installed" | "needs_repair") {
+        return Err(PlanFailure::new("busy", "this installation is being changed right now"));
+    }
+    if installation.revision != expected_revision {
+        return Err(PlanFailure::new("changed", "the installation changed; reload it"));
+    }
+    #[cfg(feature = "flatpak")]
+    if installation.provider == FLATPAK_PROVIDER {
+        let (status, problem_code, effects, warnings) = plan_flatpak_check(&installation);
+        return Ok(CheckPlan {
+            installation_key: installation_key.to_owned(),
+            revision: installation.revision,
+            display_name: installation.display_name,
+            provider: installation.provider,
+            profile: installation.profile,
+            status,
+            problem_code,
+            missing_exports: Vec::new(),
+            effects,
+            warnings,
+        });
+    }
+    #[cfg(not(feature = "flatpak"))]
+    if installation.provider == FLATPAK_PROVIDER {
+        return Ok(CheckPlan {
+            installation_key: installation_key.to_owned(),
+            revision: installation.revision,
+            display_name: installation.display_name,
+            provider: installation.provider,
+            profile: installation.profile,
+            status: "unavailable".to_owned(),
+            problem_code: Some("provider_unavailable".to_owned()),
+            missing_exports: Vec::new(),
+            effects: vec!["Record that the provider cannot be observed.".to_owned()],
+            warnings: vec!["This build does not include the Flatpak provider.".to_owned()],
+        });
+    }
+
+    let observation = inspect_copy(paths, applications, installation_key, &installation);
+    let (status, problem_code, missing_exports, effects, warnings) = match observation {
+        CopyState::Exact => (
+            "exact",
+            None,
+            Vec::new(),
+            vec!["Record a fresh observation; no files change.".to_owned()],
+            Vec::new(),
+        ),
+        CopyState::MissingExport(exports) => (
+            "missing_export",
+            Some("missing_export"),
+            exports,
+            vec![
+                "Recreate only the missing desktop entry".to_owned(),
+                "Do not reinstall or run the package".to_owned(),
+            ],
+            vec!["The installed copy is intact; only its launcher projection is missing.".to_owned()],
+        ),
+        CopyState::Absent(code) => (
+            "absent",
+            Some(code),
+            Vec::new(),
+            vec![
+                "Record that the installed copy is missing".to_owned(),
+                "A separate metadata-only removal can follow".to_owned(),
+            ],
+            vec!["The manager-owned application files are gone.".to_owned()],
+        ),
+        CopyState::Drift(code) => (
+            "drift",
+            Some(code),
+            Vec::new(),
+            vec!["Record the problem; no files change.".to_owned()],
+            vec![
+                "The installed copy differs from its receipt. Resolve the external change and check again.".to_owned(),
+            ],
+        ),
+        CopyState::Unavailable(code) => (
+            "unavailable",
+            Some(code),
+            Vec::new(),
+            vec!["Record that the provider cannot be observed.".to_owned()],
+            vec!["The provider is unavailable; absence has not been established.".to_owned()],
+        ),
+    };
+
+    Ok(CheckPlan {
+        installation_key: installation_key.to_owned(),
+        revision: installation.revision,
+        display_name: installation.display_name,
+        provider: installation.provider,
+        profile: installation.profile,
+        status: status.to_owned(),
+        problem_code: problem_code.map(str::to_owned),
+        missing_exports,
+        effects,
+        warnings,
+    })
+}
+
+fn default_remove_mode() -> String {
+    "remove".to_owned()
+}
+
+fn export_names(receipt: &Receipt) -> Vec<String> {
+    receipt.exports.iter().map(|export| export.name.clone()).collect()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FlatpakInstallPlan {
+    pub installation_key: String,
+    pub operation_key: String,
+    #[serde(default)]
+    pub intake_key: Option<String>,
+    pub remote: String,
+    pub reference: String,
+    pub native_id: String,
+    pub arch: String,
+    pub branch: String,
+    pub commit: String,
+    pub display_name: String,
+    pub origin_label: String,
+    pub location_label: String,
+    pub bundle: bool,
+    pub resolved_refs: Vec<String>,
+    pub download_bytes: u64,
+    pub installed_bytes: u64,
+    #[serde(default)]
+    pub source_key: Option<String>,
+    #[serde(default)]
+    pub source_revision: Option<i64>,
+    pub effects: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
+pub async fn plan_flatpak_install(
+    paths: &DesktopPaths,
+    operation_key: &str,
+    intent: &Intent,
+) -> Result<FlatpakInstallPlan, PlanFailure> {
+    let installation_key = intent
+        .installation_key
+        .clone()
+        .filter(|key| require_key(key).is_ok())
+        .unwrap_or_else(generate_key);
+    let bundle = intent.mode.as_deref() == Some("bundle");
+    #[cfg(feature = "flatpak")]
+    {
+        use crate::services::packages::flatpak;
+        let capability = flatpak::capability();
+        if !capability.available {
+            return Err(PlanFailure::new(
+                capability.reason_code.unwrap_or("provider_unavailable"),
+                "the Flatpak user installation is unavailable",
+            ));
+        }
+        let (remote, reference, commit, resolved, download_bytes, installed_bytes, source_label, intake_key) = if bundle
+        {
+            let intake_key = intent
+                .intake_key
+                .clone()
+                .ok_or_else(|| PlanFailure::new("invalid_request", "the staged bundle reference is missing"))?;
+            require_key(&intake_key)
+                .map_err(|_| PlanFailure::new("invalid_request", "the staged bundle reference is invalid"))?;
+            let staged = paths.staging_root(&intake_key).join("input");
+            verify_staged_file(&staged)?;
+            let inspected =
+                flatpak::inspect_bundle(&staged).map_err(|error| PlanFailure::new(error.code, error.message))?;
+            let parsed = flatpak::FlatpakRef::parse(&inspected.reference)
+                .map_err(|error| PlanFailure::new(error.code, error.message))?;
+            (
+                "bundle".to_owned(),
+                parsed.format(),
+                inspected.commit.clone(),
+                vec![inspected.reference.clone()],
+                inspected.installed_size,
+                inspected.installed_size,
+                intent
+                    .source_name
+                    .clone()
+                    .filter(|name| !name.trim().is_empty())
+                    .unwrap_or_else(|| "Flatpak bundle".to_owned()),
+                Some(intake_key),
+            )
+        } else {
+            let remote = intent
+                .flatpak_remote
+                .as_deref()
+                .ok_or_else(|| PlanFailure::new("invalid_request", "the Flatpak remote is missing"))?;
+            let reference = intent
+                .flatpak_ref
+                .as_deref()
+                .ok_or_else(|| PlanFailure::new("invalid_request", "the Flatpak reference is missing"))?;
+            let known = flatpak::find_remote(remote)
+                .map_err(|error| PlanFailure::new(error.code, error.message))?
+                .ok_or_else(|| PlanFailure::new("unknown_remote", "the Flatpak remote is not configured"))?;
+            if known.disabled {
+                return Err(PlanFailure::new("remote_disabled", "the Flatpak remote is disabled"));
+            }
+            if !known.gpg_verify {
+                return Err(PlanFailure::new(
+                    "unsigned_remote",
+                    "the Flatpak remote does not verify signatures",
+                ));
+            }
+            let parsed =
+                flatpak::FlatpakRef::parse(reference).map_err(|error| PlanFailure::new(error.code, error.message))?;
+            if parsed.runtime {
+                return Err(PlanFailure::new(
+                    "invalid_ref",
+                    "only Flatpak application refs can be installed",
+                ));
+            }
+            if flatpak::observe(&parsed.format())
+                .map_err(|error| PlanFailure::new(error.code, error.message))?
+                .is_some()
+            {
+                return Err(PlanFailure::new(
+                    "managed_elsewhere",
+                    "this user ref is already installed outside the manager",
+                ));
+            }
+            let resolved = flatpak::resolve_install(remote, &parsed.format())
+                .map_err(|error| PlanFailure::new(error.code, error.message))?;
+            let app = resolved
+                .iter()
+                .find(|operation| operation.reference == parsed.format() && !operation.runtime)
+                .ok_or_else(|| {
+                    PlanFailure::new("resolution_changed", "the remote no longer offers the reviewed app ref")
+                })?;
+            (
+                remote.to_owned(),
+                parsed.format(),
+                app.commit.clone(),
+                resolved.iter().map(|operation| operation.reference.clone()).collect(),
+                resolved.iter().map(|operation| operation.download_size).sum(),
+                resolved.iter().map(|operation| operation.installed_size).sum(),
+                remote.to_owned(),
+                None,
+            )
+        };
+        if flatpak::observe(&reference)
+            .map_err(|error| PlanFailure::new(error.code, error.message))?
+            .is_some()
+        {
+            return Err(PlanFailure::new(
+                "managed_elsewhere",
+                "this user ref is already installed outside the manager",
+            ));
+        }
+        let ownership = flatpak_ownership(&reference);
+        if let Some(existing) = Installation::query()
+            .filter(Installation::ownership_key.eq(&ownership))
+            .filter(Installation::state.ne("removed"))
+            .first()
+            .await
+            .map_err(database_failure)?
+        {
+            return Err(PlanFailure::new(
+                "already_installed",
+                format!("{} is already installed", existing.display_name),
+            ));
+        }
+        if paths.app_dir(&installation_key).exists() {
+            return Err(PlanFailure::new(
+                "already_installed",
+                "the reserved installation directory already exists",
+            ));
+        }
+        let parsed =
+            flatpak::FlatpakRef::parse(&reference).map_err(|error| PlanFailure::new(error.code, error.message))?;
+        let display_name = parsed.name.rsplit('.').next().unwrap_or(&parsed.name).to_owned();
+        Ok(FlatpakInstallPlan {
+            installation_key: installation_key.clone(),
+            operation_key: operation_key.to_owned(),
+            intake_key,
+            remote: remote.clone(),
+            reference: parsed.format(),
+            native_id: parsed.name.clone(),
+            arch: parsed.arch.clone(),
+            branch: parsed.branch.clone(),
+            commit,
+            display_name,
+            origin_label: source_label,
+            location_label: format!("apps/{installation_key}/"),
+            bundle,
+            resolved_refs: resolved,
+            download_bytes,
+            installed_bytes,
+            source_key: intent.source_key.clone(),
+            source_revision: intent.source_revision,
+            effects: if bundle {
+                vec![
+                    "Install the exact user Flatpak ref from the reviewed bundle".to_owned(),
+                    "Verify the bundle signature before deploying".to_owned(),
+                    "Keep other branches, system copies and user data".to_owned(),
+                ]
+            } else {
+                vec![
+                    "Install the exact user Flatpak ref and its resolved runtime refs".to_owned(),
+                    "Reject any operation outside the reviewed remote and ref set".to_owned(),
+                    "Keep other branches, system copies and user data".to_owned(),
+                ]
+            },
+            warnings: vec!["This is the user Flatpak installation, not a system installation.".to_owned()],
+        })
+    }
+    #[cfg(not(feature = "flatpak"))]
+    {
+        let _ = (bundle, installation_key, paths, operation_key);
+        Err(PlanFailure::new(
+            "provider_unavailable",
+            "this build does not include the Flatpak provider",
+        ))
+    }
+}
+
+#[cfg(feature = "flatpak")]
+fn flatpak_ownership(reference: &str) -> String {
+    sha256_hex(format!("flatpak\0user\0{reference}"))
+}
+
+#[cfg(feature = "flatpak")]
+fn flatpak_receipt(installation: &Installation) -> Option<crate::services::library::Receipt> {
+    let receipt = parse_stored_receipt(installation)?;
+    match &receipt.locator {
+        crate::services::library::Locator::Flatpak { scope, .. } if scope == "user" => Some(receipt),
+        _ => None,
+    }
+}
+
+#[cfg(feature = "flatpak")]
+fn flatpak_locator(receipt: &crate::services::library::Receipt) -> Option<(&str, &str, &str)> {
+    match &receipt.locator {
+        crate::services::library::Locator::Flatpak {
+            scope,
+            reference,
+            origin,
+            commit,
+        } if scope == "user" => Some((reference, origin, commit)),
+        _ => None,
+    }
+}
+
+#[cfg(feature = "flatpak")]
+enum FlatpakState {
+    Exact,
+    Absent,
+    Drift(&'static str),
+    Unavailable(&'static str),
+}
+
+#[cfg(feature = "flatpak")]
+fn inspect_flatpak(installation: &Installation) -> FlatpakState {
+    use crate::services::packages::flatpak;
+    let Some(receipt) = flatpak_receipt(installation) else {
+        return FlatpakState::Drift("invalid_receipt");
+    };
+    let Some((reference, origin, commit)) = flatpak_locator(&receipt) else {
+        return FlatpakState::Drift("invalid_locator");
+    };
+    match flatpak::observe(reference) {
+        Ok(Some(installed)) if installed.commit == commit && installed.origin == origin => FlatpakState::Exact,
+        Ok(Some(_)) => FlatpakState::Drift("external_drift"),
+        Ok(None) => FlatpakState::Absent,
+        Err(_) => FlatpakState::Unavailable("provider_unavailable"),
+    }
+}
+
+#[cfg(feature = "flatpak")]
+async fn apply_flatpak_remove(paths: &DesktopPaths, plan: &RemovePlan) -> Result<(), Failure> {
+    use crate::services::packages::flatpak;
+    if plan.mode != "remove" {
+        return Err(Failure::Known("invalid_mode".to_owned()));
+    }
+    let installation_key = plan.installation_key.clone();
+    crate::services::library::ensure_private_dir(&paths.retired)
+        .map_err(|error| Failure::Known(format!("storage:{error}")))?;
+    let _lock =
+        crate::services::library::app_lock(paths, &installation_key, true, false).map_err(|error| match error {
+            crate::services::library::LibraryError::InUse => Failure::Known("in_use".to_owned()),
+            other => Failure::Known(format!("lock_failed:{other}")),
+        })?;
+    let installation = load_installation(&installation_key)
+        .await
+        .map_err(|error| Failure::Known(format!("database:{error}")))?
+        .ok_or_else(|| Failure::Known("unknown_installation".to_owned()))?;
+    if installation.state == "removed" {
+        return Err(Failure::Known("already_removed".to_owned()));
+    }
+    if installation.state != "installed" || installation.revision != plan.revision {
+        return Err(Failure::Known("changed".to_owned()));
+    }
+    let Some(receipt) = flatpak_receipt(&installation) else {
+        return Err(Failure::Known("invalid_receipt".to_owned()));
+    };
+    let Some((reference, origin, commit)) = flatpak_locator(&receipt) else {
+        return Err(Failure::Known("invalid_locator".to_owned()));
+    };
+    let observed = flatpak::observe(reference).map_err(|error| Failure::Known(error.code.to_owned()))?;
+    let Some(observed) = observed else {
+        return Err(Failure::Known("not_installed".to_owned()));
+    };
+    if observed.commit != commit || observed.origin != origin {
+        return Err(Failure::Known("external_drift".to_owned()));
+    }
+    if flatpak::running(reference).map_err(|error| Failure::Known(error.code.to_owned()))? {
+        return Err(Failure::Known("in_use".to_owned()));
+    }
+    let plan_revision = plan.revision;
+    let updated = db::query!(
+        "UPDATE installations SET state = 'removing', revision = revision + 1, updated_at = CURRENT_TIMESTAMP \
+         WHERE public_key = {installation_key} AND state = 'installed' AND revision = {plan_revision}"
+    )
+    .update()
+    .await
+    .map_err(|error| Failure::Known(format!("database:{error}")))?;
+    if updated == 0 {
+        return Err(Failure::Known("changed".to_owned()));
+    }
+    if let Err(error) = flatpak::remove(reference) {
+        restore_installed(&installation_key).await;
+        return Err(Failure::Known(error.code.to_owned()));
+    }
+    let app_dir = paths.app_dir(&installation_key);
+    if app_dir.exists() {
+        let retired = paths.retired.join(&plan.operation_key);
+        if retired.exists() {
+            let _ = fs::remove_dir_all(&retired);
+        }
+        if let Err(error) = rename_no_replace(&app_dir, &retired) {
+            return Err(Failure::Unknown(format!("withdraw:{error}")));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(feature = "flatpak")]
+async fn observe_flatpak_remove(plan: &RemovePlan) -> Observation {
+    let Ok(Some(installation)) = load_installation(&plan.installation_key).await else {
+        return Observation::Unknown;
+    };
+    let Some(receipt) = flatpak_receipt(&installation) else {
+        return Observation::Different;
+    };
+    let Some((reference, _, _)) = flatpak_locator(&receipt) else {
+        return Observation::Different;
+    };
+    match crate::services::packages::flatpak::observe(reference) {
+        Ok(None) => Observation::Absent,
+        Ok(Some(_)) => Observation::Exact,
+        Err(_) => Observation::Unknown,
+    }
+}
+
+#[cfg(feature = "flatpak")]
+async fn complete_flatpak_remove(paths: &DesktopPaths, plan: &RemovePlan) -> Result<(), Failure> {
+    let installation_key = plan.installation_key.clone();
+    let installation = load_installation(&installation_key)
+        .await
+        .map_err(|error| Failure::Known(format!("database:{error}")))?
+        .ok_or_else(|| Failure::Known("unknown_installation".to_owned()))?;
+    if installation.state == "removed" {
+        return Ok(());
+    }
+    if installation.state != "removing" {
+        return Err(Failure::Known("not_removing".to_owned()));
+    }
+    if let Some(receipt) = flatpak_receipt(&installation)
+        && let Some((reference, _, _)) = flatpak_locator(&receipt)
+        && crate::services::packages::flatpak::observe(reference)
+            .map_err(|error| Failure::Known(error.code.to_owned()))?
+            .is_some()
+    {
+        return Err(Failure::Known("still_installed".to_owned()));
+    }
+    let retired = paths.retired.join(&plan.operation_key);
+    if retired.exists() {
+        fs::remove_dir_all(&retired).map_err(|error| Failure::Unknown(format!("cleanup:{error}")))?;
+    }
+    db::query!(
+        "UPDATE installations SET state = 'removed', revision = revision + 1, removed_at = CURRENT_TIMESTAMP, \
+         last_observed_at = CURRENT_TIMESTAMP, problem_code = NULL, updated_at = CURRENT_TIMESTAMP \
+         WHERE public_key = {installation_key} AND state = 'removing'"
+    )
+    .update()
+    .await
+    .map_err(|error| Failure::Known(format!("database:{error}")))?;
+    Ok(())
+}
+
+#[cfg(feature = "flatpak")]
+async fn apply_flatpak_check(installation_key: &str, revision: i64) -> Result<Observation, Failure> {
+    let installation = load_installation(installation_key)
+        .await
+        .map_err(|error| Failure::Known(format!("database:{error}")))?
+        .ok_or_else(|| Failure::Known("unknown_installation".to_owned()))?;
+    if installation.revision != revision {
+        return Err(Failure::Known("changed".to_owned()));
+    }
+    let (state, problem, observation) = match inspect_flatpak(&installation) {
+        FlatpakState::Exact => ("installed", None, Observation::Exact),
+        FlatpakState::Absent => ("needs_repair", Some("missing_ref"), Observation::Absent),
+        FlatpakState::Drift(code) => ("needs_repair", Some(code), Observation::Different),
+        FlatpakState::Unavailable(code) => ("needs_repair", Some(code), Observation::Unknown),
+    };
+    db::query!(
+        "UPDATE installations SET state = {state}, problem_code = {problem}, \
+         revision = CASE WHEN state <> {state} OR problem_code IS NOT {problem} THEN revision + 1 ELSE revision END, \
+         last_observed_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP \
+         WHERE public_key = {installation_key}"
+    )
+    .update()
+    .await
+    .map_err(|error| Failure::Known(format!("database:{error}")))?;
+    Ok(observation)
+}
+
+#[cfg(feature = "flatpak")]
+fn plan_flatpak_check(installation: &Installation) -> (String, Option<String>, Vec<String>, Vec<String>) {
+    match inspect_flatpak(installation) {
+        FlatpakState::Exact => (
+            "exact".to_owned(),
+            None,
+            vec!["Record a fresh observation; no Flatpak refs change.".to_owned()],
+            Vec::new(),
+        ),
+        FlatpakState::Absent => (
+            "absent".to_owned(),
+            Some("missing_ref".to_owned()),
+            vec!["Record that the user ref is missing".to_owned()],
+            vec!["The application is no longer installed in the user Flatpak installation.".to_owned()],
+        ),
+        FlatpakState::Drift(code) => (
+            "drift".to_owned(),
+            Some(code.to_owned()),
+            vec!["Record the problem; no refs change.".to_owned()],
+            vec!["The installed ref differs from its receipt. Resolve the change and check again.".to_owned()],
+        ),
+        FlatpakState::Unavailable(code) => (
+            "unavailable".to_owned(),
+            Some(code.to_owned()),
+            vec!["Record that the provider cannot be observed.".to_owned()],
+            vec!["The Flatpak provider is unavailable; absence has not been established.".to_owned()],
+        ),
+    }
+}
+
+#[cfg(feature = "flatpak")]
+fn flatpak_plan_remove(installation: &Installation, plan: &RemovePlan) -> Result<(), PlanFailure> {
+    if plan.mode != "remove" {
+        return Err(PlanFailure::new("invalid_mode", "this removal mode is not available"));
+    }
+    match inspect_flatpak(installation) {
+        FlatpakState::Exact => {}
+        FlatpakState::Absent => {
+            return Err(PlanFailure::new(
+                "not_installed",
+                "this user Flatpak ref is no longer installed",
+            ));
+        }
+        FlatpakState::Drift(code) => {
+            return Err(PlanFailure::new(
+                code,
+                "the installed Flatpak ref changed; check it before removing",
+            ));
+        }
+        FlatpakState::Unavailable(code) => {
+            return Err(PlanFailure::new(code, "the Flatpak provider is unavailable"));
+        }
+    }
+    let Some(receipt) = flatpak_receipt(installation) else {
+        return Err(PlanFailure::new("invalid_receipt", "the stored receipt is missing"));
+    };
+    let Some((reference, _, _)) = flatpak_locator(&receipt) else {
+        return Err(PlanFailure::new(
+            "invalid_locator",
+            "the receipt has no user Flatpak locator",
+        ));
+    };
+    if crate::services::packages::flatpak::running(reference)
+        .map_err(|error| PlanFailure::new(error.code, error.message))?
+    {
+        return Err(PlanFailure::new(
+            "in_use",
+            "this Flatpak application is running; close it before removing",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(feature = "flatpak")]
+async fn apply_flatpak_install(paths: &DesktopPaths, plan: &FlatpakInstallPlan) -> Result<(), Failure> {
+    use crate::services::packages::flatpak;
+    crate::services::library::ensure_private_dir(&paths.apps)
+        .map_err(|error| Failure::Known(format!("storage:{error}")))?;
+    let _lock =
+        crate::services::library::app_lock(paths, &plan.installation_key, true, false).map_err(
+            |error| match error {
+                crate::services::library::LibraryError::InUse => Failure::Known("in_use".to_owned()),
+                other => Failure::Known(format!("lock_failed:{other}")),
+            },
+        )?;
+    if paths.app_dir(&plan.installation_key).exists() {
+        return Err(Failure::Known("already_installed".to_owned()));
+    }
+    if Installation::query()
+        .filter(Installation::public_key.eq(&plan.installation_key))
+        .first()
+        .await
+        .map_err(|error| Failure::Known(format!("database:{error}")))?
+        .is_some()
+    {
+        return Err(Failure::Known("already_installed".to_owned()));
+    }
+    let ownership = flatpak_ownership(&plan.reference);
+    if Installation::query()
+        .filter(Installation::ownership_key.eq(&ownership))
+        .filter(Installation::state.ne("removed"))
+        .first()
+        .await
+        .map_err(|error| Failure::Known(format!("database:{error}")))?
+        .is_some()
+    {
+        return Err(Failure::Known("already_installed".to_owned()));
+    }
+    let origin_json = serde_json::json!({
+        "kind": if plan.source_key.is_some() { "source" } else { "file" },
+        "label": plan.origin_label,
+        "remote": if plan.bundle { None } else { Some(plan.remote.clone()) },
+    })
+    .to_string();
+    create!(Installation {
+        public_key: plan.installation_key.clone(),
+        ownership_key: ownership,
+        app_key: sha256_hex(format!(
+            "app\0flatpak\0{}\0{}\0{}",
+            plan.native_id, plan.arch, plan.branch
+        )),
+        provider: FLATPAK_PROVIDER.to_owned(),
+        profile: FLATPAK_PROFILE.to_owned(),
+        native_id: plan.native_id.clone(),
+        version: "unknown".to_owned(),
+        arch: plan.arch.clone(),
+        channel: plan.branch.clone(),
+        display_name: plan.display_name.clone(),
+        state: "pending".to_owned(),
+        revision: 1,
+        source_key: plan.source_key.clone(),
+        source_revision: plan.source_revision,
+        origin_json,
+        artifact_pin: sha256_hex(&plan.reference),
+        created_by_operation_key: plan.operation_key.clone(),
+        locator_json: None,
+        receipt_json: None,
+        receipt_digest: None,
+        installed_at: None,
+        removed_at: None,
+        last_observed_at: None,
+        problem_code: None,
+    })
+    .await
+    .map_err(|error| {
+        if laravel::db::is_unique_violation(&error) {
+            Failure::Known("already_installed".to_owned())
+        } else {
+            Failure::Known(format!("database:{error}"))
+        }
+    })?;
+
+    let installed = if plan.bundle {
+        let staged = paths
+            .staging_root(plan.intake_key.as_deref().unwrap_or_default())
+            .join("input");
+        flatpak::install_bundle(&staged)
+    } else {
+        flatpak::install_from_remote(&plan.remote, &plan.reference)
+    };
+    let installed = match installed {
+        Ok(installed) => installed,
+        Err(error) => {
+            close_reservation(&plan.installation_key).await;
+            return Err(Failure::Known(error.code.to_owned()));
+        }
+    };
+    if installed.commit != plan.commit {
+        let _ = flatpak::remove(&plan.reference);
+        close_reservation(&plan.installation_key).await;
+        return Err(Failure::Known("commit_changed".to_owned()));
+    }
+    let receipt = Receipt {
+        receipt_version: 1,
+        installation_key: plan.installation_key.clone(),
+        operation_key: plan.operation_key.clone(),
+        generation: 1,
+        provider: FLATPAK_PROVIDER.to_owned(),
+        profile: FLATPAK_PROFILE.to_owned(),
+        identity: ReceiptIdentity {
+            native_id: plan.native_id.clone(),
+            version: "unknown".to_owned(),
+            arch: plan.arch.clone(),
+            channel: plan.branch.clone(),
+        },
+        origin: ReceiptOrigin {
+            kind: if plan.source_key.is_some() { "source" } else { "file" }.to_owned(),
+            label: plan.origin_label.clone(),
+            source_key: plan.source_key.clone(),
+        },
+        artifact_pin: sha256_hex(&plan.reference),
+        inventory_digest: None,
+        locator: crate::services::library::Locator::Flatpak {
+            scope: "user".to_owned(),
+            reference: plan.reference.clone(),
+            origin: installed.origin.clone(),
+            commit: installed.commit.clone(),
+        },
+        exports: Vec::new(),
+    };
+    let app_dir = paths.app_dir(&plan.installation_key);
+    crate::services::library::ensure_private_dir(&app_dir)
+        .map_err(|error| Failure::Known(format!("storage:{error}")))?;
+    write_receipt_in(&app_dir, &receipt).map_err(|error| Failure::Known(format!("receipt:{error}")))?;
+    let bytes = crate::services::library::receipt_bytes(&receipt)
+        .map_err(|error| Failure::Known(format!("receipt:{error}")))?;
+    let digest = sha256_hex(&bytes);
+    let receipt_json = String::from_utf8(bytes).map_err(|_| Failure::Known("receipt_invalid".to_owned()))?;
+    let locator_json = serde_json::to_string(&receipt.locator).map_err(|error| Failure::Unknown(error.to_string()))?;
+    let installation_key = plan.installation_key.clone();
+    let updated = db::query!(
+        "UPDATE installations SET state = 'installed', revision = revision + 1, locator_json = {locator_json}, \
+         receipt_json = {receipt_json}, receipt_digest = {digest}, installed_at = CURRENT_TIMESTAMP, \
+         last_observed_at = CURRENT_TIMESTAMP, problem_code = NULL, updated_at = CURRENT_TIMESTAMP \
+         WHERE public_key = {installation_key} AND state = 'pending'"
+    )
+    .update()
+    .await
+    .map_err(|error| Failure::Unknown(format!("database:{error}")))?;
+    if updated == 0 {
+        return Err(Failure::Unknown("publication_failed".to_owned()));
+    }
+    Ok(())
+}
+
+#[cfg(feature = "flatpak")]
+async fn observe_flatpak_install(plan: &FlatpakInstallPlan) -> Observation {
+    let Ok(Some(installation)) = load_installation(&plan.installation_key).await else {
+        return Observation::Unknown;
+    };
+    if installation.state == "removed" {
+        return Observation::Absent;
+    }
+    #[cfg(feature = "flatpak")]
+    {
+        use crate::services::packages::flatpak;
+        let Some(receipt) = parse_stored_receipt(&installation) else {
+            return Observation::Different;
+        };
+        let crate::services::library::Locator::Flatpak { reference, commit, .. } = &receipt.locator else {
+            return Observation::Different;
+        };
+        match flatpak::observe(reference) {
+            Ok(Some(installed)) if installed.commit == *commit => Observation::Exact,
+            Ok(Some(_)) => Observation::Different,
+            Ok(None) => Observation::Absent,
+            Err(_) => Observation::Unknown,
+        }
+    }
+    #[cfg(not(feature = "flatpak"))]
+    {
+        Observation::Unknown
+    }
+}
+
+#[cfg(feature = "flatpak")]
+async fn complete_flatpak_install(paths: &DesktopPaths, plan: &FlatpakInstallPlan) -> Result<(), Failure> {
+    let app_dir = paths.app_dir(&plan.installation_key);
+    let installation = load_installation(&plan.installation_key)
+        .await
+        .map_err(|error| Failure::Known(format!("database:{error}")))?
+        .ok_or_else(|| Failure::Known("unknown_installation".to_owned()))?;
+    if installation.state == "installed" {
+        return Ok(());
+    }
+    let (bytes, receipt) = read_receipt_in(&app_dir).map_err(|_| Failure::Known("missing_receipt".to_owned()))?;
+    let digest = receipt_digest(&receipt).map_err(|error| Failure::Known(format!("receipt:{error}")))?;
+    let receipt_json = String::from_utf8(bytes).map_err(|_| Failure::Known("receipt_invalid".to_owned()))?;
+    let locator_json = serde_json::to_string(&receipt.locator).map_err(|error| Failure::Unknown(error.to_string()))?;
+    let installation_key = plan.installation_key.clone();
+    db::query!(
+        "UPDATE installations SET state = 'installed', revision = revision + 1, locator_json = {locator_json}, \
+         receipt_json = {receipt_json}, receipt_digest = {digest}, installed_at = COALESCE(installed_at, CURRENT_TIMESTAMP), \
+         last_observed_at = CURRENT_TIMESTAMP, problem_code = NULL, updated_at = CURRENT_TIMESTAMP \
+         WHERE public_key = {installation_key} AND state = 'pending'"
+    )
+    .update()
+    .await
+    .map_err(|error| Failure::Known(format!("database:{error}")))?;
+    Ok(())
+}
+
+/// The real provider used by the desktop executor.
+#[derive(Debug, Clone)]
+pub struct AppImageProvider {
+    pub paths: DesktopPaths,
+    pub applications: PathBuf,
+}
+
+impl AppImageProvider {
+    #[must_use]
+    pub fn new(data_dir: impl Into<PathBuf>, applications: impl Into<PathBuf>) -> Self {
+        Self {
+            paths: DesktopPaths::from_data_dir(data_dir),
+            applications: applications.into(),
+        }
+    }
+}
+
+impl OperationProvider for AppImageProvider {
+    async fn apply(&self, plan: &Plan) -> Result<Observation, Failure> {
+        match plan.kind.as_str() {
+            KIND_INSTALL => {
+                #[cfg(feature = "flatpak")]
+                if let Some(flatpak) = plan.flatpak.as_ref() {
+                    apply_flatpak_install(&self.paths, flatpak).await?;
+                    return Ok(Observation::Exact);
+                }
+                if let Some(tar) = plan.tar.as_ref() {
+                    apply_tar_install(&self.paths, &self.applications, tar).await?;
+                } else {
+                    let install = plan
+                        .install
+                        .as_ref()
+                        .ok_or_else(|| Failure::Known("invalid_plan".to_owned()))?;
+                    apply_install(&self.paths, &self.applications, install).await?;
+                }
+                Ok(Observation::Exact)
+            }
+            KIND_REMOVE => {
+                let remove = plan
+                    .removal
+                    .as_ref()
+                    .ok_or_else(|| Failure::Known("invalid_plan".to_owned()))?;
+                #[cfg(feature = "flatpak")]
+                if remove.provider == FLATPAK_PROVIDER {
+                    apply_flatpak_remove(&self.paths, remove).await?;
+                    return Ok(Observation::Absent);
+                }
+                apply_remove(&self.paths, &self.applications, remove).await?;
+                Ok(Observation::Absent)
+            }
+            KIND_CHECK => {
+                let check = plan
+                    .check
+                    .as_ref()
+                    .ok_or_else(|| Failure::Known("invalid_plan".to_owned()))?;
+                #[cfg(feature = "flatpak")]
+                if check.provider == FLATPAK_PROVIDER {
+                    return apply_flatpak_check(&check.installation_key, check.revision).await;
+                }
+                apply_check(&self.paths, &self.applications, check).await
+            }
+            _ => Err(Failure::Known("unsupported_operation".to_owned())),
+        }
+    }
+
+    async fn observe(&self, plan: &Plan) -> Observation {
+        match plan.kind.as_str() {
+            KIND_INSTALL => {
+                #[cfg(feature = "flatpak")]
+                if let Some(flatpak) = plan.flatpak.as_ref() {
+                    return observe_flatpak_install(flatpak).await;
+                }
+                if let Some(tar) = plan.tar.as_ref() {
+                    observe_install_key(
+                        &self.paths,
+                        &self.applications,
+                        &tar.installation_key,
+                        &tar.operation_key,
+                    )
+                    .await
+                } else if let Some(install) = plan.install.as_ref() {
+                    observe_install_key(
+                        &self.paths,
+                        &self.applications,
+                        &install.installation_key,
+                        &install.operation_key,
+                    )
+                    .await
+                } else {
+                    Observation::Unknown
+                }
+            }
+            KIND_REMOVE => match plan.removal.as_ref() {
+                #[cfg(feature = "flatpak")]
+                Some(remove) if remove.provider == FLATPAK_PROVIDER => observe_flatpak_remove(remove).await,
+                Some(remove) => observe_remove(&self.paths, &self.applications, remove).await,
+                None => Observation::Unknown,
+            },
+            KIND_CHECK => Observation::Exact,
+            _ => Observation::Unknown,
+        }
+    }
+
+    async fn complete(&self, plan: &Plan) -> Result<(), Failure> {
+        if plan.kind == KIND_INSTALL {
+            #[cfg(feature = "flatpak")]
+            if let Some(flatpak) = plan.flatpak.as_ref() {
+                complete_flatpak_install(&self.paths, flatpak).await?;
+                return Ok(());
+            }
+            if let Some(tar) = plan.tar.as_ref() {
+                complete_publication(&self.paths, &tar.installation_key, &tar.operation_key).await?;
+            } else if let Some(install) = plan.install.as_ref() {
+                complete_publication(&self.paths, &install.installation_key, &install.operation_key).await?;
+            }
+        } else if plan.kind == KIND_REMOVE
+            && let Some(remove) = plan.removal.as_ref()
+        {
+            complete_remove(&self.paths, &self.applications, remove).await?;
+        }
+        Ok(())
+    }
+
+    async fn apply_source(&self, plan: &Plan) -> Result<Observation, Failure> {
+        let source = plan
+            .source
+            .as_ref()
+            .ok_or_else(|| Failure::Known("invalid_plan".to_owned()))?;
+        crate::services::sources::apply_change(source).await?;
+        Ok(Observation::Exact)
+    }
+
+    async fn apply_catalog(&self, plan: &Plan) -> Result<Observation, Failure> {
+        let catalog = plan
+            .catalog
+            .as_ref()
+            .ok_or_else(|| Failure::Known("invalid_plan".to_owned()))?;
+        crate::services::catalog::apply_sync(catalog).await?;
+        Ok(Observation::Exact)
+    }
+
+    async fn observe_catalog(&self, plan: &Plan) -> Observation {
+        match plan.catalog.as_ref() {
+            Some(catalog) => crate::services::catalog::observe_sync(catalog).await,
+            None => Observation::Unknown,
+        }
+    }
+
+    async fn observe_source(&self, plan: &Plan) -> Observation {
+        match plan.source.as_ref() {
+            Some(source) => crate::services::sources::observe_change(source).await,
+            None => Observation::Unknown,
+        }
+    }
+
+    async fn restore(&self, plan: &Plan) -> Result<(), Failure> {
+        if plan.kind == KIND_REMOVE
+            && let Some(remove) = plan.removal.as_ref()
+        {
+            restore_remove(&self.paths, &self.applications, remove).await?;
+        }
+        Ok(())
+    }
+
+    fn workspace(&self) -> Option<&Path> {
+        Some(&self.paths.data_dir)
+    }
+
+    fn applications(&self) -> Option<&Path> {
+        Some(&self.applications)
+    }
+}
+
+async fn apply_install(paths: &DesktopPaths, applications: &Path, plan: &InstallPlan) -> Result<(), Failure> {
+    if plan.provider != PROVIDER || plan.profile != PROFILE || plan.arch != host_arch() {
+        return Err(Failure::Known("unsupported_platform".to_owned()));
+    }
+    crate::services::library::ensure_private_dir(&paths.apps)
+        .map_err(|error| Failure::Known(format!("storage:{error}")))?;
+    let _lock =
+        crate::services::library::app_lock(paths, &plan.installation_key, true, false).map_err(
+            |error| match error {
+                crate::services::library::LibraryError::InUse => Failure::Known("in_use".to_owned()),
+                other => Failure::Known(format!("lock_failed:{other}")),
+            },
+        )?;
+
+    if paths.app_dir(&plan.installation_key).exists() {
+        return Err(Failure::Known("already_installed".to_owned()));
+    }
+    let existing = Installation::query()
+        .filter(Installation::public_key.eq(&plan.installation_key))
+        .first()
+        .await
+        .map_err(|error| Failure::Known(format!("database:{error}")))?;
+    if existing.is_some() {
+        return Err(Failure::Known("already_installed".to_owned()));
+    }
+    let ownership = ownership_key(&plan.native_id, &plan.arch);
+    if Installation::query()
+        .filter(Installation::ownership_key.eq(&ownership))
+        .filter(Installation::state.ne("removed"))
+        .first()
+        .await
+        .map_err(|error| Failure::Known(format!("database:{error}")))?
+        .is_some()
+    {
+        return Err(Failure::Known("already_installed".to_owned()));
+    }
+
+    // I1: reserve the slot before any other effect.
+    let origin_json = serde_json::json!({
+        "kind": if plan.source_key.is_some() { "source" } else { "file" },
+        "label": plan.source_label,
+        "sourceKey": plan.source_key,
+    })
+    .to_string();
+    create!(Installation {
+        public_key: plan.installation_key.clone(),
+        ownership_key: ownership.clone(),
+        app_key: app_key(&plan.native_id, &plan.arch),
+        provider: PROVIDER.to_owned(),
+        profile: PROFILE.to_owned(),
+        native_id: plan.native_id.clone(),
+        version: plan.version.clone(),
+        arch: plan.arch.clone(),
+        channel: plan.channel.clone(),
+        display_name: plan.display_name.clone(),
+        state: "pending".to_owned(),
+        revision: 1,
+        source_key: plan.source_key.clone(),
+        source_revision: plan.source_revision,
+        origin_json,
+        artifact_pin: plan.source_sha256.clone(),
+        created_by_operation_key: plan.operation_key.clone(),
+        locator_json: None,
+        receipt_json: None,
+        receipt_digest: None,
+        installed_at: None,
+        removed_at: None,
+        last_observed_at: None,
+        problem_code: None,
+    })
+    .await
+    .map_err(|error| {
+        if laravel::db::is_unique_violation(&error) {
+            Failure::Known("already_installed".to_owned())
+        } else {
+            Failure::Known(format!("database:{error}"))
+        }
+    })?;
+
+    let result = stage_and_publish(paths, applications, plan).await;
+    if let Err(failure) = &result {
+        if paths.app_dir(&plan.installation_key).exists() {
+            return match failure {
+                Failure::Known(message) => Err(Failure::Unknown(message.clone())),
+                Failure::Unknown(message) => Err(Failure::Unknown(message.clone())),
+            };
+        }
+        let _ = fs::remove_dir_all(paths.staging_root(&plan.operation_key));
+        close_reservation(&plan.installation_key).await;
+    }
+    result
+}
+
+async fn apply_tar_install(paths: &DesktopPaths, applications: &Path, plan: &TarPlan) -> Result<(), Failure> {
+    if plan.provider != TAR_PROVIDER || plan.profile != PROFILE || plan.arch != host_arch() {
+        return Err(Failure::Known("unsupported_platform".to_owned()));
+    }
+    crate::services::library::ensure_private_dir(&paths.apps)
+        .map_err(|error| Failure::Known(format!("storage:{error}")))?;
+    let _lock =
+        crate::services::library::app_lock(paths, &plan.installation_key, true, false).map_err(
+            |error| match error {
+                crate::services::library::LibraryError::InUse => Failure::Known("in_use".to_owned()),
+                other => Failure::Known(format!("lock_failed:{other}")),
+            },
+        )?;
+    if paths.app_dir(&plan.installation_key).exists() {
+        return Err(Failure::Known("already_installed".to_owned()));
+    }
+    if Installation::query()
+        .filter(Installation::public_key.eq(&plan.installation_key))
+        .first()
+        .await
+        .map_err(|error| Failure::Known(format!("database:{error}")))?
+        .is_some()
+    {
+        return Err(Failure::Known("already_installed".to_owned()));
+    }
+    let ownership = ownership_key(&plan.native_id, &plan.arch);
+    if Installation::query()
+        .filter(Installation::ownership_key.eq(&ownership))
+        .filter(Installation::state.ne("removed"))
+        .first()
+        .await
+        .map_err(|error| Failure::Known(format!("database:{error}")))?
+        .is_some()
+    {
+        return Err(Failure::Known("already_installed".to_owned()));
+    }
+
+    let origin_json = serde_json::json!({
+        "kind": if plan.source_key.is_some() { "source" } else { "file" },
+        "label": plan.source_label,
+        "sourceKey": plan.source_key,
+    })
+    .to_string();
+    create!(Installation {
+        public_key: plan.installation_key.clone(),
+        ownership_key: ownership,
+        app_key: app_key(&plan.native_id, &plan.arch),
+        provider: TAR_PROVIDER.to_owned(),
+        profile: PROFILE.to_owned(),
+        native_id: plan.native_id.clone(),
+        version: plan.version.clone(),
+        arch: plan.arch.clone(),
+        channel: plan.channel.clone(),
+        display_name: plan.display_name.clone(),
+        state: "pending".to_owned(),
+        revision: 1,
+        source_key: plan.source_key.clone(),
+        source_revision: plan.source_revision,
+        origin_json,
+        artifact_pin: plan.source_sha256.clone(),
+        created_by_operation_key: plan.operation_key.clone(),
+        locator_json: None,
+        receipt_json: None,
+        receipt_digest: None,
+        installed_at: None,
+        removed_at: None,
+        last_observed_at: None,
+        problem_code: None,
+    })
+    .await
+    .map_err(|error| {
+        if laravel::db::is_unique_violation(&error) {
+            Failure::Known("already_installed".to_owned())
+        } else {
+            Failure::Known(format!("database:{error}"))
+        }
+    })?;
+
+    let result = stage_and_publish_tar(paths, applications, plan).await;
+    if let Err(failure) = &result {
+        if paths.app_dir(&plan.installation_key).exists() {
+            return match failure {
+                Failure::Known(message) => Err(Failure::Unknown(message.clone())),
+                Failure::Unknown(message) => Err(Failure::Unknown(message.clone())),
+            };
+        }
+        let _ = fs::remove_dir_all(paths.staging_root(&plan.operation_key));
+        close_reservation(&plan.installation_key).await;
+    }
+    result
+}
+
+async fn stage_and_publish_tar(paths: &DesktopPaths, applications: &Path, plan: &TarPlan) -> Result<(), Failure> {
+    let staged = paths.staging_root(&plan.intake_key).join("input");
+    if let Some(failure) = tar_family_refusal(&staged, &plan.source_label) {
+        return Err(Failure::Known(failure.code.to_owned()));
+    }
+    let digest = crate::services::library::sha256_file(&staged)
+        .map_err(|error| Failure::Known(format!("missing_input:{error}")))?;
+    if digest != plan.source_sha256 {
+        return Err(Failure::Known("input_changed".to_owned()));
+    }
+    let entry = plan
+        .entry
+        .as_deref()
+        .ok_or_else(|| Failure::Known("invalid_plan".to_owned()))?;
+    let work = paths.staging_root(&plan.intake_key).join("work");
+    let inventory_bytes =
+        fs::read(work.join("inventory.json")).map_err(|_| Failure::Known("input_expired".to_owned()))?;
+    let inventory = crate::services::packages::archive::Inventory::parse(&inventory_bytes)
+        .map_err(|error| Failure::Known(error.code.to_owned()))?;
+    if inventory.digest() != plan.inventory_digest || !inventory.paths.iter().any(|item| item.path == entry) {
+        return Err(Failure::Known("input_changed".to_owned()));
+    }
+    let icon = if plan.has_icon {
+        fs::read(work.join("icon.png")).ok()
+    } else {
+        None
+    };
+    let entry_path = format!("payload/{entry}");
+    let spec = PublishSpec {
+        installation_key: &plan.installation_key,
+        operation_key: &plan.operation_key,
+        provider: TAR_PROVIDER,
+        profile: PROFILE,
+        native_id: &plan.native_id,
+        version: &plan.version,
+        arch: &plan.arch,
+        channel: &plan.channel,
+        display_name: &plan.display_name,
+        source_label: &plan.source_label,
+        source_key: plan.source_key.as_deref(),
+        artifact_pin: &plan.source_sha256,
+        entry: &entry_path,
+        working_dir: plan.working_dir.as_deref(),
+        inventory_bytes: &inventory_bytes,
+        icon: icon.as_deref(),
+    };
+    publish_portable(paths, applications, spec, |payload| {
+        crate::services::packages::archive::extract(
+            &staged,
+            payload,
+            plan.wrapper.as_deref(),
+            &inventory,
+            crate::services::packages::archive::ArchiveLimits::default(),
+        )
+        .map_err(|error| Failure::Known(error.code.to_owned()))
+    })
+    .await
+}
+
+async fn stage_and_publish(paths: &DesktopPaths, applications: &Path, plan: &InstallPlan) -> Result<(), Failure> {
+    let staged = paths.staging_root(&plan.intake_key).join("input");
+    let info = appimage::inspect(&staged).map_err(image_apply_failure)?;
+    let icon = info.icon.filter(|bytes| bytes.len() <= ICON_LIMIT);
+    let inventory = inventory_json(&plan.source_sha256, plan.source_size);
+    let spec = PublishSpec {
+        installation_key: &plan.installation_key,
+        operation_key: &plan.operation_key,
+        provider: PROVIDER,
+        profile: PROFILE,
+        native_id: &plan.native_id,
+        version: &plan.version,
+        arch: &plan.arch,
+        channel: &plan.channel,
+        display_name: &plan.display_name,
+        source_label: &plan.source_label,
+        source_key: plan.source_key.as_deref(),
+        artifact_pin: &plan.source_sha256,
+        entry: ENTRY,
+        working_dir: None,
+        inventory_bytes: inventory.as_bytes(),
+        icon: icon.as_deref(),
+    };
+    publish_portable(paths, applications, spec, |payload| {
+        let digest = copy_and_hash(&staged, &payload.join("app.AppImage"))?;
+        if digest != plan.source_sha256 {
+            return Err(Failure::Known("input_changed".to_owned()));
+        }
+        set_mode(&payload.join("app.AppImage"), 0o500).map_err(io_failure)
+    })
+    .await
+}
+
+struct PublishSpec<'a> {
+    installation_key: &'a str,
+    operation_key: &'a str,
+    provider: &'a str,
+    profile: &'a str,
+    native_id: &'a str,
+    version: &'a str,
+    arch: &'a str,
+    channel: &'a str,
+    display_name: &'a str,
+    source_label: &'a str,
+    source_key: Option<&'a str>,
+    artifact_pin: &'a str,
+    entry: &'a str,
+    working_dir: Option<&'a str>,
+    inventory_bytes: &'a [u8],
+    icon: Option<&'a [u8]>,
+}
+
+async fn publish_portable<F>(
+    paths: &DesktopPaths,
+    applications: &Path,
+    spec: PublishSpec<'_>,
+    populate: F,
+) -> Result<(), Failure>
+where
+    F: FnOnce(&Path) -> Result<(), Failure>,
+{
+    let stage_root = paths.staging_root(spec.operation_key);
+    let _ = fs::remove_dir_all(&stage_root);
+    let entry_dir = stage_root.join("entry");
+    let payload = entry_dir.join("payload");
+    fs::create_dir_all(&payload).map_err(io_failure)?;
+    set_mode(&entry_dir, 0o700).map_err(io_failure)?;
+    set_mode(&payload, 0o700).map_err(io_failure)?;
+    populate(&payload)?;
+
+    if let Some(icon) = spec.icon {
+        write_private(&entry_dir.join("icon.png"), icon, 0o600)?;
+    }
+    let app_dir = paths.app_dir(spec.installation_key);
+    let manager = manager_executable();
+    let icon_field = if spec.icon.is_some() {
+        app_dir.join("icon.png").to_string_lossy().into_owned()
+    } else {
+        GENERIC_ICON.to_owned()
+    };
+    let entry_text = desktop_entry(spec.display_name, &manager, spec.installation_key, &icon_field)?;
+    write_private(&entry_dir.join("launch.desktop"), entry_text.as_bytes(), 0o600)?;
+    write_private(&entry_dir.join("inventory.json"), spec.inventory_bytes, 0o600)?;
+    let inventory_digest = sha256_hex(spec.inventory_bytes);
+
+    let export_name = export_name(spec.installation_key);
+    let export_digest = sha256_hex(entry_text.as_bytes());
+    let receipt = Receipt {
+        receipt_version: 1,
+        installation_key: spec.installation_key.to_owned(),
+        operation_key: spec.operation_key.to_owned(),
+        generation: 1,
+        provider: spec.provider.to_owned(),
+        profile: spec.profile.to_owned(),
+        identity: ReceiptIdentity {
+            native_id: spec.native_id.to_owned(),
+            version: spec.version.to_owned(),
+            arch: spec.arch.to_owned(),
+            channel: spec.channel.to_owned(),
+        },
+        origin: ReceiptOrigin {
+            kind: if spec.source_key.is_some() { "source" } else { "file" }.to_owned(),
+            label: spec.source_label.to_owned(),
+            source_key: spec.source_key.map(str::to_owned),
+        },
+        artifact_pin: spec.artifact_pin.to_owned(),
+        inventory_digest: Some(inventory_digest),
+        locator: crate::services::library::Locator::Portable {
+            entry: spec.entry.to_owned(),
+            working_dir: spec.working_dir.map(str::to_owned),
+        },
+        exports: vec![ReceiptExport {
+            kind: "desktop".to_owned(),
+            name: export_name.clone(),
+            digest: export_digest,
+        }],
+    };
+    write_receipt_in(&entry_dir, &receipt).map_err(|error| Failure::Known(format!("receipt:{error}")))?;
+    sync_dir(&entry_dir).map_err(io_failure)?;
+    sync_dir(&payload).map_err(io_failure)?;
+    verify_inventory(&entry_dir, &receipt).map_err(|code| Failure::Known(code.to_owned()))?;
+
+    rename_no_replace(&entry_dir, &app_dir).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::AlreadyExists {
+            Failure::Known("already_installed".to_owned())
+        } else {
+            Failure::Known(format!("publish:{error}"))
+        }
+    })?;
+    sync_dir(&paths.apps).map_err(io_failure)?;
+    publish_export(applications, &export_name, entry_text.as_bytes()).await
+}
+
+async fn publish_export(applications: &Path, name: &str, bytes: &[u8]) -> Result<(), Failure> {
+    fs::create_dir_all(applications).map_err(io_failure)?;
+    let temp = applications.join(format!(".{name}.{}.tmp", &generate_key()[..8]));
+    write_private(&temp, bytes, 0o600)?;
+    let target = applications.join(name);
+    let outcome = match fs::hard_link(&temp, &target) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            Err(Failure::Unknown("export_conflict".to_owned()))
+        }
+        Err(error) => Err(Failure::Unknown(format!("export_publish:{error}"))),
+    };
+    let _ = fs::remove_file(&temp);
+    sync_dir(applications).map_err(io_failure)?;
+    outcome
+}
+
+async fn complete_publication(
+    paths: &DesktopPaths,
+    installation_key: &str,
+    operation_key: &str,
+) -> Result<(), Failure> {
+    let app_dir = paths.app_dir(installation_key);
+    let (bytes, receipt) = read_receipt_in(&app_dir).map_err(|error| Failure::Known(format!("receipt:{error}")))?;
+    if receipt.installation_key != installation_key || receipt.operation_key != operation_key {
+        return Err(Failure::Known("receipt_mismatch".to_owned()));
+    }
+    let digest = receipt_digest(&receipt).map_err(|error| Failure::Known(format!("receipt:{error}")))?;
+    verify_inventory(&app_dir, &receipt).map_err(|code| Failure::Known(code.to_owned()))?;
+    let entry = match &receipt.locator {
+        crate::services::library::Locator::Portable { entry, .. } => entry,
+        _ => return Err(Failure::Known("invalid_locator".to_owned())),
+    };
+    require_executable(&app_dir.join(entry))?;
+    let receipt_json = String::from_utf8(bytes).map_err(|_| Failure::Known("receipt_invalid".to_owned()))?;
+    let locator_json = serde_json::to_string(&receipt.locator).map_err(|error| Failure::Unknown(error.to_string()))?;
+
+    let installation_key = installation_key.to_owned();
+    let updated = db::query!(
+        "UPDATE installations SET state = 'installed', revision = CASE WHEN state = 'pending' THEN revision + 1 ELSE revision END, \
+         locator_json = {locator_json}, receipt_json = {receipt_json}, receipt_digest = {digest}, \
+         installed_at = COALESCE(installed_at, CURRENT_TIMESTAMP), last_observed_at = CURRENT_TIMESTAMP, \
+         problem_code = NULL, updated_at = CURRENT_TIMESTAMP \
+         WHERE public_key = {installation_key} AND state IN ('pending','installed')"
+    )
+    .update()
+    .await
+    .map_err(|error| Failure::Known(format!("database:{error}")))?;
+    if updated == 0 {
+        return Err(Failure::Known("not_installed".to_owned()));
+    }
+    let _ = fs::remove_dir_all(paths.staging_root(operation_key));
+    Ok(())
+}
+
+async fn apply_remove(paths: &DesktopPaths, applications: &Path, plan: &RemovePlan) -> Result<(), Failure> {
+    let installation_key = plan.installation_key.clone();
+    crate::services::library::ensure_private_dir(&paths.retired)
+        .map_err(|error| Failure::Known(format!("storage:{error}")))?;
+    let _lock =
+        crate::services::library::app_lock(paths, &installation_key, true, false).map_err(|error| match error {
+            crate::services::library::LibraryError::InUse => Failure::Known("in_use".to_owned()),
+            other => Failure::Known(format!("lock_failed:{other}")),
+        })?;
+    let installation = load_installation(&installation_key)
+        .await
+        .map_err(|error| Failure::Known(format!("database:{error}")))?
+        .ok_or_else(|| Failure::Known("unknown_installation".to_owned()))?;
+    if installation.state == "removed" {
+        return Err(Failure::Known("already_removed".to_owned()));
+    }
+    if installation.revision != plan.revision {
+        return Err(Failure::Known("changed".to_owned()));
+    }
+    let missing_entry = plan.mode == "missing_entry";
+    if missing_entry {
+        if installation.state != "needs_repair" || installation.problem_code.as_deref() != Some("missing_entry") {
+            return Err(Failure::Known("not_missing".to_owned()));
+        }
+        let entry_exists = parse_stored_receipt(&installation)
+            .and_then(|receipt| match &receipt.locator {
+                crate::services::library::Locator::Portable { entry, .. } => {
+                    Some(paths.app_dir(&installation_key).join(entry).exists())
+                }
+                _ => None,
+            })
+            .unwrap_or(true);
+        if entry_exists {
+            return Err(Failure::Known("not_missing".to_owned()));
+        }
+    } else {
+        if installation.state != "installed" {
+            return Err(Failure::Known("not_installed".to_owned()));
+        }
+        verify_installed_files(paths, applications, &installation_key, &installation)
+            .await
+            .map_err(|code| Failure::Known(code.to_owned()))?;
+    }
+    let receipt = parse_stored_receipt(&installation).ok_or_else(|| Failure::Known("invalid_receipt".to_owned()))?;
+    let app_dir = paths.app_dir(&installation_key);
+    if app_dir.is_dir() {
+        verify_owned_tree(&app_dir, &receipt, !missing_entry).map_err(|code| Failure::Known(code.to_owned()))?;
+    }
+    let exports = export_paths(applications, &receipt).map_err(|code| Failure::Known(code.to_owned()))?;
+
+    // Commit the withdrawal intent before touching the tree.
+    let updated = if missing_entry {
+        db::query!(
+            "UPDATE installations SET state = 'removing', revision = revision + 1, updated_at = CURRENT_TIMESTAMP \
+             WHERE public_key = {installation_key} AND state = 'needs_repair' AND problem_code = 'missing_entry' AND revision = {plan.revision}"
+        )
+        .update()
+        .await
+    } else {
+        db::query!(
+            "UPDATE installations SET state = 'removing', revision = revision + 1, updated_at = CURRENT_TIMESTAMP \
+             WHERE public_key = {installation_key} AND state = 'installed' AND revision = {plan.revision}"
+        )
+        .update()
+        .await
+    }
+    .map_err(|error| Failure::Known(format!("database:{error}")))?;
+    if updated == 0 {
+        return Err(Failure::Known("changed".to_owned()));
+    }
+
+    let retired = paths.retired.join(&plan.operation_key);
+    if retired.exists() {
+        restore_installed(&installation_key).await;
+        return Err(Failure::Unknown("retired_exists".to_owned()));
+    }
+    if app_dir.exists()
+        && let Err(error) = rename_no_replace(&app_dir, &retired)
+    {
+        restore_installed(&installation_key).await;
+        return Err(Failure::Known(format!("withdraw:{error}")));
+    }
+    for path in &exports {
+        if let Err(error) = fs::remove_file(path)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            if retired.exists() {
+                let _ = rename_no_replace(&retired, &app_dir);
+            }
+            restore_installed(&installation_key).await;
+            return Err(Failure::Known(format!("withdraw_export:{error}")));
+        }
+    }
+
+    if app_dir.exists() || exports.iter().any(|path| path.exists()) {
+        if retired.exists() {
+            let _ = rename_no_replace(&retired, &app_dir);
+        }
+        restore_installed(&installation_key).await;
+        return Err(Failure::Known("absence_unproven".to_owned()));
+    }
+
+    if retired.exists() {
+        fs::remove_dir_all(&retired).map_err(|error| Failure::Unknown(format!("cleanup:{error}")))?;
+    }
+    db::query!(
+        "UPDATE installations SET state = 'removed', revision = revision + 1, removed_at = CURRENT_TIMESTAMP, \
+         last_observed_at = CURRENT_TIMESTAMP, problem_code = NULL, updated_at = CURRENT_TIMESTAMP \
+         WHERE public_key = {installation_key} AND state = 'removing'"
+    )
+    .update()
+    .await
+    .map_err(|error| Failure::Unknown(format!("database:{error}")))?;
+    Ok(())
+}
+
+async fn apply_check(paths: &DesktopPaths, applications: &Path, plan: &CheckPlan) -> Result<Observation, Failure> {
+    let installation_key = plan.installation_key.clone();
+    let _lock =
+        crate::services::library::app_lock(paths, &installation_key, true, false).map_err(|error| match error {
+            crate::services::library::LibraryError::InUse => Failure::Known("in_use".to_owned()),
+            other => Failure::Known(format!("lock_failed:{other}")),
+        })?;
+    let installation = load_installation(&installation_key)
+        .await
+        .map_err(|error| Failure::Known(format!("database:{error}")))?
+        .ok_or_else(|| Failure::Known("unknown_installation".to_owned()))?;
+    if installation.revision != plan.revision {
+        return Err(Failure::Known("changed".to_owned()));
+    }
+    let observation = inspect_copy(paths, applications, &installation_key, &installation);
+    match observation {
+        CopyState::Exact => {
+            db::query!(
+                "UPDATE installations SET state = 'installed', \
+                 revision = CASE WHEN state <> 'installed' OR problem_code IS NOT NULL THEN revision + 1 ELSE revision END, \
+                 problem_code = NULL, last_observed_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP \
+                 WHERE public_key = {installation_key}"
+            )
+            .update()
+            .await
+            .map_err(|error| Failure::Known(format!("database:{error}")))?;
+            Ok(Observation::Exact)
+        }
+        CopyState::MissingExport(exports) => {
+            let receipt =
+                parse_stored_receipt(&installation).ok_or_else(|| Failure::Known("invalid_receipt".to_owned()))?;
+            let launcher = fs::read(paths.app_dir(&installation_key).join("launch.desktop"))
+                .map_err(|_| Failure::Known("missing_launcher".to_owned()))?;
+            for name in exports {
+                let expected = receipt
+                    .exports
+                    .iter()
+                    .find(|export| export.name == name)
+                    .ok_or_else(|| Failure::Known("invalid_receipt".to_owned()))?;
+                if sha256_hex(&launcher) != expected.digest {
+                    return Err(Failure::Known("changed_launcher".to_owned()));
+                }
+                publish_export(applications, &name, &launcher).await?;
+            }
+            db::query!(
+                "UPDATE installations SET state = 'installed', problem_code = NULL, \
+                 revision = CASE WHEN state <> 'installed' OR problem_code IS NOT NULL THEN revision + 1 ELSE revision END, \
+                 last_observed_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP \
+                 WHERE public_key = {installation_key}"
+            )
+            .update()
+            .await
+            .map_err(|error| Failure::Known(format!("database:{error}")))?;
+            Ok(Observation::Exact)
+        }
+        CopyState::Absent(code) | CopyState::Drift(code) | CopyState::Unavailable(code) => {
+            db::query!(
+                "UPDATE installations SET state = 'needs_repair', problem_code = {code}, revision = revision + 1, \
+                 last_observed_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP \
+                 WHERE public_key = {installation_key}"
+            )
+            .update()
+            .await
+            .map_err(|error| Failure::Known(format!("database:{error}")))?;
+            Ok(match observation {
+                CopyState::Absent(_) => Observation::Absent,
+                CopyState::Unavailable(_) => Observation::Unknown,
+                _ => Observation::Different,
+            })
+        }
+    }
+}
+
+fn verify_owned_tree(app_dir: &Path, receipt: &Receipt, allow_payload: bool) -> Result<(), &'static str> {
+    let inventory_bytes = fs::read(app_dir.join("inventory.json")).map_err(|_| "missing_inventory")?;
+    if Some(sha256_hex(&inventory_bytes).as_str()) != receipt.inventory_digest.as_deref() {
+        return Err("inventory_changed");
+    }
+    let inventory =
+        crate::services::packages::archive::Inventory::parse(&inventory_bytes).map_err(|_| "invalid_inventory")?;
+    let expected: std::collections::BTreeSet<&str> = inventory.paths.iter().map(|entry| entry.path.as_str()).collect();
+    let entries = fs::read_dir(app_dir).map_err(|_| "missing_entry")?;
+    for entry in entries.filter_map(Result::ok) {
+        let name = entry.file_name();
+        let metadata = fs::symlink_metadata(entry.path()).map_err(|_| "missing_entry")?;
+        if metadata.file_type().is_symlink() {
+            return Err("extra_files");
+        }
+        if name == std::ffi::OsStr::new("payload") {
+            if !metadata.is_dir() {
+                return Err("extra_files");
+            }
+            if !allow_payload {
+                if fs::read_dir(entry.path())
+                    .map_err(|_| "missing_entry")?
+                    .next()
+                    .is_some()
+                {
+                    return Err("extra_files");
+                }
+                continue;
+            }
+            walk_payload(&entry.path(), "", &expected)?;
+            continue;
+        }
+        if matches!(
+            name.to_str(),
+            Some("manifest.json" | "launch.desktop" | "inventory.json" | "icon.png")
+        ) && metadata.is_file()
+        {
+            continue;
+        }
+        return Err("extra_files");
+    }
+    Ok(())
+}
+
+fn walk_payload(root: &Path, prefix: &str, expected: &std::collections::BTreeSet<&str>) -> Result<(), &'static str> {
+    let entries = fs::read_dir(root).map_err(|_| "missing_entry")?;
+    for entry in entries.filter_map(Result::ok) {
+        let metadata = fs::symlink_metadata(entry.path()).map_err(|_| "missing_entry")?;
+        if metadata.file_type().is_symlink() {
+            return Err("extra_files");
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let path = if prefix.is_empty() {
+            name
+        } else {
+            format!("{prefix}/{name}")
+        };
+        if !expected.contains(path.as_str()) {
+            return Err("extra_files");
+        }
+        if metadata.is_dir() {
+            walk_payload(&entry.path(), &path, expected)?;
+        }
+    }
+    Ok(())
+}
+
+async fn complete_remove(paths: &DesktopPaths, applications: &Path, plan: &RemovePlan) -> Result<(), Failure> {
+    #[cfg(feature = "flatpak")]
+    if plan.provider == FLATPAK_PROVIDER {
+        return complete_flatpak_remove(paths, plan).await;
+    }
+    let installation_key = plan.installation_key.clone();
+    let installation = load_installation(&installation_key)
+        .await
+        .map_err(|error| Failure::Known(format!("database:{error}")))?
+        .ok_or_else(|| Failure::Known("unknown_installation".to_owned()))?;
+    if installation.state == "removed" {
+        return Ok(());
+    }
+    if installation.state != "removing" {
+        return Err(Failure::Known("not_removing".to_owned()));
+    }
+    let app_dir = paths.app_dir(&installation_key);
+    let receipt = parse_stored_receipt(&installation).ok_or_else(|| Failure::Known("invalid_receipt".to_owned()))?;
+    let exports = export_paths(applications, &receipt).map_err(|code| Failure::Known(code.to_owned()))?;
+    if app_dir.exists() || exports.iter().any(|path| path.exists()) {
+        return Err(Failure::Known("absence_unproven".to_owned()));
+    }
+    let retired = paths.retired.join(&plan.operation_key);
+    if retired.exists() {
+        verify_owned_tree(&retired, &receipt, true).map_err(|code| Failure::Known(code.to_owned()))?;
+        fs::remove_dir_all(&retired).map_err(|error| Failure::Unknown(format!("cleanup:{error}")))?;
+    }
+    db::query!(
+        "UPDATE installations SET state = 'removed', revision = revision + 1, removed_at = CURRENT_TIMESTAMP, \
+         last_observed_at = CURRENT_TIMESTAMP, problem_code = NULL, updated_at = CURRENT_TIMESTAMP \
+         WHERE public_key = {installation_key} AND state = 'removing'"
+    )
+    .update()
+    .await
+    .map_err(|error| Failure::Known(format!("database:{error}")))?;
+    Ok(())
+}
+
+async fn restore_remove(paths: &DesktopPaths, applications: &Path, plan: &RemovePlan) -> Result<(), Failure> {
+    let installation_key = plan.installation_key.clone();
+    let installation = load_installation(&installation_key)
+        .await
+        .map_err(|error| Failure::Known(format!("database:{error}")))?
+        .ok_or_else(|| Failure::Known("unknown_installation".to_owned()))?;
+    if installation.state == "installed" {
+        return Ok(());
+    }
+    if installation.state != "removing" {
+        return Err(Failure::Known("restore_unsafe".to_owned()));
+    }
+    #[cfg(feature = "flatpak")]
+    if plan.provider == FLATPAK_PROVIDER {
+        if matches!(inspect_flatpak(&installation), FlatpakState::Exact) {
+            restore_installed(&installation_key).await;
+            return Ok(());
+        }
+        return Err(Failure::Known("restore_unsafe".to_owned()));
+    }
+    verify_installed_copy(
+        paths,
+        applications,
+        &installation_key,
+        "installed",
+        installation.receipt_json.as_deref(),
+        installation.receipt_digest.as_deref(),
+    )
+    .map_err(|code| Failure::Known(code.to_owned()))?;
+    db::query!(
+        "UPDATE installations SET state = 'installed', revision = revision + 1, problem_code = 'interrupted_removal', \
+         last_observed_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP \
+         WHERE public_key = {installation_key} AND state = 'removing'"
+    )
+    .update()
+    .await
+    .map_err(|error| Failure::Known(format!("database:{error}")))?;
+    Ok(())
+}
+
+async fn restore_installed(installation_key: &str) {
+    let _ = db::query!(
+        "UPDATE installations SET state = 'installed', revision = revision + 1, updated_at = CURRENT_TIMESTAMP \
+         WHERE public_key = {installation_key} AND state = 'removing'"
+    )
+    .update()
+    .await;
+}
+
+async fn close_reservation(installation_key: &str) {
+    let _ = db::query!(
+        "UPDATE installations SET state = 'removed', removed_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP \
+         WHERE public_key = {installation_key} AND state = 'pending'"
+    )
+    .update()
+    .await;
+}
+
+async fn observe_install_key(
+    paths: &DesktopPaths,
+    applications: &Path,
+    installation_key: &str,
+    operation_key: &str,
+) -> Observation {
+    let Ok(Some(installation)) = load_installation(installation_key).await else {
+        return Observation::Unknown;
+    };
+    if installation.state == "removed" {
+        return Observation::Absent;
+    }
+    if !paths.app_dir(installation_key).exists() {
+        return Observation::Absent;
+    }
+    if installation.state == "pending" {
+        return verify_published(paths, applications, installation_key, operation_key)
+            .map_or(Observation::Different, |()| Observation::Exact);
+    }
+    verify_installed_files(paths, applications, installation_key, &installation)
+        .await
+        .map_or(Observation::Different, |()| Observation::Exact)
+}
+
+/// Verify a freshly published entry before the SQL row is finished.
+fn verify_published(
+    paths: &DesktopPaths,
+    applications: &Path,
+    installation_key: &str,
+    operation_key: &str,
+) -> Result<(), &'static str> {
+    let app_dir = paths.app_dir(installation_key);
+    let (_, receipt) = read_receipt_in(&app_dir).map_err(|_| "missing_receipt")?;
+    if receipt.installation_key != installation_key || receipt.operation_key != operation_key {
+        return Err("receipt_mismatch");
+    }
+    let entry = match &receipt.locator {
+        crate::services::library::Locator::Portable { entry, .. } => entry,
+        _ => return Err("invalid_locator"),
+    };
+    if !entry.starts_with("payload/") || !safe_relative(entry) {
+        return Err("invalid_locator");
+    }
+    verify_inventory(&app_dir, &receipt)?;
+    require_executable(&app_dir.join(entry)).map_err(|_| "not_executable")?;
+    if !export_paths(applications, &receipt)
+        .is_ok_and(|paths| !paths.is_empty() && paths.iter().all(|path| path.is_file()))
+    {
+        return Err("missing_export");
+    }
+    Ok(())
+}
+
+async fn observe_remove(paths: &DesktopPaths, applications: &Path, plan: &RemovePlan) -> Observation {
+    let Ok(Some(installation)) = load_installation(&plan.installation_key).await else {
+        return Observation::Unknown;
+    };
+    let app_dir = paths.app_dir(&plan.installation_key);
+    let receipt = parse_stored_receipt(&installation);
+    let exports_present = receipt
+        .as_ref()
+        .and_then(|receipt| export_paths(applications, receipt).ok())
+        .is_some_and(|paths| paths.iter().any(|path| path.exists()));
+    match installation.state.as_str() {
+        "removed" | "removing" if !app_dir.exists() && !exports_present => Observation::Absent,
+        "installed" | "pending" if app_dir.exists() => Observation::Exact,
+        _ => Observation::Different,
+    }
+}
+
+enum CopyState {
+    Exact,
+    MissingExport(Vec<String>),
+    Absent(&'static str),
+    Drift(&'static str),
+    Unavailable(&'static str),
+}
+
+fn inspect_copy(
+    paths: &DesktopPaths,
+    applications: &Path,
+    installation_key: &str,
+    installation: &Installation,
+) -> CopyState {
+    if !matches!(installation.provider.as_str(), PROVIDER | TAR_PROVIDER) {
+        return CopyState::Unavailable("provider_unavailable");
+    }
+    if installation.state == "removed" {
+        return CopyState::Absent("already_removed");
+    }
+    if parse_stored_receipt(installation).is_none() {
+        return CopyState::Drift("invalid_receipt");
+    }
+    let Some(expected) = installation.receipt_digest.as_deref() else {
+        return CopyState::Drift("invalid_receipt");
+    };
+    let app_dir = paths.app_dir(installation_key);
+    if !app_dir.is_dir() {
+        return CopyState::Absent("missing_entry");
+    }
+    let Ok((bytes, disk_receipt)) = read_receipt_in(&app_dir) else {
+        return CopyState::Drift("missing_receipt");
+    };
+    if sha256_hex(&bytes) != expected || disk_receipt.installation_key != installation_key {
+        return CopyState::Drift("receipt_changed");
+    }
+    let entry = match &disk_receipt.locator {
+        crate::services::library::Locator::Portable { entry, .. } => entry,
+        _ => return CopyState::Drift("invalid_locator"),
+    };
+    if !entry.starts_with("payload/") || !safe_relative(entry) {
+        return CopyState::Drift("invalid_locator");
+    }
+    let payload = app_dir.join(entry);
+    if !payload.is_file() {
+        return CopyState::Absent("missing_entry");
+    }
+    if let Err(code) = verify_inventory(&app_dir, &disk_receipt) {
+        return CopyState::Drift(code);
+    }
+    if require_executable(&payload).is_err() {
+        return CopyState::Drift("not_executable");
+    }
+
+    let mut missing = Vec::new();
+    for export in &disk_receipt.exports {
+        let path = applications.join(&export.name);
+        if !path.exists() {
+            missing.push(export.name.clone());
+            continue;
+        }
+        match crate::services::library::sha256_file(&path) {
+            Ok(digest) if digest == export.digest => {}
+            _ => return CopyState::Drift("changed_export"),
+        }
+    }
+    if !missing.is_empty() {
+        let Some(launcher) = fs::read(app_dir.join("launch.desktop")).ok() else {
+            return CopyState::Drift("missing_launcher");
+        };
+        let launcher_digest = sha256_hex(&launcher);
+        if disk_receipt
+            .exports
+            .iter()
+            .any(|export| missing.contains(&export.name) && export.digest != launcher_digest)
+        {
+            return CopyState::Drift("changed_launcher");
+        }
+        return CopyState::MissingExport(missing);
+    }
+    CopyState::Exact
+}
+
+/// Verify a launchable or removable copy using the receipt and the immutable artifact pin.
+pub async fn verify_installed_files(
+    paths: &DesktopPaths,
+    applications: &Path,
+    installation_key: &str,
+    installation: &Installation,
+) -> Result<(), &'static str> {
+    verify_installed_copy(
+        paths,
+        applications,
+        installation_key,
+        &installation.state,
+        installation.receipt_json.as_deref(),
+        installation.receipt_digest.as_deref(),
+    )
+    .map(|_| ())
+}
+
+/// Verify one managed copy from its SQL receipt projection and the files on disk.
+pub fn verify_installed_copy(
+    paths: &DesktopPaths,
+    applications: &Path,
+    installation_key: &str,
+    state: &str,
+    receipt_json: Option<&str>,
+    receipt_digest_value: Option<&str>,
+) -> Result<Receipt, &'static str> {
+    if state != "installed" {
+        return Err("not_installed");
+    }
+    let stored = receipt_json.ok_or("invalid_receipt")?;
+    let receipt: Receipt = serde_json::from_str(stored).map_err(|_| "invalid_receipt")?;
+    receipt.validate().map_err(|_| "invalid_receipt")?;
+    if receipt.installation_key != installation_key {
+        return Err("receipt_mismatch");
+    }
+    let expected = receipt_digest_value.ok_or("invalid_receipt")?;
+    if receipt_digest(&receipt).map_err(|_| "invalid_receipt")? != expected {
+        return Err("receipt_changed");
+    }
+    let app_dir = paths.app_dir(installation_key);
+    let (bytes, disk_receipt) = read_receipt_in(&app_dir).map_err(|_| "missing_receipt")?;
+    if sha256_hex(&bytes) != expected || disk_receipt.installation_key != installation_key {
+        return Err("receipt_changed");
+    }
+    let entry = match &disk_receipt.locator {
+        crate::services::library::Locator::Portable { entry, .. } => entry,
+        _ => return Err("invalid_locator"),
+    };
+    if !entry.starts_with("payload/") || !safe_relative(entry) {
+        return Err("invalid_locator");
+    }
+    verify_inventory(&app_dir, &disk_receipt)?;
+    let payload = app_dir.join(entry);
+    if !payload.is_file() {
+        return Err("missing_payload");
+    }
+    require_executable(&payload).map_err(|_| "not_executable")?;
+    if !export_paths(applications, &receipt)
+        .is_ok_and(|paths| !paths.is_empty() && paths.iter().all(|path| path.is_file()))
+    {
+        return Err("missing_export");
+    }
+    Ok(disk_receipt)
+}
+
+fn verify_inventory(app_dir: &Path, receipt: &Receipt) -> Result<(), &'static str> {
+    let expected = receipt.inventory_digest.as_deref().ok_or("invalid_inventory")?;
+    let bytes = fs::read(app_dir.join("inventory.json")).map_err(|_| "missing_inventory")?;
+    if sha256_hex(&bytes) != expected {
+        return Err("inventory_changed");
+    }
+    let inventory = crate::services::packages::archive::Inventory::parse(&bytes).map_err(|_| "invalid_inventory")?;
+    let locator_entry = match &receipt.locator {
+        crate::services::library::Locator::Portable { entry, .. } => {
+            entry.strip_prefix("payload/").unwrap_or(entry.as_str())
+        }
+        _ => return Err("invalid_locator"),
+    };
+    let mut expected_paths = std::collections::BTreeSet::new();
+    for entry in &inventory.paths {
+        let relative = entry.path.strip_prefix("payload/").unwrap_or(&entry.path);
+        if !safe_relative(relative) {
+            return Err("invalid_inventory");
+        }
+        expected_paths.insert(relative.to_owned());
+        let path = app_dir.join("payload").join(relative);
+        let metadata = fs::symlink_metadata(&path).map_err(|_| "missing_payload")?;
+        if metadata.file_type().is_symlink() {
+            return Err("inventory_changed");
+        }
+        match entry.kind {
+            crate::services::packages::archive::EntryKind::Dir => {
+                if !metadata.is_dir() {
+                    return Err("inventory_changed");
+                }
+            }
+            crate::services::packages::archive::EntryKind::File => {
+                if !metadata.is_file() {
+                    return Err("inventory_changed");
+                }
+                if metadata.len() != entry.bytes {
+                    return Err(if entry.path == locator_entry {
+                        "changed_payload"
+                    } else {
+                        "inventory_changed"
+                    });
+                }
+                let digest = crate::services::library::sha256_file(&path).map_err(|_| "missing_payload")?;
+                if Some(digest.as_str()) != entry.sha256.as_deref() {
+                    return Err(if relative == locator_entry {
+                        "changed_payload"
+                    } else {
+                        "inventory_changed"
+                    });
+                }
+            }
+        }
+        if metadata.permissions().mode() & 0o777 != entry.mode {
+            return Err("inventory_changed");
+        }
+    }
+
+    let payload = app_dir.join("payload");
+    let mut actual = std::collections::BTreeSet::new();
+    collect_payload(&payload, "", &mut actual)?;
+    if actual != expected_paths {
+        return Err("inventory_changed");
+    }
+    Ok(())
+}
+
+fn collect_payload(
+    root: &Path,
+    prefix: &str,
+    found: &mut std::collections::BTreeSet<String>,
+) -> Result<(), &'static str> {
+    let entries = fs::read_dir(root).map_err(|_| "missing_payload")?;
+    for entry in entries.filter_map(Result::ok) {
+        let metadata = fs::symlink_metadata(entry.path()).map_err(|_| "missing_payload")?;
+        if metadata.file_type().is_symlink() {
+            return Err("inventory_changed");
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let path = if prefix.is_empty() {
+            name
+        } else {
+            format!("{prefix}/{name}")
+        };
+        found.insert(path.clone());
+        if metadata.is_dir() {
+            collect_payload(&entry.path(), &path, found)?;
+        }
+    }
+    Ok(())
+}
+
+fn safe_relative(value: &str) -> bool {
+    if value.is_empty() || value.starts_with('/') || value.contains('\\') || value.chars().any(char::is_control) {
+        return false;
+    }
+    value
+        .split('/')
+        .all(|part| !part.is_empty() && part != "." && part != "..")
+}
+
+fn parse_stored_receipt(installation: &Installation) -> Option<Receipt> {
+    let stored = installation.receipt_json.as_deref()?;
+    let receipt: Receipt = serde_json::from_str(stored).ok()?;
+    receipt.validate().ok()?;
+    Some(receipt)
+}
+
+fn export_paths(applications: &Path, receipt: &Receipt) -> Result<Vec<PathBuf>, &'static str> {
+    let mut paths = Vec::new();
+    for export in &receipt.exports {
+        if export.kind != "desktop" || export.name.contains('/') || export.name.contains('\\') {
+            return Err("invalid_export");
+        }
+        let path = applications.join(&export.name);
+        if path.exists() {
+            let digest = crate::services::library::sha256_file(&path).map_err(|_| "invalid_export")?;
+            if digest != export.digest {
+                return Err("changed_export");
+            }
+        }
+        paths.push(path);
+    }
+    Ok(paths)
+}
+
+async fn load_installation(installation_key: &str) -> Result<Option<Installation>, laravel::Error> {
+    Installation::query()
+        .filter(Installation::public_key.eq(installation_key))
+        .first()
+        .await
+}
+
+pub fn applications_dir() -> Result<PathBuf, std::io::Error> {
+    crate::services::library::desktop_data_home()
+        .map(|home| home.join("applications"))
+        .map_err(std::io::Error::other)
+}
+
+pub fn paths_for(data_dir: impl Into<PathBuf>) -> DesktopPaths {
+    DesktopPaths::from_data_dir(data_dir)
+}
+
+fn verify_staged_file(path: &Path) -> Result<(), PlanFailure> {
+    let metadata = fs::symlink_metadata(path)
+        .map_err(|_| PlanFailure::new("missing_input", "the staged file is no longer available"))?;
+    if metadata.file_type().is_symlink() || !metadata.file_type().is_file() {
+        return Err(PlanFailure::new(
+            "invalid_input",
+            "the staged input is not a regular file",
+        ));
+    }
+    Ok(())
+}
+
+fn tar_family_refusal(path: &Path, source_name: &str) -> Option<PlanFailure> {
+    use crate::services::intake::{Family, refine_tar};
+    match refine_tar(Family::Tar, path, source_name) {
+        Family::Tar => None,
+        Family::Xbps => Some(PlanFailure::new(
+            "package_archive",
+            "this is a Void Linux (XBPS) package, not a portable application",
+        )),
+        Family::Slackware => Some(PlanFailure::new(
+            "package_archive",
+            "this is a Slackware package, not a portable application",
+        )),
+        Family::Pacman => Some(PlanFailure::new(
+            "package_archive",
+            "this is an Arch package, not a portable application",
+        )),
+        Family::Aur => Some(PlanFailure::new(
+            "package_archive",
+            "this is an AUR source archive, not a portable application",
+        )),
+        Family::Apk => Some(PlanFailure::new(
+            "package_archive",
+            "this is an Alpine package, not a portable application",
+        )),
+        Family::FormatMismatch => Some(PlanFailure::new(
+            "format_mismatch",
+            "the archive compression does not match its name",
+        )),
+        Family::Ambiguous => Some(PlanFailure::new(
+            "ambiguous_archive",
+            "the archive has conflicting or incomplete package metadata",
+        )),
+        Family::Unreadable => Some(PlanFailure::new(
+            "unreadable",
+            "the archive could not be scanned safely",
+        )),
+        _ => Some(PlanFailure::new("unsupported_format", "this archive is not portable")),
+    }
+}
+
+fn image_failure(error: AppImageError) -> PlanFailure {
+    PlanFailure::new(error.code, error.message)
+}
+
+fn image_apply_failure(error: AppImageError) -> Failure {
+    match error.code {
+        "wrong_architecture" => Failure::Known("wrong_architecture".to_owned()),
+        "unreadable" | "not_a_file" => Failure::Known("missing_input".to_owned()),
+        _ => Failure::Known("invalid_layout".to_owned()),
+    }
+}
+
+fn database_failure(error: laravel::Error) -> PlanFailure {
+    PlanFailure::new("database", error.to_string())
+}
+
+fn io_failure(error: std::io::Error) -> Failure {
+    Failure::Known(format!("storage:{error}"))
+}
+
+fn ownership_key(native_id: &str, arch: &str) -> String {
+    sha256_hex(format!("{PROVIDER}\0{PROFILE}\0{native_id}\0{arch}\0local"))
+}
+
+fn app_key(native_id: &str, arch: &str) -> String {
+    sha256_hex(format!("app\0{PROVIDER}\0{native_id}\0{arch}"))
+}
+
+fn host_arch() -> &'static str {
+    match std::env::consts::ARCH {
+        "x86_64" => "x86_64",
+        "aarch64" => "aarch64",
+        "x86" => "i686",
+        "arm" => "armhf",
+        other => other,
+    }
+}
+
+fn fallback_name(source_name: &str) -> String {
+    let stem = source_name
+        .strip_suffix(".AppImage")
+        .or_else(|| source_name.strip_suffix(".appimage"))
+        .unwrap_or(source_name);
+    let cleaned: String = stem
+        .trim()
+        .chars()
+        .filter(|character| !character.is_control())
+        .take(96)
+        .collect();
+    if cleaned.is_empty() {
+        "AppImage application".to_owned()
+    } else {
+        cleaned
+    }
+}
+
+fn copy_and_hash(source: &Path, target: &Path) -> Result<String, Failure> {
+    let mut input = File::open(source).map_err(|error| Failure::Known(format!("missing_input:{error}")))?;
+    let mut hasher = Sha256::new();
+    let mut output = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(target)
+        .map_err(io_failure)?;
+    let mut buffer = [0_u8; 64 * 1024];
+    loop {
+        let read = input.read(&mut buffer).map_err(io_failure)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+        output.write_all(&buffer[..read]).map_err(io_failure)?;
+    }
+    output.sync_all().map_err(io_failure)?;
+    Ok(hex(&hasher.finalize()))
+}
+
+fn write_private(path: &Path, bytes: &[u8], mode: u32) -> Result<(), Failure> {
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(mode)
+        .open(path)
+        .map_err(io_failure)?;
+    file.write_all(bytes).map_err(io_failure)?;
+    file.sync_all().map_err(io_failure)?;
+    Ok(())
+}
+
+fn inventory_json(payload_digest: &str, bytes: u64) -> String {
+    let inventory = serde_json::json!({
+        "version": 1,
+        "paths": [{
+            "path": "app.AppImage",
+            "kind": "file",
+            "mode": 0o500,
+            "bytes": bytes,
+            "sha256": payload_digest,
+        }]
+    });
+    serde_json::to_string(&inventory).expect("inventory serializes")
+}
+
+fn desktop_entry(name: &str, manager: &Path, installation_key: &str, icon: &str) -> Result<String, Failure> {
+    if require_key(installation_key).is_err() {
+        return Err(Failure::Known("invalid_key".to_owned()));
+    }
+    let manager = manager.to_string_lossy();
+    Ok(format!(
+        "[Desktop Entry]\nType=Application\nName={}\nComment=Managed by AIO PAC Manager\nExec={} --launch {}\nIcon={}\nTerminal=false\nCategories=Utility;\nStartupNotify=true\n",
+        escape_string(name),
+        quote_exec(&manager),
+        installation_key,
+        escape_string(icon)
+    ))
+}
+
+fn escape_string(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for character in value.chars() {
+        match character {
+            '\\' => escaped.push_str("\\\\"),
+            '\n' => escaped.push_str("\\n"),
+            '\t' => escaped.push_str("\\t"),
+            '\r' => escaped.push_str("\\r"),
+            character if character.is_control() => {}
+            character => escaped.push(character),
+        }
+    }
+    escaped
+}
+
+fn quote_exec(value: &str) -> String {
+    let mut quoted = String::with_capacity(value.len() + 2);
+    quoted.push('"');
+    for character in value.chars() {
+        match character {
+            '\\' | '"' | '`' | '$' => {
+                quoted.push('\\');
+                quoted.push(character);
+            }
+            '%' => quoted.push_str("%%"),
+            character => quoted.push(character),
+        }
+    }
+    quoted.push('"');
+    quoted
+}
+
+fn export_name(installation_key: &str) -> String {
+    format!("com.kp.aiopacmanager.i{installation_key}.desktop")
+}
+
+fn manager_executable() -> PathBuf {
+    std::env::var_os("AIO_MANAGER_EXECUTABLE")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| std::env::current_exe().unwrap_or_else(|_| PathBuf::from("aio-pac-manager")))
+}
+
+fn sync_dir(path: &Path) -> std::io::Result<()> {
+    File::open(path)?.sync_all()
+}
+
+fn set_mode(path: &Path, mode: u32) -> std::io::Result<()> {
+    fs::set_permissions(path, fs::Permissions::from_mode(mode))
+}
+
+fn require_executable(path: &Path) -> Result<(), Failure> {
+    let metadata = fs::symlink_metadata(path).map_err(io_failure)?;
+    if metadata.file_type().is_symlink() || !metadata.file_type().is_file() {
+        return Err(Failure::Known("missing_payload".to_owned()));
+    }
+    if metadata.permissions().mode() & 0o100 == 0 {
+        return Err(Failure::Known("not_executable".to_owned()));
+    }
+    Ok(())
+}
+
+fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
+    rustix::fs::renameat_with(
+        rustix::fs::CWD,
+        from,
+        rustix::fs::CWD,
+        to,
+        rustix::fs::RenameFlags::NOREPLACE,
+    )
+    .map_err(std::io::Error::from)
+}
+
+fn require_key(value: &str) -> Result<(), ()> {
+    if value.len() == 32
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+    {
+        Ok(())
+    } else {
+        Err(())
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    let mut output = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(output, "{byte:02x}");
+    }
+    output
+}

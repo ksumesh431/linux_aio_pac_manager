@@ -21,8 +21,13 @@ Use a closed, versioned tagged union in Rust. Form `definition` has common field
 | `pacman` / `arch` | `repo_name`, `architecture`, approved keyring ID and signature profile | A validated generated repository block and fixed server URL in the guest. No embedded include or command syntax. |
 | `aur` / `arch` | `metadata_path`, `snapshot_origin`, supported service schema, HTTPS origin policy | Recipe metadata and snapshots. Never a pacman binary server. Community review stays mandatory, including when added from Popular. |
 | `apk` / `alpine` | `branch`, `component`, `architecture`, approved Alpine signing key(s) | Matching `apk-tools` repository and key scope in the Alpine guest. |
+| `xbps` / `void` | `architecture`, `libc`, `subrepository`, `snapshot_id`, scoped XBPS key fingerprint | One approved Void tree in the guest. Initially `x86_64`, glibc, main. Distinguish the glibc and musl paths even on the same mirror. |
+| `slackware` / `slackware` | `release`, `architecture`, sorted `series[]`, `snapshot_id`, release OpenPGP fingerprint | One stable Slackware64 tree, selected package series and pinned release files; no host mirror edits or arbitrary slackpkg plugins. |
+| `snap_store` / `snap-system` · S26 | Fixed public Store origin, Store trust root, `amd64`, `latest/stable` and reviewed app list from the release | One optional local catalog definition. Only label and enabled state are editable. Never change the daemon's store, device or update settings. |
 
 `verification` is a typed reference to a packaged profile trust root or explicitly supplied, validated **public** key data with a displayed fingerprint and expected scheme. Never accept a local keyring filename, a command for retrieving keys, a switch to trust unsigned metadata, or credentials in a URL. A custom key is a local trust choice; it does not join the automatic equivalence map by itself. Show unsupported source kinds as such and use the [family extension process](08-subsystems.md#add-a-family).
+
+For Void and Slackware, `snapshot_id` selects a supported, dated set of metadata pins from the signed profile, not a user-entered hash or a new form of trust. Include the tree, release, series/subrepository, architecture and ABI in the endpoint identity. Advancing the snapshot changes the source revision and invalidates dependent plans. A source cannot silently follow an untested rolling update.
 
 Example form input at S12, with an illustrative profile trust-root ID that must exist in the compiled profile registry:
 
@@ -88,6 +93,15 @@ read enabled definition and revision → acquire or coalesce sync
 | pacman | Coherent repository database generation, exact package/arch/version and signature policy. |
 | AUR | Published package-base metadata, split outputs, snapshot pin when resolved. Tag manual review; bulk listing is not a verified binary offer. |
 | Alpine | Branch/component, verified native index, matching version, architecture and package pin. |
+| Void XBPS | Profile snapshot, matching architecture repodata, package name, full `pkgver`, native architecture, size, SHA-256 and expected signer. |
+| Slackware | Release tree, authenticated `PACKAGES.TXT` generation, series, exact relative package path, tuple with build, size, SHA-256 and detached signature policy. |
+| Snap Store · S26 | [Verified channel observation](15-snap.md#store-input), publisher, snap ID, architecture, revision, size and native asserted digest. Manual system-scope offer only. |
+
+### Void and Slackware verification
+
+- **Void.** Match the profile's SHA-256 for the exact architecture repodata before trusting its records. Check the advertised public key against the scoped fingerprint; its presence alone does not authenticate the index. Require the [native signatures](https://docs.voidlinux.org/xbps/repositories/signing.html) of every remote package and dependency at fetch, in addition to the planned content pins. Reject a changed key or snapshot rather than importing a key interactively. A dropped local binary's private index is never a configured source.
+- **Slackware.** Check the release fingerprint and signed `CHECKSUMS.md5.asc` against `CHECKSUMS.md5` where supplied. These legacy checks alone are insufficient. Require a trusted profile snapshot binding SHA-256 and exact byte counts for `PACKAGES.TXT` and selected artifacts; also verify the package's detached OpenPGP signature before apply. Check `PACKAGE NAME` and `PACKAGE LOCATION` against the permitted release/series and validated basename. Do not use rounded display sizes as exact pins. Missing evidence blocks the affected source or offer.
+- **Both.** Validate relative paths before resolving them against the configured HTTPS mirror. Keep the previous complete generation on mismatches. Provide one real compatible mirror/snapshot and one rejected variant in each card's evidence. Editing a source never rewrites an installed guest.
 
 ## Signed documents
 
@@ -115,7 +129,7 @@ Decoded entry contract (the envelope is separate):
   iconPath?, iconSha256?, aliases? }
 ```
 
-`artifactPath` and `iconPath` are relative to the certified source base; icon path requires its hash. Verify the complete downloaded bytes, classifier, architecture and planned digest before reusing the portable install path. A feed ID does not establish cross-provider equivalence. Verify a separately pinned curated identity mapping at S19.
+`artifactPath` and `iconPath` are relative to the certified source base; icon path requires its hash. Verify the complete downloaded bytes, classifier, architecture and planned digest before reusing the portable install path. A signed `tar` label cannot override [archive dispatch](07-intake.md#archive-dispatch). A feed ID does not establish cross-provider equivalence. Verify a separately pinned curated identity mapping at S19.
 
 ## Popular directory
 

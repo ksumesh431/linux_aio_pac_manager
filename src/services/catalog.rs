@@ -1,0 +1,589 @@
+//! Verified portable catalog publication and reads.
+
+use std::os::unix::fs::OpenOptionsExt;
+
+use laravel::db;
+use laravel::http::client;
+use laravel::model::create;
+use laravel::time::ToSpan;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+use crate::models::{Offer, Source};
+use crate::services::library::{generate_key, sha256_hex};
+use crate::services::operations::Failure;
+use crate::services::sources::{self, SourceFailure};
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogSyncPlan {
+    pub source_key: String,
+    pub source_revision: i64,
+    pub label: String,
+    pub effects: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
+#[cfg(feature = "flatpak")]
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FlatpakOfferCache {
+    pub offers: Vec<crate::services::packages::flatpak::FlatpakOffer>,
+    pub stale: bool,
+    pub error_code: Option<String>,
+}
+
+#[cfg(feature = "flatpak")]
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CachedFlatpakOffers {
+    remote: String,
+    cached_at: String,
+    offers: Vec<crate::services::packages::flatpak::FlatpakOffer>,
+}
+
+#[cfg(feature = "flatpak")]
+pub fn flatpak_offers_cached(data_dir: Option<&std::path::Path>, remote: &str) -> FlatpakOfferCache {
+    use std::io::Write as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+
+    let cache = data_dir.map(|data_dir| {
+        data_dir
+            .join("flatpak-offers")
+            .join(format!("{}.json", sha256_hex(remote.as_bytes())))
+    });
+    match crate::services::packages::flatpak::remote_offers(remote) {
+        Ok(offers) => {
+            if let Some(path) = cache.as_ref()
+                && let Some(parent) = path.parent()
+                && std::fs::create_dir_all(parent).is_ok()
+                && std::fs::set_permissions(parent, std::os::unix::fs::PermissionsExt::from_mode(0o700)).is_ok()
+                && let Ok(serialized) = serde_json::to_vec(&CachedFlatpakOffers {
+                    remote: remote.to_owned(),
+                    cached_at: laravel::now().to_string(),
+                    offers: offers.clone(),
+                })
+            {
+                let temp = parent.join(format!(".{}.{}.tmp", remote, &generate_key()[..8]));
+                let written = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create(true)
+                    .truncate(true)
+                    .mode(0o600)
+                    .open(&temp)
+                    .and_then(|mut file| {
+                        file.write_all(&serialized)?;
+                        file.sync_all()?;
+                        std::fs::rename(&temp, path)
+                    });
+                if written.is_err() {
+                    let _ = std::fs::remove_file(&temp);
+                }
+            }
+            FlatpakOfferCache {
+                offers,
+                stale: false,
+                error_code: None,
+            }
+        }
+        Err(error) => {
+            let cached = cache
+                .as_ref()
+                .and_then(|path| std::fs::read(path).ok())
+                .filter(|bytes| bytes.len() <= 1024 * 1024)
+                .and_then(|bytes| serde_json::from_slice::<CachedFlatpakOffers>(&bytes).ok())
+                .filter(|cached| cached.remote == remote)
+                .map(|cached| cached.offers)
+                .unwrap_or_default();
+            FlatpakOfferCache {
+                offers: cached,
+                stale: true,
+                error_code: Some(error.code.to_owned()),
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OfferRow {
+    pub offer_key: String,
+    pub app_key: String,
+    pub name: String,
+    pub summary: Option<String>,
+    pub provider: String,
+    pub version: String,
+    pub arch: String,
+    pub channel: String,
+    pub source_key: String,
+    pub source_label: String,
+    pub source_revision: i64,
+    pub generation: String,
+    pub download_bytes: Option<u64>,
+    pub icon_url: Option<String>,
+}
+
+pub async fn plan_sync(intent: &crate::services::operations::Intent) -> Result<CatalogSyncPlan, SourceFailure> {
+    let source_key = intent
+        .source_key
+        .as_deref()
+        .ok_or_else(|| SourceFailure::new("unknown_source", "the source key is missing"))?;
+    let source = load_source(source_key).await?;
+    if !source.enabled || source.retired_at.is_some() {
+        return Err(SourceFailure::new(
+            "source_disabled",
+            "enable this source before refreshing",
+        ));
+    }
+    let revision = intent
+        .expected_revision
+        .ok_or_else(|| SourceFailure::new("stale", "the source revision is missing"))?;
+    if source.revision != revision {
+        return Err(SourceFailure::new("stale", "the source changed; reload it"));
+    }
+    Ok(CatalogSyncPlan {
+        source_key: source.public_key,
+        source_revision: source.revision,
+        label: source.label,
+        effects: vec![
+            "Fetch and verify the signed portable index".to_owned(),
+            "Publish a complete invisible offer generation, then swap it atomically".to_owned(),
+            "Keep the previous visible generation if verification fails".to_owned(),
+        ],
+        warnings: Vec::new(),
+    })
+}
+
+pub async fn apply_sync(plan: &CatalogSyncPlan) -> Result<(), Failure> {
+    let source = load_source(&plan.source_key)
+        .await
+        .map_err(|error| Failure::Known(error.code.to_owned()))?;
+    if !source.enabled || source.retired_at.is_some() {
+        return Err(Failure::Known("source_disabled".to_owned()));
+    }
+    if source.revision != plan.source_revision {
+        return Err(Failure::Known("stale".to_owned()));
+    }
+    let definition = sources::normalize(&sources::definition_from_row(&source))
+        .map_err(|error| Failure::Known(error.code.to_owned()))?;
+    let verified = match sources::validate_remote(&definition).await {
+        Ok(verified) => verified,
+        Err(error) => {
+            record_error(&plan.source_key, error.code).await;
+            return Err(Failure::Known(error.code.to_owned()));
+        }
+    };
+    if let Some((sequence, digest)) = validated_state(&source.verification_json) {
+        if verified.sequence < sequence || (verified.sequence == sequence && verified.payload_digest != digest) {
+            record_error(&plan.source_key, "stale_sequence").await;
+            return Err(Failure::Known("stale_sequence".to_owned()));
+        }
+        if verified.sequence == sequence && verified.payload_digest == digest && source.active_generation.is_some() {
+            let source_key = plan.source_key.clone();
+            db::query!(
+                "UPDATE sources SET last_attempt_at = CURRENT_TIMESTAMP, last_success_at = CURRENT_TIMESTAMP, \
+                 last_error_code = NULL, updated_at = CURRENT_TIMESTAMP WHERE public_key = {source_key}"
+            )
+            .update()
+            .await
+            .map_err(|error| Failure::Known(format!("database:{error}")))?;
+            return Ok(());
+        }
+    }
+
+    let generation = generate_key();
+    let source_id = source.id;
+    for entry in &verified.entries {
+        let metadata = json!({
+            "artifact_path": entry.artifact_path,
+            "icon_path": entry.icon_path,
+            "icon_sha256": entry.icon_sha256,
+            "aliases": entry.aliases,
+            "source_revision": plan.source_revision,
+            "sequence": verified.sequence,
+            "expires_at": verified.expires_at.to_string(),
+        })
+        .to_string();
+        let aliases_json = serde_json::to_string(&entry.aliases).unwrap_or_else(|_| "[]".to_owned());
+        let app_key = tuple_hash(&[
+            "single-v1",
+            &plan.source_key,
+            "portable",
+            &entry.provider,
+            &entry.id,
+            &entry.arch,
+            &entry.channel,
+        ]);
+        let offer_key = tuple_hash(&[
+            "offer-v1",
+            &plan.source_key,
+            "portable",
+            &entry.provider,
+            &entry.id,
+            &entry.version,
+            &entry.arch,
+            &entry.channel,
+            &entry.sha256,
+        ]);
+        if let Err(error) = create!(Offer {
+            source_id,
+            generation: generation.clone(),
+            offer_key,
+            app_key,
+            provider: entry.provider.clone(),
+            profile: "portable".to_owned(),
+            native_id: entry.id.clone(),
+            version: entry.version.clone(),
+            arch: entry.arch.clone(),
+            channel: entry.channel.clone(),
+            display_name: entry.name.clone(),
+            summary: if entry.summary.is_empty() {
+                None
+            } else {
+                Some(entry.summary.clone())
+            },
+            aliases_json,
+            icon_digest: entry.icon_sha256.clone(),
+            artifact_pin: entry.sha256.clone(),
+            download_bytes: Some(entry.download_bytes),
+            installed_bytes: entry.installed_bytes,
+            metadata_json: metadata,
+            created_at: laravel::now(),
+        })
+        .await
+        {
+            let _ = delete_generation(source_id, &generation).await;
+            record_error(&plan.source_key, "offer_insert_failed").await;
+            return Err(Failure::Known(format!("database:{error}")));
+        }
+    }
+
+    let source_key = plan.source_key.clone();
+    let verification_json = with_validated_state(&source.verification_json, &verified);
+    let generation_for_update = generation.clone();
+    let revision = plan.source_revision;
+    let swapped = db::transaction(async |_| {
+        let updated = db::query!(
+            "UPDATE sources SET active_generation = {generation_for_update}, last_attempt_at = CURRENT_TIMESTAMP, \
+             last_success_at = CURRENT_TIMESTAMP, last_error_code = NULL, verification_json = {verification_json}, \
+             updated_at = CURRENT_TIMESTAMP \
+             WHERE public_key = {source_key} AND revision = {revision} AND enabled = TRUE AND retired_at IS NULL"
+        )
+        .update()
+        .await?;
+        if updated > 0 {
+            db::query!("UPDATE catalog_state SET revision = revision + 1, updated_at = CURRENT_TIMESTAMP WHERE id = 1")
+                .update()
+                .await?;
+            let generation = generation.clone();
+            db::query!("DELETE FROM offers WHERE source_id = {source_id} AND generation <> {generation}")
+                .update()
+                .await?;
+        }
+        Ok::<u64, laravel::Error>(updated)
+    })
+    .await
+    .map_err(|error| Failure::Known(format!("database:{error}")))?;
+    if swapped == 0 {
+        let _ = delete_generation(source_id, &generation).await;
+        record_error(&plan.source_key, "stale").await;
+        return Err(Failure::Known("stale".to_owned()));
+    }
+    Ok(())
+}
+
+pub async fn observe_sync(plan: &CatalogSyncPlan) -> crate::services::operations::Observation {
+    let Ok(Some(source)) = Source::query()
+        .filter(Source::public_key.eq(&plan.source_key))
+        .first()
+        .await
+    else {
+        return crate::services::operations::Observation::Absent;
+    };
+    if source.enabled && source.retired_at.is_none() && source.active_generation.is_some() {
+        crate::services::operations::Observation::Exact
+    } else {
+        crate::services::operations::Observation::Different
+    }
+}
+
+pub struct PreparedOffer {
+    pub intake_key: String,
+    pub provider: String,
+    pub source_name: String,
+    pub source_sha256: String,
+    pub source_key: String,
+    pub source_revision: i64,
+    pub offer_key: String,
+}
+
+/// Download one exact offer and stage its verified bytes for the portable planner.
+pub async fn prepare_offer(
+    paths: &crate::services::library::DesktopPaths,
+    intent: &crate::services::operations::Intent,
+) -> Result<PreparedOffer, SourceFailure> {
+    let offer_key = intent
+        .offer_key
+        .as_deref()
+        .ok_or_else(|| SourceFailure::new("unknown_offer", "the offer key is missing"))?;
+    let generation = intent
+        .generation
+        .as_deref()
+        .ok_or_else(|| SourceFailure::new("unknown_offer", "the generation is missing"))?;
+    let rows = db::query!(
+        "SELECT o.offer_key, o.provider, o.display_name, o.artifact_pin, o.metadata_json,          o.generation, s.public_key AS source_key, s.label AS source_label, s.revision AS source_revision,          s.active_generation, s.enabled, s.retired_at, s.config_json          FROM offers o JOIN sources s ON s.id = o.source_id WHERE o.offer_key = {offer_key} LIMIT 1"
+    )
+    .select()
+    .await
+    .map_err(|error| SourceFailure::new("database", error.to_string()))?;
+    let Some(row) = rows.first() else {
+        return Err(SourceFailure::new("unknown_offer", "the offer no longer exists"));
+    };
+    let state: Option<String> = row.try_get("retired_at").map_err(db_failure)?;
+    let enabled: bool = row.try_get("enabled").map_err(db_failure)?;
+    let active: Option<String> = row.try_get("active_generation").map_err(db_failure)?;
+    let source_revision: i64 = row.try_get("source_revision").map_err(db_failure)?;
+    if !enabled || state.is_some() || active.as_deref() != Some(generation) {
+        return Err(SourceFailure::new("stale_offer", "the offer is no longer current"));
+    }
+    if intent.source_revision != Some(source_revision) {
+        return Err(SourceFailure::new(
+            "stale_offer",
+            "the source changed; refresh the catalog",
+        ));
+    }
+    let provider: String = row.try_get("provider").map_err(db_failure)?;
+    let name: String = row.try_get("display_name").map_err(db_failure)?;
+    let pin: String = row.try_get("artifact_pin").map_err(db_failure)?;
+    let metadata_json: String = row.try_get("metadata_json").map_err(db_failure)?;
+    let config_json: String = row.try_get("config_json").map_err(db_failure)?;
+    let source_key: String = row.try_get("source_key").map_err(db_failure)?;
+    let metadata: Value = serde_json::from_str(&metadata_json)
+        .map_err(|_| SourceFailure::new("invalid_offer", "the offer metadata is malformed"))?;
+    let artifact_path = metadata
+        .get("artifact_path")
+        .and_then(|value| value.as_str())
+        .ok_or_else(|| SourceFailure::new("invalid_offer", "the artifact path is missing"))?;
+    let config: Value = serde_json::from_str(&config_json)
+        .map_err(|_| SourceFailure::new("invalid_source", "the source config is malformed"))?;
+    let base = config
+        .get("base_url")
+        .and_then(|value| value.as_str())
+        .ok_or_else(|| SourceFailure::new("invalid_source", "the source base URL is missing"))?;
+    let base =
+        url::Url::parse(base).map_err(|_| SourceFailure::new("invalid_source", "the source base URL is invalid"))?;
+    let url = base
+        .join(artifact_path)
+        .map_err(|_| SourceFailure::new("invalid_offer", "the artifact path is invalid"))?;
+    let response = client::get(url.as_str()).timeout(60.seconds()).await.map_err(|error| {
+        SourceFailure::new("download_failed", format!("the artifact could not be fetched: {error}"))
+    })?;
+    if !response.successful() {
+        return Err(SourceFailure::new(
+            "download_failed",
+            format!("the artifact returned HTTP {}", response.status()),
+        ));
+    }
+    let bytes = response.bytes();
+    if bytes.len() > 4 * 1024 * 1024 * 1024 {
+        return Err(SourceFailure::new("artifact_too_large", "the artifact is too large"));
+    }
+    let digest = sha256_hex(bytes);
+    if digest != pin {
+        return Err(SourceFailure::new(
+            "artifact_changed",
+            "the artifact digest does not match the signed offer",
+        ));
+    }
+    let intake_key = generate_key();
+    let directory = paths.staging_root(&intake_key);
+    std::fs::create_dir_all(&directory).map_err(|error| SourceFailure::new("storage", error.to_string()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700));
+    }
+    let staged = directory.join("input");
+    use std::io::Write;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&staged)
+        .map_err(|error| SourceFailure::new("storage", error.to_string()))?;
+    file.write_all(bytes)
+        .map_err(|error| SourceFailure::new("storage", error.to_string()))?;
+    file.sync_all()
+        .map_err(|error| SourceFailure::new("storage", error.to_string()))?;
+    let source_name = std::path::Path::new(artifact_path)
+        .file_name()
+        .and_then(std::ffi::OsStr::to_str)
+        .unwrap_or(&name)
+        .to_owned();
+    let family = crate::services::intake::refine_tar(crate::services::intake::Family::Tar, &staged, &source_name);
+    match provider.as_str() {
+        "appimage" => {
+            let header = &bytes[..bytes.len().min(11)];
+            if header.len() < 11 || header[0..4] != [0x7f, b'E', b'L', b'F'] || header[8..10] != [0x41, 0x49] {
+                return Err(SourceFailure::new(
+                    "provider_mismatch",
+                    "the signed offer says AppImage but the bytes are not an AppImage",
+                ));
+            }
+        }
+        "tar" => {
+            if family != crate::services::intake::Family::Tar {
+                return Err(SourceFailure::new(
+                    "provider_mismatch",
+                    "the signed tar offer is not a portable bundle",
+                ));
+            }
+        }
+        _ => {
+            return Err(SourceFailure::new(
+                "provider_mismatch",
+                "the offer provider is unsupported",
+            ));
+        }
+    }
+    Ok(PreparedOffer {
+        intake_key,
+        provider,
+        source_name,
+        source_sha256: digest,
+        source_key,
+        source_revision,
+        offer_key: offer_key.to_owned(),
+    })
+}
+
+fn db_failure(error: laravel::Error) -> SourceFailure {
+    SourceFailure::new("database", error.to_string())
+}
+
+pub async fn visible_offers(page: u64, per_page: u64) -> Result<Vec<OfferRow>, laravel::Error> {
+    let offset = (page.saturating_sub(1)) * per_page;
+    let rows = db::query!(
+        "SELECT o.offer_key, o.app_key, o.display_name, o.summary, o.provider, o.version, o.arch, o.channel, \
+         o.generation, o.download_bytes, s.public_key AS source_key, s.label AS source_label, s.revision AS source_revision \
+         FROM offers o JOIN sources s ON s.id = o.source_id \
+         WHERE s.enabled = TRUE AND s.retired_at IS NULL AND o.generation = s.active_generation \
+         ORDER BY o.display_name ASC, o.offer_key ASC LIMIT {per_page} OFFSET {offset}"
+    )
+    .select()
+    .await?;
+    rows.iter()
+        .map(|row| {
+            Ok(OfferRow {
+                offer_key: row.try_get("offer_key")?,
+                app_key: row.try_get("app_key")?,
+                name: row.try_get("display_name")?,
+                summary: row.try_get("summary")?,
+                provider: row.try_get("provider")?,
+                version: row.try_get("version")?,
+                arch: row.try_get("arch")?,
+                channel: row.try_get("channel")?,
+                source_key: row.try_get("source_key")?,
+                source_label: row.try_get("source_label")?,
+                source_revision: row.try_get("source_revision")?,
+                generation: row.try_get("generation")?,
+                download_bytes: row.try_get("download_bytes")?,
+                icon_url: None,
+            })
+        })
+        .collect()
+}
+
+pub async fn visible_offer(offer_key: &str, generation: &str) -> Result<Option<OfferRow>, laravel::Error> {
+    let rows = db::query!(
+        "SELECT o.offer_key, o.app_key, o.display_name, o.summary, o.provider, o.version, o.arch, o.channel, \
+         o.generation, o.download_bytes, s.public_key AS source_key, s.label AS source_label, s.revision AS source_revision \
+         FROM offers o JOIN sources s ON s.id = o.source_id \
+         WHERE o.offer_key = {offer_key} AND o.generation = {generation} AND s.enabled = TRUE AND s.retired_at IS NULL \
+         AND o.generation = s.active_generation LIMIT 1"
+    )
+    .select()
+    .await?;
+    let Some(row) = rows.first() else {
+        return Ok(None);
+    };
+    Ok(Some(OfferRow {
+        offer_key: row.try_get("offer_key")?,
+        app_key: row.try_get("app_key")?,
+        name: row.try_get("display_name")?,
+        summary: row.try_get("summary")?,
+        provider: row.try_get("provider")?,
+        version: row.try_get("version")?,
+        arch: row.try_get("arch")?,
+        channel: row.try_get("channel")?,
+        source_key: row.try_get("source_key")?,
+        source_label: row.try_get("source_label")?,
+        source_revision: row.try_get("source_revision")?,
+        generation: row.try_get("generation")?,
+        download_bytes: row.try_get("download_bytes")?,
+        icon_url: None,
+    }))
+}
+
+async fn load_source(source_key: &str) -> Result<Source, SourceFailure> {
+    Source::query()
+        .filter(Source::public_key.eq(source_key))
+        .first()
+        .await
+        .map_err(|error| SourceFailure::new("database", error.to_string()))?
+        .ok_or_else(|| SourceFailure::new("unknown_source", "the source does not exist"))
+}
+
+async fn record_error(source_key: &str, code: &str) {
+    let code = code.to_owned();
+    let _ = db::query!(
+        "UPDATE sources SET last_attempt_at = CURRENT_TIMESTAMP, last_error_code = {code}, updated_at = CURRENT_TIMESTAMP \
+         WHERE public_key = {source_key}"
+    )
+    .update()
+    .await;
+}
+
+async fn delete_generation(source_id: u64, generation: &str) -> Result<(), laravel::Error> {
+    db::query!("DELETE FROM offers WHERE source_id = {source_id} AND generation = {generation}")
+        .update()
+        .await?;
+    Ok(())
+}
+
+fn validated_state(verification_json: &str) -> Option<(u64, String)> {
+    let value: Value = serde_json::from_str(verification_json).ok()?;
+    Some((
+        value.get("validated_sequence")?.as_u64()?,
+        value.get("validated_digest")?.as_str()?.to_owned(),
+    ))
+}
+
+fn with_validated_state(verification_json: &str, verified: &sources::VerifiedIndex) -> String {
+    let mut value: Value = serde_json::from_str(verification_json).unwrap_or_default();
+    value["validated_sequence"] = json!(verified.sequence);
+    value["validated_digest"] = json!(verified.payload_digest);
+    value["validated_at"] = json!(laravel::now().to_string());
+    value["expires_at"] = json!(verified.expires_at.to_string());
+    value["entry_count"] = json!(verified.entry_count);
+    value.to_string()
+}
+
+fn tuple_hash(fields: &[&str]) -> String {
+    let mut hasher = Sha256::new();
+    for field in fields {
+        hasher.update((field.len() as u32).to_be_bytes());
+        hasher.update(field.as_bytes());
+    }
+    hex(&hasher.finalize())
+}
+
+fn hex(bytes: &[u8]) -> String {
+    let mut output = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(output, "{byte:02x}");
+    }
+    output
+}

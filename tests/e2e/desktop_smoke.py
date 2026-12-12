@@ -166,6 +166,18 @@ def main() -> int:
             port,
             "POST",
             f"/session/{session}/execute/sync",
+            {"script": "document.querySelector('a[href=\"/repositories\"]').click();", "args": []},
+        )
+        repositories_heading = wait_for_heading(port, session, "Repositories", deadline)
+        repositories_body = element_text(port, session, find_element(port, session, "body", deadline))
+        if "No sources configured" not in repositories_body:
+            raise AssertionError("the empty Repositories page did not render")
+        save_screenshot(port, session, "desktop-repositories.png")
+
+        request(
+            port,
+            "POST",
+            f"/session/{session}/execute/sync",
             {"script": "document.querySelector('a[href=\"/activity\"]').click();", "args": []},
         )
         activity_heading = wait_for_heading(port, session, "Activity", deadline)
@@ -176,6 +188,7 @@ def main() -> int:
 
         print(f"heading: {text}")
         print(f"installed heading: {installed_heading}")
+        print(f"repositories heading: {repositories_heading}")
         print(f"activity heading: {activity_heading}")
         print("DESKTOP_SMOKE_PASS")
         return 0

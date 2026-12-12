@@ -11,6 +11,8 @@
         "ssr": "node bootstrap/ssr/app.js",
         "desktop": "cargo run --bin desktop",
         "test:desktop": "cargo build --locked --bin desktop && python3 tests/e2e/desktop_smoke.py",
+        "test:desktop:appimage": "cargo build --locked --bin desktop && python3 tests/e2e/appimage_lifecycle.py",
+        "test:desktop:flatpak": "cargo build --features flatpak --bin desktop && python3 tests/e2e/flatpak_lifecycle.py",
         "types:check": "tsc --noEmit",
         "check": "vp check",
         "check:fix": "vp check --fix"

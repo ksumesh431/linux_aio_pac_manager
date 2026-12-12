@@ -8,6 +8,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use crate::services::library::generate_key;
+use crate::services::packages::{appimage, archive};
 
 const MAX_FILES: usize = 8;
 const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
@@ -34,6 +35,14 @@ pub enum Family {
     FlatpakRef,
     FlatpakRepo,
     Tar,
+    Pacman,
+    Aur,
+    Apk,
+    Xbps,
+    Slackware,
+    FormatMismatch,
+    Ambiguous,
+    Unreadable,
     Unknown,
 }
 
@@ -47,6 +56,14 @@ impl Family {
             Self::FlatpakRef => "flatpakref",
             Self::FlatpakRepo => "flatpakrepo",
             Self::Tar => "tar",
+            Self::Pacman => "pacman",
+            Self::Aur => "aur",
+            Self::Apk => "apk",
+            Self::Xbps => "xbps",
+            Self::Slackware => "slackware",
+            Self::FormatMismatch => "format_mismatch",
+            Self::Ambiguous => "ambiguous",
+            Self::Unreadable => "unreadable",
             Self::Unknown => "unknown",
         }
     }
@@ -109,6 +126,17 @@ impl IntakeRegistry {
     pub fn find(&self, key: &str) -> Option<BatchView> {
         let batches = self.batches.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         batches.iter().find(|batch| batch.key == key).map(Batch::view)
+    }
+
+    #[must_use]
+    pub fn staged_file(&self, key: &str, intake_key: &str) -> Option<PathBuf> {
+        let batches = self.batches.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let batch = batches.iter().find(|batch| batch.key == key)?;
+        batch
+            .items
+            .iter()
+            .any(|item| item.intake_key == intake_key)
+            .then(|| batch.root.join("staging").join(intake_key).join("input"))
     }
 }
 
@@ -213,24 +241,171 @@ fn stage_one(root: &Path, path: &Path) -> Preview {
         );
     }
 
-    let family = classify(&target, &safe_name);
+    let family = refine_tar(classify(&target, &safe_name), &target, &safe_name);
     let known = family != Family::Unknown;
+    let (provider_available, reason_code, message) = if family == Family::AppImage {
+        match appimage::inspect(&target) {
+            Ok(info) => (
+                true,
+                None,
+                format!(
+                    "AppImage ({}) is ready to install. Nothing has run yet.",
+                    info.kind.as_str()
+                ),
+            ),
+            Err(error) => (false, Some(error.code), error.message),
+        }
+    } else if family == Family::Xbps {
+        (
+            false,
+            Some("provider_unavailable"),
+            "Void Linux (XBPS) package recognized. The XBPS guest provider is not available yet.".to_owned(),
+        )
+    } else if family == Family::Slackware {
+        (
+            false,
+            Some("provider_unavailable"),
+            "Slackware package recognized. The Slackware guest provider is not available yet.".to_owned(),
+        )
+    } else if family == Family::FormatMismatch {
+        (
+            false,
+            Some("format_mismatch"),
+            "The archive compression does not match its .tgz/.txz name.".to_owned(),
+        )
+    } else if family == Family::Ambiguous {
+        (
+            false,
+            Some("ambiguous_archive"),
+            "This archive has conflicting or incomplete package metadata.".to_owned(),
+        )
+    } else if family == Family::Unreadable {
+        (
+            false,
+            Some("unreadable"),
+            "The archive could not be scanned safely.".to_owned(),
+        )
+    } else if family == Family::Flatpak {
+        #[cfg(feature = "flatpak")]
+        {
+            match crate::services::packages::flatpak::inspect_bundle(&target) {
+                Ok(bundle) => (
+                    true,
+                    None,
+                    format!("Flatpak bundle for {} is ready to review.", bundle.reference),
+                ),
+                Err(error) => (false, Some(error.code), error.message),
+            }
+        }
+        #[cfg(not(feature = "flatpak"))]
+        {
+            (
+                false,
+                Some("provider_unavailable"),
+                "Flatpak support is not included in this build.".to_owned(),
+            )
+        }
+    } else if family == Family::FlatpakRef || family == Family::FlatpakRepo {
+        #[cfg(feature = "flatpak")]
+        {
+            let parsed = if family == Family::FlatpakRef {
+                crate::services::packages::flatpak::parse_flatpakref(&fs::read(&target).unwrap_or_default())
+                    .map(|parsed| format!("Flatpak reference for {} is ready for remote review.", parsed.name))
+            } else {
+                crate::services::packages::flatpak::parse_flatpakrepo(&fs::read(&target).unwrap_or_default())
+                    .map(|parsed| format!("Flatpak repository {} is ready for source review.", parsed.url))
+            };
+            match parsed {
+                Ok(message) => (true, None, message),
+                Err(error) => (false, Some(error.code), error.message),
+            }
+        }
+        #[cfg(not(feature = "flatpak"))]
+        {
+            (
+                false,
+                Some("provider_unavailable"),
+                "Flatpak support is not included in this build.".to_owned(),
+            )
+        }
+    } else if family == Family::Tar {
+        match archive::inspect(&target) {
+            Ok(preview) if preview.entry.is_some() || !preview.choices.is_empty() => (
+                true,
+                None,
+                if preview.choices.is_empty() {
+                    format!(
+                        "{} archive with {} entries is ready to install.",
+                        preview.compression.as_str(),
+                        preview.inventory.paths.len()
+                    )
+                } else {
+                    "Archive extracted in preview; choose one executable before installing.".to_owned()
+                },
+            ),
+            Ok(_) => (
+                false,
+                Some("no_entrypoint"),
+                "The archive has no compatible executable entry.".to_owned(),
+            ),
+            Err(error) => (false, Some(error.code), error.message),
+        }
+    } else if known {
+        (
+            false,
+            Some("provider_unavailable"),
+            format!(
+                "{} file recognized. Installation support is not available yet.",
+                family.as_str()
+            ),
+        )
+    } else {
+        (
+            false,
+            Some("unsupported"),
+            "This file type is not supported yet.".to_owned(),
+        )
+    };
     Preview {
         intake_key,
         safe_name,
         family: family.as_str(),
         size_bytes: metadata.len(),
         sha256: digest,
-        provider_available: false,
-        reason_code: Some(if known { "provider_unavailable" } else { "unsupported" }),
-        message: if known {
-            format!(
-                "{} file recognized. Installation support is not available yet.",
-                family.as_str()
-            )
-        } else {
-            "This file type is not supported yet.".to_owned()
-        },
+        provider_available,
+        reason_code,
+        message,
+    }
+}
+
+pub(crate) fn refine_tar(family: Family, path: &Path, name: &str) -> Family {
+    if family != Family::Tar {
+        return family;
+    }
+    let lower = name.to_ascii_lowercase();
+    if lower.ends_with(".apk") {
+        return Family::Apk;
+    }
+    if lower.ends_with(".xbps") {
+        return Family::Xbps;
+    }
+    let Ok(compression) = archive::detect(path) else {
+        return Family::Unreadable;
+    };
+    if lower.ends_with(".tgz") && compression != archive::Compression::Gzip {
+        return Family::FormatMismatch;
+    }
+    if lower.ends_with(".txz") && compression != archive::Compression::Xz {
+        return Family::FormatMismatch;
+    }
+    match archive::markers(path, name) {
+        Ok(archive::TarMarkers::Pacman) => Family::Pacman,
+        Ok(archive::TarMarkers::Aur) => Family::Aur,
+        Ok(archive::TarMarkers::Xbps) => Family::Xbps,
+        Ok(archive::TarMarkers::Slackware) => Family::Slackware,
+        Ok(archive::TarMarkers::Incomplete | archive::TarMarkers::Ambiguous) => Family::Ambiguous,
+        Ok(archive::TarMarkers::Generic) => Family::Tar,
+        Err(_) => Family::Unreadable,
     }
 }
 

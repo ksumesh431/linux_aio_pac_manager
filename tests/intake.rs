@@ -62,7 +62,7 @@ async fn the_shared_intake_action_classifies_without_a_provider(_app: Applicatio
     assert_eq!(batch.items[0].family, "appimage");
     assert_eq!(batch.items[1].family, "deb");
     assert_eq!(batch.items[2].family, "rpm");
-    assert_eq!(batch.items[3].family, "tar");
+    assert_eq!(batch.items[3].family, "unreadable");
     assert!(batch.items.iter().all(|item| !item.provider_available));
     assert!(batch.items.iter().all(|item| item.sha256.len() == 64));
     assert!(root.join("staging").is_dir());

@@ -6,6 +6,10 @@ use laravel_rust_tauri::{Desktop, Tauri, TraySpec};
 use tauri::{DragDropEvent, Manager, WindowEvent};
 
 fn main() {
+    if let Some(installation_key) = launch_argument() {
+        std::process::exit(app::services::launch::run_cli(&installation_key));
+    }
+
     let data_dir = app::services::library::desktop_data_dir().unwrap_or_else(|error| exit(error));
     let _guard = app::services::library::prepare(&data_dir).unwrap_or_else(|error| exit(error));
 
@@ -75,7 +79,12 @@ fn main() {
                     let recovered = app::services::operations::recover_pending().await;
                     state.finish(recovered.is_ok());
                     recovered?;
-                    app::services::operations::spawn(state)?;
+                    let tauri = laravel::resolve::<Tauri>().await?;
+                    let data_dir = tauri.data_dir()?;
+                    let applications = app::services::installations::applications_dir()
+                        .map_err(|error| laravel::Error::msg(error.to_string()))?;
+                    let provider = app::services::installations::AppImageProvider::new(data_dir, applications);
+                    app::services::operations::spawn(state, provider)?;
                     Ok::<(), laravel::Error>(())
                 })
                 .await;
@@ -86,6 +95,16 @@ fn main() {
         })
         .run(tauri::generate_context!())
         .expect("failed to launch AIO PAC Manager desktop app");
+}
+
+fn launch_argument() -> Option<String> {
+    let mut args = std::env::args().skip(1);
+    while let Some(argument) = args.next() {
+        if argument == "--launch" {
+            return args.next();
+        }
+    }
+    None
 }
 
 fn drag_overlay(window: &tauri::Window, visible: bool) {

@@ -2,7 +2,7 @@ use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::models::{Operation, OperationEvent};
+use crate::models::{Installation, Operation, OperationEvent};
 use crate::services::operations::{self, Plan};
 
 #[derive(Debug, Deserialize)]
@@ -53,6 +53,27 @@ pub struct Review {
     pub choice: Option<String>,
     pub choices: Vec<String>,
     pub required_acknowledgements: Vec<String>,
+    pub install: Option<crate::services::installations::InstallPlan>,
+    pub tar: Option<crate::services::installations::TarPlan>,
+    pub flatpak: Option<crate::services::installations::FlatpakInstallPlan>,
+    pub removal: Option<crate::services::installations::RemovePlan>,
+    pub check: Option<crate::services::installations::CheckPlan>,
+    pub source: Option<crate::services::sources::SourceChangePlan>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallationAction {
+    pub installation_key: String,
+    pub revision: i64,
+    pub name: String,
+    pub state: String,
+    pub problem_code: Option<String>,
+    pub can_open: bool,
+    pub can_reveal: bool,
+    pub can_remove: bool,
+    pub can_check: bool,
+    pub can_remove_missing: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -62,6 +83,13 @@ pub struct OperationDetail {
     pub row: OperationRow,
     pub review: Option<Review>,
     pub choices: Vec<String>,
+    pub install: Option<crate::services::installations::InstallPlan>,
+    pub tar: Option<crate::services::installations::TarPlan>,
+    pub flatpak: Option<crate::services::installations::FlatpakInstallPlan>,
+    pub removal: Option<crate::services::installations::RemovePlan>,
+    pub check: Option<crate::services::installations::CheckPlan>,
+    pub source: Option<crate::services::sources::SourceChangePlan>,
+    pub installation: Option<InstallationAction>,
     pub events: Vec<OperationEventRow>,
 }
 
@@ -104,16 +132,63 @@ pub async fn show(Params(key): Params<OperationKey>) -> laravel::Result<Page> {
             choice: plan.choice.clone(),
             choices: plan.choices.clone(),
             required_acknowledgements: plan.required_acknowledgements.clone(),
+            install: plan.install.clone(),
+            tar: plan.tar.clone(),
+            flatpak: plan.flatpak.clone(),
+            removal: plan.removal.clone(),
+            check: plan.check.clone(),
+            source: plan.source.clone(),
         })
     } else {
         None
     };
+    let install = plan.as_ref().and_then(|plan| plan.install.clone());
+    let tar = plan.as_ref().and_then(|plan| plan.tar.clone());
+    let flatpak = plan.as_ref().and_then(|plan| plan.flatpak.clone());
+    let removal = plan.as_ref().and_then(|plan| plan.removal.clone());
+    let check = plan.as_ref().and_then(|plan| plan.check.clone());
+    let source = plan.as_ref().and_then(|plan| plan.source.clone());
     let choices = plan.map(|plan| plan.choices).unwrap_or_default();
+    let installation_key = install
+        .as_ref()
+        .map(|plan| plan.installation_key.clone())
+        .or_else(|| tar.as_ref().map(|plan| plan.installation_key.clone()))
+        .or_else(|| flatpak.as_ref().map(|plan| plan.installation_key.clone()))
+        .or_else(|| removal.as_ref().map(|plan| plan.installation_key.clone()))
+        .or_else(|| check.as_ref().map(|plan| plan.installation_key.clone()));
+
+    let installation = match installation_key {
+        Some(key) => Installation::query()
+            .filter(Installation::public_key.eq(&key))
+            .first()
+            .await?
+            .map(|installation| InstallationAction {
+                can_open: installation.state == "installed",
+                can_reveal: installation.state == "installed",
+                can_remove: installation.state == "installed",
+                can_check: matches!(installation.state.as_str(), "installed" | "needs_repair"),
+                can_remove_missing: installation.state == "needs_repair"
+                    && installation.problem_code.as_deref() == Some("missing_entry"),
+                problem_code: installation.problem_code,
+                installation_key: installation.public_key,
+                revision: installation.revision,
+                name: installation.display_name,
+                state: installation.state,
+            }),
+        None => None,
+    };
 
     let detail = OperationDetail {
         row: OperationRow::from(operation),
         review,
         choices,
+        install,
+        tar,
+        flatpak,
+        removal,
+        check,
+        source,
+        installation,
         events: events.into_iter().map(OperationEventRow::from).collect(),
     };
 

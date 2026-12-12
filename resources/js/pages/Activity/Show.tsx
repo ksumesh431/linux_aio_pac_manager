@@ -1,5 +1,5 @@
 import { Form, Head, Link } from '@inertiajs/react';
-import type { ReactNode } from 'react';
+import { type ReactNode, useEffect, useRef } from 'react';
 
 import ManagerLayout from '../../layouts/ManagerLayout';
 import type { OperationDetail } from '../../types/operation';
@@ -15,6 +15,58 @@ function stateLabel(state: string) {
 function ActivityShow({ operation }: Props) {
     const { review } = operation;
     const finished = ['succeeded', 'failed', 'cancelled'].includes(operation.state);
+    const removal = review?.kind === 'remove';
+    const missingEntry = review?.removal?.mode === 'missing_entry';
+    const keepRef = useRef<HTMLButtonElement | null>(null);
+    const libraryRef = useRef<HTMLAnchorElement | null>(null);
+    const confirmLabel =
+        review?.kind === 'install'
+            ? 'Install'
+            : review?.kind === 'check'
+              ? 'Run check'
+              : review?.kind === 'source_change'
+                ? 'Apply source change'
+                : missingEntry
+                  ? 'Remove missing entry'
+                  : removal
+                    ? 'Remove'
+                    : 'Confirm';
+    const reviewEffects =
+        review?.install?.effects ??
+        review?.tar?.effects ??
+        review?.flatpak?.effects ??
+        review?.removal?.effects ??
+        review?.check?.effects ??
+        review?.source?.effects ??
+        [];
+    const reviewWarnings =
+        review?.install?.warnings ??
+        review?.tar?.warnings ??
+        review?.flatpak?.warnings ??
+        review?.removal?.warnings ??
+        review?.check?.warnings ??
+        review?.source?.warnings ??
+        [];
+
+    useEffect(() => {
+        if (operation.kind === 'remove' && operation.state === 'succeeded') {
+            libraryRef.current?.focus();
+        }
+    }, [operation.kind, operation.state]);
+
+    useEffect(() => {
+        if (!removal || operation.state !== 'awaiting_review') {
+            return;
+        }
+        const onKey = (event: KeyboardEvent) => {
+            if (event.key === 'Escape') {
+                event.preventDefault();
+                keepRef.current?.click();
+            }
+        };
+        window.addEventListener('keydown', onKey);
+        return () => window.removeEventListener('keydown', onKey);
+    }, [removal, operation.state]);
 
     return (
         <>
@@ -57,6 +109,138 @@ function ActivityShow({ operation }: Props) {
                     </div>
                 )}
 
+                {operation.state === 'succeeded' && operation.installation && operation.installation.canOpen && (
+                    <section className="mb-6 rounded-xl border border-[#e3e3e0] bg-white p-5 dark:border-[#2a2a27] dark:bg-[#161615]">
+                        <h2 className="text-base font-medium">Installed</h2>
+                        <p className="mt-1 text-sm text-[#706f6c] dark:text-[#a1a09a]">
+                            {operation.installation.name} is ready in the library.
+                        </p>
+                        <div className="mt-4 flex flex-wrap items-center gap-2">
+                            <Form
+                                action={`/installations/${operation.installation.installationKey}/launches`}
+                                method="post"
+                            >
+                                {({ processing }) => (
+                                    <>
+                                        <input type="hidden" name="revision" value={operation.installation?.revision} />
+                                        <button
+                                            type="submit"
+                                            disabled={processing}
+                                            className="rounded-md bg-[#1b1b18] px-4 py-2 text-sm font-medium text-white disabled:opacity-50 dark:bg-[#ededec] dark:text-[#111110]"
+                                        >
+                                            Open
+                                        </button>
+                                    </>
+                                )}
+                            </Form>
+                            <Form
+                                action={`/installations/${operation.installation.installationKey}/reveals`}
+                                method="post"
+                            >
+                                {({ processing }) => (
+                                    <>
+                                        <input type="hidden" name="revision" value={operation.installation?.revision} />
+                                        <button
+                                            type="submit"
+                                            disabled={processing}
+                                            className="rounded-md border border-[#1b1b18]/15 px-4 py-2 text-sm font-medium disabled:opacity-50 dark:border-white/20"
+                                        >
+                                            Show in folder
+                                        </button>
+                                    </>
+                                )}
+                            </Form>
+                            <Link
+                                href="/installed"
+                                className="rounded-md px-4 py-2 text-sm font-medium text-[#4b4b47] hover:bg-[#1b1b18]/5 dark:text-[#c9c8c2] dark:hover:bg-white/10"
+                            >
+                                Open library
+                            </Link>
+                        </div>
+                    </section>
+                )}
+
+                {operation.state === 'succeeded' && operation.kind === 'remove' && (
+                    <section className="mb-6 rounded-xl border border-[#d8d7d2] bg-white p-5 dark:border-[#2a2a27] dark:bg-[#161615]">
+                        <h2 className="text-base font-medium">Removed</h2>
+                        <p className="mt-1 text-sm text-[#706f6c] dark:text-[#a1a09a]">
+                            {operation.removal?.mode === 'missing_entry'
+                                ? 'The manager metadata was removed. The application files were already gone; your documents and settings were kept.'
+                                : 'The manager-owned copy and its launcher were removed. Your original file and application data were kept.'}
+                        </p>
+                        <div className="mt-4">
+                            <Link
+                                ref={libraryRef}
+                                href="/installed"
+                                className="rounded-md border border-[#1b1b18]/15 px-4 py-2 text-sm font-medium dark:border-white/20"
+                            >
+                                Open library
+                            </Link>
+                        </div>
+                    </section>
+                )}
+
+                {operation.state === 'succeeded' && operation.kind === 'source_change' && (
+                    <section className="mb-6 rounded-xl border border-[#d8d7d2] bg-white p-5 dark:border-[#2a2a27] dark:bg-[#161615]">
+                        <h2 className="text-base font-medium">Source updated</h2>
+                        <p className="mt-1 text-sm text-[#706f6c] dark:text-[#a1a09a]">
+                            Installed applications and their receipts were not changed.
+                        </p>
+                        <Link
+                            href="/repositories"
+                            className="mt-4 inline-block rounded-md border border-[#1b1b18]/15 px-4 py-2 text-sm font-medium dark:border-white/20"
+                        >
+                            Open repositories
+                        </Link>
+                    </section>
+                )}
+
+                {operation.state === 'succeeded' && operation.kind === 'check' && operation.installation && (
+                    <section className="mb-6 rounded-xl border border-[#e3e3e0] bg-white p-5 dark:border-[#2a2a27] dark:bg-[#161615]">
+                        <h2 className="text-base font-medium">Check complete</h2>
+                        <p className="mt-1 text-sm text-[#706f6c] dark:text-[#a1a09a]">
+                            {operation.installation.problemCode
+                                ? `Needs attention: ${operation.installation.problemCode.replaceAll('_', ' ')}.`
+                                : 'The installed copy matches its receipt.'}
+                        </p>
+                        <div className="mt-4 flex flex-wrap gap-2">
+                            {operation.installation.canRemoveMissing && (
+                                <Form action="/removal-plans" method="post">
+                                    {({ processing }) => (
+                                        <>
+                                            <input type="hidden" name="request_key" value={operation.operationKey} />
+                                            <input
+                                                type="hidden"
+                                                name="installation_key"
+                                                value={operation.installation?.installationKey}
+                                            />
+                                            <input
+                                                type="hidden"
+                                                name="revision"
+                                                value={operation.installation?.revision}
+                                            />
+                                            <input type="hidden" name="mode" value="missing_entry" />
+                                            <button
+                                                type="submit"
+                                                disabled={processing}
+                                                className="rounded-md border border-[#e3b4a8] px-4 py-2 text-sm font-medium text-[#7a2e1f] disabled:opacity-50 dark:border-[#5a2f27] dark:text-[#f0b9a9]"
+                                            >
+                                                Remove missing entry…
+                                            </button>
+                                        </>
+                                    )}
+                                </Form>
+                            )}
+                            <Link
+                                href="/installed"
+                                className="rounded-md px-4 py-2 text-sm font-medium text-[#4b4b47] hover:bg-[#1b1b18]/5 dark:text-[#c9c8c2] dark:hover:bg-white/10"
+                            >
+                                Open library
+                            </Link>
+                        </div>
+                    </section>
+                )}
+
                 {operation.state === 'awaiting_choice' && review && (
                     <section className="mb-6 rounded-xl border border-[#e3e3e0] bg-white p-5 dark:border-[#2a2a27] dark:bg-[#161615]">
                         <h2 className="text-base font-medium">Choose an option</h2>
@@ -91,6 +275,123 @@ function ActivityShow({ operation }: Props) {
                     </section>
                 )}
 
+                {operation.install && (
+                    <section className="mb-6 rounded-xl border border-[#e3e3e0] bg-white p-5 dark:border-[#2a2a27] dark:bg-[#161615]">
+                        <h2 className="text-base font-medium">AppImage details</h2>
+                        <dl className="mt-3 grid grid-cols-[8rem_1fr] gap-y-1 text-sm">
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">Name</dt>
+                            <dd>{operation.install.displayName}</dd>
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">Version</dt>
+                            <dd>{operation.install.version}</dd>
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">Architecture</dt>
+                            <dd>{operation.install.arch}</dd>
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">Layout</dt>
+                            <dd>{operation.install.imageKind}</dd>
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">Location</dt>
+                            <dd className="font-mono text-xs">{operation.install.locationLabel}</dd>
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">Staged SHA-256</dt>
+                            <dd className="break-all font-mono text-xs">{operation.install.sourceSha256}</dd>
+                        </dl>
+                        {operation.install.warnings.length > 0 && (
+                            <ul className="mt-3 list-inside list-disc text-xs text-[#7a2e1f] dark:text-[#f0b9a9]">
+                                {operation.install.warnings.map((warning) => (
+                                    <li key={warning}>{warning}</li>
+                                ))}
+                            </ul>
+                        )}
+                    </section>
+                )}
+
+                {operation.tar && (
+                    <section className="mb-6 rounded-xl border border-[#e3e3e0] bg-white p-5 dark:border-[#2a2a27] dark:bg-[#161615]">
+                        <h2 className="text-base font-medium">Archive details</h2>
+                        <dl className="mt-3 grid grid-cols-[9rem_1fr] gap-y-1 text-sm">
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">Name</dt>
+                            <dd>{operation.tar.displayName}</dd>
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">Version</dt>
+                            <dd>{operation.tar.version}</dd>
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">Compression</dt>
+                            <dd>{operation.tar.compression}</dd>
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">Entry</dt>
+                            <dd className="font-mono text-xs">{operation.tar.entry ?? 'Choose an executable'}</dd>
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">Entries</dt>
+                            <dd>
+                                {operation.tar.entryCount} · {Math.round(operation.tar.expandedBytes / 1024)} KiB
+                                expanded
+                            </dd>
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">Staged SHA-256</dt>
+                            <dd className="break-all font-mono text-xs">{operation.tar.sourceSha256}</dd>
+                        </dl>
+                        {operation.tar.warnings.length > 0 && (
+                            <ul className="mt-3 list-inside list-disc text-xs text-[#7a2e1f] dark:text-[#f0b9a9]">
+                                {operation.tar.warnings.map((warning) => (
+                                    <li key={warning}>{warning}</li>
+                                ))}
+                            </ul>
+                        )}
+                    </section>
+                )}
+
+                {operation.flatpak && (
+                    <section className="mb-6 rounded-xl border border-[#e3e3e0] bg-white p-5 dark:border-[#2a2a27] dark:bg-[#161615]">
+                        <h2 className="text-base font-medium">Flatpak details</h2>
+                        <dl className="mt-3 grid grid-cols-[9rem_1fr] gap-y-1 text-sm">
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">Name</dt>
+                            <dd>{operation.flatpak.displayName}</dd>
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">Reference</dt>
+                            <dd className="break-all font-mono text-xs">{operation.flatpak.reference}</dd>
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">Commit</dt>
+                            <dd className="break-all font-mono text-xs">{operation.flatpak.commit}</dd>
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">Origin</dt>
+                            <dd>{operation.flatpak.bundle ? 'Bundle' : operation.flatpak.remote}</dd>
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">Branch</dt>
+                            <dd>
+                                {operation.flatpak.branch} · {operation.flatpak.arch}
+                            </dd>
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">Download</dt>
+                            <dd>
+                                {Math.round(operation.flatpak.downloadBytes / 1024)} KiB ·{' '}
+                                {Math.round(operation.flatpak.installedBytes / 1024)} KiB installed
+                            </dd>
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">Transaction</dt>
+                            <dd className="break-all font-mono text-xs">{operation.flatpak.resolvedRefs.join(', ')}</dd>
+                        </dl>
+                        {operation.flatpak.warnings.length > 0 && (
+                            <ul className="mt-3 list-inside list-disc text-xs text-[#7a2e1f] dark:text-[#f0b9a9]">
+                                {operation.flatpak.warnings.map((warning) => (
+                                    <li key={warning}>{warning}</li>
+                                ))}
+                            </ul>
+                        )}
+                    </section>
+                )}
+
+                {operation.source && (
+                    <section className="mb-6 rounded-xl border border-[#e3e3e0] bg-white p-5 dark:border-[#2a2a27] dark:bg-[#161615]">
+                        <h2 className="text-base font-medium">Source change</h2>
+                        <dl className="mt-3 grid grid-cols-[9rem_1fr] gap-y-1 text-sm">
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">Action</dt>
+                            <dd>{operation.source.action}</dd>
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">Label</dt>
+                            <dd>{operation.source.label}</dd>
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">Endpoint</dt>
+                            <dd className="break-all font-mono text-xs">{operation.source.endpointLabel}</dd>
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">Fingerprint</dt>
+                            <dd className="break-all font-mono text-xs">{operation.source.fingerprint}</dd>
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">Enabled</dt>
+                            <dd>{operation.source.enabled ? 'Yes' : 'No (draft)'}</dd>
+                            {operation.source.current && (
+                                <>
+                                    <dt className="text-[#706f6c] dark:text-[#a1a09a]">Current</dt>
+                                    <dd>
+                                        {operation.source.current.label} · revision {operation.source.current.revision}
+                                    </dd>
+                                </>
+                            )}
+                        </dl>
+                    </section>
+                )}
+
                 {operation.state === 'awaiting_review' && review && review.planDigest && (
                     <section className="mb-6 rounded-xl border border-[#e3e3e0] bg-white p-5 dark:border-[#2a2a27] dark:bg-[#161615]">
                         <h2 className="text-base font-medium">Review the plan</h2>
@@ -111,7 +412,27 @@ function ActivityShow({ operation }: Props) {
                                     <dd>{new Date(review.expiresAt).toLocaleTimeString()}</dd>
                                 </>
                             )}
+                            {review.check && (
+                                <>
+                                    <dt className="text-[#706f6c] dark:text-[#a1a09a]">Check result</dt>
+                                    <dd>{review.check.status.replaceAll('_', ' ')}</dd>
+                                </>
+                            )}
                         </dl>
+                        {reviewEffects.length > 0 && (
+                            <ul className="mt-3 list-inside list-disc text-sm text-[#4b4b47] dark:text-[#c9c8c2]">
+                                {reviewEffects.map((effect) => (
+                                    <li key={effect}>{effect}</li>
+                                ))}
+                            </ul>
+                        )}
+                        {reviewWarnings.length > 0 && (
+                            <ul className="mt-2 list-inside list-disc text-xs text-[#7a2e1f] dark:text-[#f0b9a9]">
+                                {reviewWarnings.map((warning) => (
+                                    <li key={warning}>{warning}</li>
+                                ))}
+                            </ul>
+                        )}
                         <Form
                             action={`/activity/${operation.operationKey}/confirmations`}
                             method="post"
@@ -137,7 +458,7 @@ function ActivityShow({ operation }: Props) {
                                         disabled={processing}
                                         className="rounded-md bg-[#1b1b18] px-4 py-2 text-sm font-medium text-white disabled:opacity-50 dark:bg-[#ededec] dark:text-[#111110]"
                                     >
-                                        Confirm
+                                        {confirmLabel}
                                     </button>
                                     <span className="text-xs text-[#706f6c] dark:text-[#a1a09a]">
                                         Nothing runs until you confirm.
@@ -145,6 +466,32 @@ function ActivityShow({ operation }: Props) {
                                 </>
                             )}
                         </Form>
+                        {removal && (
+                            <Form
+                                action={`/activity/${operation.operationKey}/cancellations`}
+                                method="post"
+                                className="mt-3"
+                            >
+                                {({ processing }) => (
+                                    <>
+                                        <input type="hidden" name="revision" value={operation.revision} />
+                                        <input type="hidden" name="destination" value="installed" />
+                                        <button
+                                            ref={keepRef}
+                                            type="submit"
+                                            autoFocus
+                                            disabled={processing}
+                                            className="rounded-md border border-[#1b1b18]/15 px-4 py-2 text-sm font-medium disabled:opacity-50 dark:border-white/20"
+                                        >
+                                            Keep app
+                                        </button>
+                                        <span className="ml-3 text-xs text-[#706f6c] dark:text-[#a1a09a]">
+                                            Escape keeps it. Nothing is removed.
+                                        </span>
+                                    </>
+                                )}
+                            </Form>
+                        )}
                     </section>
                 )}
 

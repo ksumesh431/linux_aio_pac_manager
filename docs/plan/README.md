@@ -10,7 +10,7 @@ The product is a lightweight, per-user Linux application. Drop a package on **Ap
 
 For a new coding session, read the root handoff, the original brief, **one** `## Snn` section, and the specific subsections it links. Each `E` number matches its work card. `X` cases are shared cross-cutting tests. Follow the [common gate](12-testing.md#card-gate) and [handoff form](evidence.md#record-template). Use heading search or the links; the rest is reference material. Do not load the entire plan into every session.
 
-From the project root, these optional read-only commands extract just one card and one scenario for a small context window. Replace both IDs with the current pair. For S12–S17 also read the [shared adapter steps](work/03-distros.md#common-adapter-checklist).
+From the project root, these optional read-only commands extract just one card and one scenario for a small context window. Replace both IDs with the current pair, including any suffix (e.g. `S17.a` and `E17.a`). For S12–S17.b also read the [shared adapter steps](work/03-distros.md#common-adapter-checklist).
 
 ```sh
 awk -v id=S00 'FNR==1 {show=0} /^## / {show=($2==id)} show' docs/plan/work/*.md
@@ -25,17 +25,20 @@ awk -v id=E00 '/^## / {show=($2==id)} show' docs/plan/13-scenarios.md
 | What happens on a double-click, failure, cancel or restart? | [04 · operation protocol, execution and recovery](04-operations.md) |
 | What should the user see, hear and be able to do? | [05 · screens, gestures, states and accessibility](05-experience.md) |
 | Which route, data shape, event or error should be used? | [06 · interface contracts and native bridge](06-contracts.md) |
-| How do dropped files, portable apps and Flatpak work? | [07 · intake, format recognition and local adapters](07-intake.md) |
-| How do foreign packages and AUR run? | [08 · APX-like runtime, distro profiles and builds](08-subsystems.md) |
+| How do dropped files, portable apps and Flatpak work? | [07 · intake, format recognition and local adapters](07-intake.md) · [portable vs package archives](07-intake.md#archive-dispatch) |
+| How do foreign packages and AUR run? | [08 · APX-like runtime, distro profiles and builds](08-subsystems.md) · [Void XBPS](08-subsystems.md#void-xbps) · [Slackware](08-subsystems.md#slackware) |
 | How does a source become usable and stay fresh? | [09 · repository lifecycle, sync and signed popular directory](09-repositories.md) |
 | How do grouping, icons, search and default selection work? | [10 · catalog algorithms and worked vectors](10-discovery.md) |
 | Which inputs or operations must be rejected? | [11 · validation rules, trust, limits and failure codes](11-validation.md) |
 | What must be tested and measured? | [12 · test strategy, fixtures, environments and budgets](12-testing.md) · [13 · executable acceptance scenarios](13-scenarios.md) |
 | How does a change ship and how is it repaired? | [14 · change control, CI, release, incident and support procedures](14-delivery.md) |
+| How could Snap work with a system daemon? | [15 · Snap scope decision, assertions, transactions and recovery](15-snap.md) |
 
 ## Delivery order
 
 The preceding row is a hard prerequisite. Insert a corrective sub-card under the current number for a failed gate; do not skip it. Each card gives a limited read set, change locations, ordered work, checks and a stopping condition. A row describes a deliverable, not a claim of completion.
+
+Read in table order. Lettered cards have their own gates and preserve the original IDs. S07.a separates portable bundles from future guest packages **before** catalog intake. The two guest installers follow Alpine. S23 certifies the per-user release; the [Snap extension](15-snap.md#scope-gate) follows it because system-wide changes require a decision and real `snapd` evidence.
 
 | Card | Demonstrable result | Acceptance |
 |---|---|---|
@@ -47,6 +50,7 @@ The preceding row is a hard prerequisite. Insert a corrective sub-card under the
 | [S05](work/02-library.md#s05) | AppImage: drop → install → launch → remove | [E05](13-scenarios.md#e05) |
 | [S06](work/02-library.md#s06) | Simple removal gesture, conflict and repair UX | [E06](13-scenarios.md#e06) |
 | [S07](work/02-library.md#s07) | Portable tar application lifecycle | [E07](13-scenarios.md#e07) |
+| [S07.a](work/02-library.md#s07a) | Portable `.tgz`/`.txz` aliases and unambiguous XBPS/Slackware routing | [E07.a](13-scenarios.md#e07a) |
 | [S08](work/02-library.md#s08) | Add, edit, disable and remove a typed repository | [E08](13-scenarios.md#e08) |
 | [S09](work/02-library.md#s09) | Refresh a verified portable catalog; explicitly install an offer | [E09](13-scenarios.md#e09) |
 | [S10](work/02-library.md#s10) | Per-user Flatpak remotes, references and bundles | [E10](13-scenarios.md#e10) |
@@ -57,12 +61,17 @@ The preceding row is a hard prerequisite. Insert a corrective sub-card under the
 | [S15](work/03-distros.md#s15) | Arch repositories and pacman binaries | [E15](13-scenarios.md#e15) |
 | [S16](work/03-distros.md#s16) | AUR search, reviewed recipe drop, build and install | [E16](13-scenarios.md#e16) |
 | [S17](work/03-distros.md#s17) | Another package family: Alpine `apk` | [E17](13-scenarios.md#e17) |
+| [S17.a](work/03-distros.md#s17a) | Void Linux: signed XBPS repositories and local `.xbps` | [E17.a](13-scenarios.md#e17a) |
+| [S17.b](work/03-distros.md#s17b) | Slackware: verified release tree and pkgtools `.tgz` / `.txz` | [E17.b](13-scenarios.md#e17b) |
 | [S18](work/04-completion.md#s18) | Fresh, signed, editable one-click popular repositories | [E18](13-scenarios.md#e18) |
 | [S19](work/04-completion.md#s19) | Group proven equivalents and toggle sources | [E19](13-scenarios.md#e19) |
 | [S20](work/04-completion.md#s20) | Fast, local fuzzy search with icons | [E20](13-scenarios.md#e20) |
 | [S21](work/04-completion.md#s21) | Default Install chooses using current network measurements | [E21](13-scenarios.md#e21) |
 | [S22](work/04-completion.md#s22) | Installable release artifact, upgrade and recovery rehearsal | [E22](13-scenarios.md#e22) |
-| [S23](work/04-completion.md#s23) | Full desktop certification, release and support handoff | [E23](13-scenarios.md#e23) |
+| [S23](work/04-completion.md#s23) | Per-user release: full desktop certification and support handoff | [E23](13-scenarios.md#e23) |
+| [S24](work/05-snap.md#s24) | Snap scope decision and real system `snapd` feasibility proof | [E24](13-scenarios.md#e24) |
+| [S25](work/05-snap.md#s25) | Asserted local `.snap`: inspect, install, launch, remove and recover | [E25](13-scenarios.md#e25) |
+| [S26](work/05-snap.md#s26) | Public Snap Store offers, explicit selection and extension release checks | [E26](13-scenarios.md#e26) |
 
 ## Coding-agent prompt
 

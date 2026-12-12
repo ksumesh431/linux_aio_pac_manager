@@ -1,0 +1,1254 @@
+//! Typed portable source definitions, signed index verification and source changes.
+
+use std::collections::BTreeSet;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use ed25519_dalek::{Signature, VerifyingKey};
+use laravel::db;
+use laravel::http::client;
+use laravel::model::create;
+use laravel::time::{Timestamp, ToSpan};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use url::Url;
+
+use crate::models::Source;
+use crate::services::library::{generate_key, sha256_hex};
+use crate::services::operations::{Failure, Intent, Observation};
+
+pub const KIND_PORTABLE: &str = "portable";
+pub const PROFILE_PORTABLE: &str = "portable";
+pub const TRUST_PINNED: &str = "pinned";
+pub const ENVELOPE_NAMESPACE: &[u8] = b"aio-pac/portable/v1\0";
+pub const MAX_INDEX_BYTES: usize = 16 * 1024 * 1024;
+const MAX_LABEL: usize = 96;
+const MAX_PATH: usize = 1024;
+const MAX_KEY_ID: usize = 128;
+const MAX_ENTRIES: usize = 100_000;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct SourceDefinition {
+    pub kind: String,
+    pub profile: String,
+    pub label: String,
+    pub enabled: bool,
+    pub base_url: String,
+    pub verification: VerificationInput,
+    pub options: PortableOptions,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct VerificationInput {
+    pub scheme: String,
+    pub key_id: String,
+    pub public_key: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct PortableOptions {
+    pub index_path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct NormalizedSource {
+    pub kind: String,
+    pub profile: String,
+    pub label: String,
+    pub base_url: String,
+    pub index_path: String,
+    pub key_id: String,
+    pub public_key: String,
+    pub fingerprint: String,
+    pub endpoint_key: String,
+    pub config_json: String,
+    pub verification_json: String,
+    pub trust: String,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceSummary {
+    pub public_key: String,
+    pub kind: String,
+    pub profile: String,
+    pub label: String,
+    pub enabled: bool,
+    pub managed: bool,
+    pub retired: bool,
+    pub revision: i64,
+    pub endpoint_label: String,
+    pub fingerprint: String,
+    pub trust: String,
+    pub last_error_code: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceChangePlan {
+    pub action: String,
+    pub source_key: Option<String>,
+    pub expected_revision: Option<i64>,
+    pub definition: Option<NormalizedSource>,
+    pub current: Option<SourceSummary>,
+    pub label: String,
+    pub endpoint_label: String,
+    pub fingerprint: String,
+    pub enabled: bool,
+    pub effects: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceFailure {
+    pub code: &'static str,
+    pub message: String,
+}
+
+impl SourceFailure {
+    pub(crate) fn new(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Envelope {
+    schema: u32,
+    key_id: String,
+    payload: String,
+    signature: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct IndexPayload {
+    schema: u32,
+    sequence: u64,
+    issued_at: Timestamp,
+    expires_at: Timestamp,
+    count: usize,
+    entries: Vec<IndexEntry>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct IndexEntry {
+    pub id: String,
+    pub name: String,
+    pub summary: String,
+    pub provider: String,
+    pub version: String,
+    pub arch: String,
+    pub channel: String,
+    pub artifact_path: String,
+    pub sha256: String,
+    pub download_bytes: u64,
+    #[serde(default)]
+    pub installed_bytes: Option<u64>,
+    #[serde(default)]
+    pub icon_path: Option<String>,
+    #[serde(default)]
+    pub icon_sha256: Option<String>,
+    #[serde(default)]
+    pub aliases: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct VerifiedIndex {
+    pub sequence: u64,
+    pub payload_digest: String,
+    pub expires_at: Timestamp,
+    pub entry_count: usize,
+    pub entries: Vec<IndexEntry>,
+}
+
+pub const KIND_FLATPAK: &str = "flatpak";
+pub const PROFILE_FLATPAK: &str = "user-remote";
+pub const TRUST_GPG: &str = "gpg";
+
+#[cfg(feature = "flatpak")]
+fn normalize_flatpak(definition: &SourceDefinition) -> Result<NormalizedSource, SourceFailure> {
+    let label = sanitize_text(&definition.label, MAX_LABEL)
+        .ok_or_else(|| SourceFailure::new("invalid_label", "the label is empty or unsafe"))?;
+    let parsed = Url::parse(&definition.base_url)
+        .map_err(|_| SourceFailure::new("invalid_url", "the repository URL is invalid"))?;
+    if !matches!(parsed.scheme(), "https" | "file") || parsed.host_str().is_none() && parsed.scheme() == "https" {
+        return Err(SourceFailure::new("invalid_url", "the repository URL is invalid"));
+    }
+    let base_url = if definition.base_url.ends_with('/') {
+        definition.base_url.clone()
+    } else {
+        format!("{}/", definition.base_url)
+    };
+    if definition.verification.scheme != "gpg" {
+        return Err(SourceFailure::new(
+            "unsupported_verification",
+            "a Flatpak remote needs its GPG signing key",
+        ));
+    }
+    let remote = crate::services::packages::flatpak::remote_name_for_url(&base_url);
+    let public_key = definition.verification.public_key.trim().to_owned();
+    if public_key.is_empty() || public_key.len() > 1024 * 1024 {
+        return Err(SourceFailure::new(
+            "invalid_key",
+            "the remote signing key is missing or too large",
+        ));
+    }
+    let key_id = if definition.verification.key_id.trim().is_empty() {
+        sha256_hex(public_key.as_bytes())[..16].to_owned()
+    } else {
+        normalize_key_id(&definition.verification.key_id)?
+    };
+    let endpoint_key = sha256_hex(format!("flatpak\0{base_url}\0{key_id}"));
+    let config_json = serde_json::to_string(&json!({
+        "schema": 1,
+        "base_url": base_url,
+        "remote": remote,
+        "options": {},
+    }))
+    .map_err(|error| SourceFailure::new("invalid_definition", error.to_string()))?;
+    let verification_json = serde_json::to_string(&json!({
+        "scheme": "gpg",
+        "key_id": key_id.clone(),
+        "public_key": public_key,
+        "fingerprint": key_id.clone(),
+    }))
+    .map_err(|error| SourceFailure::new("invalid_definition", error.to_string()))?;
+
+    Ok(NormalizedSource {
+        kind: KIND_FLATPAK.to_owned(),
+        profile: PROFILE_FLATPAK.to_owned(),
+        label,
+        base_url,
+        index_path: String::new(),
+        key_id: key_id.clone(),
+        public_key,
+        fingerprint: key_id,
+        endpoint_key,
+        config_json,
+        verification_json,
+        trust: TRUST_GPG.to_owned(),
+        enabled: definition.enabled,
+    })
+}
+
+/// Build a reviewed source definition from a parsed `.flatpakrepo` file.
+#[cfg(feature = "flatpak")]
+pub fn flatpak_definition_from_repo(
+    repo: &crate::services::packages::flatpak::FlatpakRepoFile,
+    label: Option<&str>,
+) -> SourceDefinition {
+    let host = Url::parse(&repo.url)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_owned))
+        .unwrap_or_else(|| "Flatpak repository".to_owned());
+    SourceDefinition {
+        kind: KIND_FLATPAK.to_owned(),
+        profile: PROFILE_FLATPAK.to_owned(),
+        label: label.map(str::to_owned).or_else(|| repo.title.clone()).unwrap_or(host),
+        enabled: true,
+        base_url: repo.url.clone(),
+        verification: VerificationInput {
+            scheme: "gpg".to_owned(),
+            key_id: String::new(),
+            public_key: repo.gpg_key.clone().unwrap_or_default(),
+        },
+        options: PortableOptions {
+            index_path: String::new(),
+        },
+    }
+}
+
+/// Remote name recorded for a stored Flatpak source.
+#[cfg(feature = "flatpak")]
+pub fn flatpak_remote_name(source: &Source) -> Option<String> {
+    let config: serde_json::Value = serde_json::from_str(&source.config_json).ok()?;
+    config.get("remote").and_then(|value| value.as_str()).map(str::to_owned)
+}
+
+#[cfg(feature = "flatpak")]
+fn validate_flatpak_definition(definition: &NormalizedSource) -> Result<(), SourceFailure> {
+    let remote = crate::services::packages::flatpak::find_remote(
+        &crate::services::packages::flatpak::remote_name_for_url(&definition.base_url),
+    )
+    .map_err(|error| SourceFailure::new(error.code, error.message))?;
+    if let Some(remote) = remote {
+        return Err(SourceFailure::new(
+            "managed_elsewhere",
+            format!(
+                "a user Flatpak remote already points at this repository: {}",
+                remote.name
+            ),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(not(feature = "flatpak"))]
+fn validate_flatpak_definition(_definition: &NormalizedSource) -> Result<(), SourceFailure> {
+    Err(SourceFailure::new(
+        "provider_unavailable",
+        "this build does not include the Flatpak provider",
+    ))
+}
+
+#[cfg(feature = "flatpak")]
+fn apply_flatpak_source(definition: &NormalizedSource) -> Result<(), Failure> {
+    crate::services::packages::flatpak::add_remote(
+        &crate::services::packages::flatpak::remote_name_for_url(&definition.base_url),
+        &definition.base_url,
+        Some(&definition.public_key),
+    )
+    .map_err(|error| Failure::Known(error.code.to_owned()))
+}
+
+#[cfg(not(feature = "flatpak"))]
+fn apply_flatpak_source(_definition: &NormalizedSource) -> Result<(), Failure> {
+    Err(Failure::Known("provider_unavailable".to_owned()))
+}
+
+#[cfg(feature = "flatpak")]
+fn rollback_flatpak_source(definition: &NormalizedSource) {
+    let _ = crate::services::packages::flatpak::remove_remote(
+        &crate::services::packages::flatpak::remote_name_for_url(&definition.base_url),
+    );
+}
+
+#[cfg(not(feature = "flatpak"))]
+fn rollback_flatpak_source(_definition: &NormalizedSource) {}
+
+#[cfg(feature = "flatpak")]
+fn observe_flatpak_source(definition: &NormalizedSource, enabled: bool) -> Observation {
+    let name = crate::services::packages::flatpak::remote_name_for_url(&definition.base_url);
+    match crate::services::packages::flatpak::find_remote(&name) {
+        Ok(Some(remote)) if remote.url.trim_end_matches('/') == definition.base_url.trim_end_matches('/') => {
+            if remote.disabled == !enabled {
+                Observation::Exact
+            } else {
+                Observation::Different
+            }
+        }
+        Ok(Some(_)) | Ok(None) => Observation::Different,
+        Err(_) => Observation::Unknown,
+    }
+}
+
+#[cfg(not(feature = "flatpak"))]
+fn observe_flatpak_source(_definition: &NormalizedSource, _enabled: bool) -> Observation {
+    Observation::Unknown
+}
+
+/// Canonicalize and validate one portable source definition.
+pub fn normalize(definition: &SourceDefinition) -> Result<NormalizedSource, SourceFailure> {
+    if definition.kind == KIND_FLATPAK {
+        #[cfg(feature = "flatpak")]
+        {
+            return normalize_flatpak(definition);
+        }
+        #[cfg(not(feature = "flatpak"))]
+        {
+            return Err(SourceFailure::new(
+                "provider_unavailable",
+                "this build does not include the Flatpak provider",
+            ));
+        }
+    }
+    if definition.kind != KIND_PORTABLE || definition.profile != PROFILE_PORTABLE {
+        return Err(SourceFailure::new(
+            "unsupported_source",
+            "only the portable source kind/profile is available",
+        ));
+    }
+    let label = sanitize_text(&definition.label, MAX_LABEL)
+        .ok_or_else(|| SourceFailure::new("invalid_label", "the label is empty or unsafe"))?;
+    let base_url = normalize_base_url(&definition.base_url)?;
+    let index_path = normalize_index_path(&definition.options.index_path)?;
+    if definition.verification.scheme != "ed25519" {
+        return Err(SourceFailure::new(
+            "unsupported_verification",
+            "only a pinned Ed25519 key is supported",
+        ));
+    }
+    let key_id = normalize_key_id(&definition.verification.key_id)?;
+    let (public_key, fingerprint, _) = decode_public_key(&definition.verification.public_key)?;
+    let endpoint_key = endpoint_key(&base_url, &index_path);
+    let config_json = serde_json::to_string(&json!({
+        "schema": 1,
+        "base_url": base_url,
+        "options": { "index_path": index_path },
+    }))
+    .map_err(|error| SourceFailure::new("invalid_definition", error.to_string()))?;
+    let verification_json = serde_json::to_string(&json!({
+        "scheme": "ed25519",
+        "key_id": key_id,
+        "public_key": public_key,
+        "fingerprint": fingerprint,
+    }))
+    .map_err(|error| SourceFailure::new("invalid_definition", error.to_string()))?;
+
+    Ok(NormalizedSource {
+        kind: KIND_PORTABLE.to_owned(),
+        profile: PROFILE_PORTABLE.to_owned(),
+        label,
+        base_url,
+        index_path,
+        key_id,
+        public_key,
+        fingerprint,
+        endpoint_key,
+        config_json,
+        verification_json,
+        trust: TRUST_PINNED.to_owned(),
+        enabled: definition.enabled,
+    })
+}
+
+/// Rebuild the editable definition from a stored source row.
+pub fn definition_from_row(source: &Source) -> SourceDefinition {
+    let config: serde_json::Value = serde_json::from_str(&source.config_json).unwrap_or_default();
+    let verification: serde_json::Value = serde_json::from_str(&source.verification_json).unwrap_or_default();
+    SourceDefinition {
+        kind: source.kind.clone(),
+        profile: source.profile.clone(),
+        label: source.label.clone(),
+        enabled: source.enabled,
+        base_url: config
+            .get("base_url")
+            .and_then(|value| value.as_str())
+            .unwrap_or_default()
+            .to_owned(),
+        verification: VerificationInput {
+            scheme: verification
+                .get("scheme")
+                .and_then(|value| value.as_str())
+                .unwrap_or("ed25519")
+                .to_owned(),
+            key_id: verification
+                .get("key_id")
+                .and_then(|value| value.as_str())
+                .unwrap_or_default()
+                .to_owned(),
+            public_key: verification
+                .get("public_key")
+                .and_then(|value| value.as_str())
+                .unwrap_or_default()
+                .to_owned(),
+        },
+        options: PortableOptions {
+            index_path: config
+                .get("options")
+                .and_then(|value| value.get("index_path"))
+                .and_then(|value| value.as_str())
+                .unwrap_or_default()
+                .to_owned(),
+        },
+    }
+}
+
+pub fn summary_from_row(source: &Source) -> SourceSummary {
+    let definition = definition_from_row(source);
+    let verification: serde_json::Value = serde_json::from_str(&source.verification_json).unwrap_or_default();
+    SourceSummary {
+        public_key: source.public_key.clone(),
+        kind: source.kind.clone(),
+        profile: source.profile.clone(),
+        label: source.label.clone(),
+        enabled: source.enabled,
+        managed: source.managed,
+        retired: source.retired_at.is_some(),
+        revision: source.revision,
+        endpoint_label: format!("{}{}", definition.base_url, definition.options.index_path),
+        fingerprint: verification
+            .get("fingerprint")
+            .and_then(|value| value.as_str())
+            .unwrap_or_default()
+            .to_owned(),
+        trust: source.trust.clone(),
+        last_error_code: source.last_error_code.clone(),
+    }
+}
+
+/// Build the review for a source add/edit/disable/retire operation.
+pub async fn plan_change(intent: &Intent) -> Result<SourceChangePlan, SourceFailure> {
+    let action = intent.mode.as_deref().unwrap_or_default();
+    match action {
+        "add" => {
+            let definition = intent
+                .source_definition
+                .as_ref()
+                .ok_or_else(|| SourceFailure::new("invalid_definition", "the source definition is missing"))?;
+            let normalized = normalize(definition)?;
+            let source_key = intent
+                .source_key
+                .clone()
+                .filter(|key| require_key(key).is_ok())
+                .unwrap_or_else(generate_key);
+            ensure_endpoint_available(&normalized, None).await?;
+            if normalized.kind == KIND_FLATPAK && normalized.enabled {
+                validate_flatpak_definition(&normalized)?;
+            }
+            Ok(SourceChangePlan {
+                action: action.to_owned(),
+                source_key: Some(source_key),
+                expected_revision: None,
+                label: normalized.label.clone(),
+                endpoint_label: format!("{}{}", normalized.base_url, normalized.index_path),
+                fingerprint: normalized.fingerprint.clone(),
+                enabled: normalized.enabled,
+                current: None,
+                definition: Some(normalized),
+                effects: source_effects(action, definition.enabled),
+                warnings: source_warnings(definition.enabled),
+            })
+        }
+        "edit" => {
+            let source_key = intent
+                .source_key
+                .as_deref()
+                .ok_or_else(|| SourceFailure::new("unknown_source", "the source key is missing"))?;
+            let current = load_source(source_key).await?;
+            require_editable(&current)?;
+            let revision = intent
+                .expected_revision
+                .ok_or_else(|| SourceFailure::new("stale", "the source revision is missing"))?;
+            if current.revision != revision {
+                return Err(SourceFailure::new("stale", "the source changed; reload it"));
+            }
+            let definition = intent
+                .source_definition
+                .as_ref()
+                .ok_or_else(|| SourceFailure::new("invalid_definition", "the source definition is missing"))?;
+            let normalized = normalize(definition)?;
+            if normalized.kind != current.kind || normalized.profile != current.profile {
+                return Err(SourceFailure::new(
+                    "identity_changed",
+                    "changing kind or profile requires a new source",
+                ));
+            }
+            ensure_endpoint_available(&normalized, Some(&current.public_key)).await?;
+            Ok(SourceChangePlan {
+                action: action.to_owned(),
+                source_key: Some(current.public_key.clone()),
+                expected_revision: Some(current.revision),
+                label: normalized.label.clone(),
+                endpoint_label: format!("{}{}", normalized.base_url, normalized.index_path),
+                fingerprint: normalized.fingerprint.clone(),
+                enabled: normalized.enabled,
+                current: Some(summary_from_row(&current)),
+                definition: Some(normalized),
+                effects: source_effects(action, definition.enabled),
+                warnings: source_warnings(definition.enabled),
+            })
+        }
+        "disable" | "retire" => {
+            let source_key = intent
+                .source_key
+                .as_deref()
+                .ok_or_else(|| SourceFailure::new("unknown_source", "the source key is missing"))?;
+            let current = load_source(source_key).await?;
+            require_editable(&current)?;
+            let revision = intent
+                .expected_revision
+                .ok_or_else(|| SourceFailure::new("stale", "the source revision is missing"))?;
+            if current.revision != revision {
+                return Err(SourceFailure::new("stale", "the source changed; reload it"));
+            }
+            let summary = summary_from_row(&current);
+            Ok(SourceChangePlan {
+                action: action.to_owned(),
+                source_key: Some(current.public_key.clone()),
+                expected_revision: Some(current.revision),
+                label: summary.label.clone(),
+                endpoint_label: summary.endpoint_label.clone(),
+                fingerprint: summary.fingerprint.clone(),
+                enabled: false,
+                current: Some(summary),
+                definition: None,
+                effects: if action == "retire" {
+                    vec![
+                        "Retire this source from new installs".to_owned(),
+                        "Keep installed copies and historical provenance".to_owned(),
+                    ]
+                } else {
+                    vec!["Disable this source for new installs".to_owned()]
+                },
+                warnings: Vec::new(),
+            })
+        }
+        _ => Err(SourceFailure::new("invalid_action", "unsupported source change")),
+    }
+}
+
+/// Apply one reviewed source change. Enabling performs a bounded signed-index check first.
+pub async fn apply_change(plan: &SourceChangePlan) -> Result<(), Failure> {
+    match plan.action.as_str() {
+        "add" => {
+            let definition = plan
+                .definition
+                .as_ref()
+                .ok_or_else(|| Failure::Known("invalid_definition".to_owned()))?;
+            let source_key = plan
+                .source_key
+                .as_deref()
+                .ok_or_else(|| Failure::Known("invalid_source".to_owned()))?;
+            let validation = if definition.kind == KIND_FLATPAK {
+                apply_flatpak_source(definition)?;
+                None
+            } else if definition.enabled {
+                Some(
+                    validate_remote(definition)
+                        .await
+                        .map_err(|error| Failure::Known(error.code.to_owned()))?,
+                )
+            } else {
+                None
+            };
+            let verification_json = verification_json_with_state(definition, validation.as_ref())?;
+            let created = create!(Source {
+                public_key: source_key.to_owned(),
+                kind: definition.kind.clone(),
+                profile: definition.profile.clone(),
+                label: definition.label.clone(),
+                endpoint_key: definition.endpoint_key.clone(),
+                config_json: definition.config_json.clone(),
+                revision: 1,
+                enabled: definition.enabled,
+                retired_at: None,
+                trust: definition.trust.clone(),
+                verification_json,
+                managed: true,
+                preset_id: None,
+                preset_sequence: None,
+                locally_edited: false,
+                active_generation: None,
+                last_attempt_at: None,
+                last_success_at: validation.as_ref().map(|_| laravel::now()),
+                last_error_code: None,
+                etag: None,
+            })
+            .await
+            .map_err(|error| {
+                if definition.kind == KIND_FLATPAK {
+                    rollback_flatpak_source(definition);
+                }
+                if laravel::db::is_unique_violation(&error) {
+                    Failure::Known("duplicate_source".to_owned())
+                } else {
+                    Failure::Known(format!("database:{error}"))
+                }
+            })?;
+            let _ = created;
+            Ok(())
+        }
+        "edit" => {
+            let definition = plan
+                .definition
+                .as_ref()
+                .ok_or_else(|| Failure::Known("invalid_definition".to_owned()))?;
+            let source_key = plan
+                .source_key
+                .as_deref()
+                .ok_or_else(|| Failure::Known("invalid_source".to_owned()))?;
+            let current = load_source(source_key)
+                .await
+                .map_err(|error| Failure::Known(error.code.to_owned()))?;
+            require_editable_failure(&current)?;
+            if Some(current.revision) != plan.expected_revision {
+                return Err(Failure::Known("stale".to_owned()));
+            }
+            if definition.kind == KIND_FLATPAK && definition.endpoint_key != current.endpoint_key {
+                return Err(Failure::Known("identity_changed".to_owned()));
+            }
+            let validation = if definition.kind == KIND_FLATPAK {
+                None
+            } else if definition.enabled {
+                Some(
+                    validate_remote(definition)
+                        .await
+                        .map_err(|error| Failure::Known(error.code.to_owned()))?,
+                )
+            } else {
+                None
+            };
+            if let Some(validation) = validation.as_ref()
+                && current_key(&current.verification_json).as_deref() == Some(definition.public_key.as_str())
+                && let Some((sequence, digest)) = verification_state(&current.verification_json)
+                && (validation.sequence < sequence
+                    || (validation.sequence == sequence && validation.payload_digest != digest))
+            {
+                return Err(Failure::Known("sequence".to_owned()));
+            }
+            let verification_json = verification_json_with_state(definition, validation.as_ref())?;
+            let label = definition.label.clone();
+            let endpoint_key = definition.endpoint_key.clone();
+            let config_json = definition.config_json.clone();
+            let enabled = definition.enabled;
+            let trust = definition.trust.clone();
+            let revision = plan.expected_revision.unwrap_or(0);
+            let validated = validation.is_some();
+            let updated = db::query!(
+                "UPDATE sources SET label = {label}, endpoint_key = {endpoint_key}, \
+                 config_json = {config_json}, verification_json = {verification_json}, \
+                 enabled = {enabled}, trust = {trust}, revision = revision + 1, \
+                 retired_at = NULL, \
+                 last_success_at = CASE WHEN {validated} THEN CURRENT_TIMESTAMP ELSE last_success_at END, \
+                 last_error_code = NULL, updated_at = CURRENT_TIMESTAMP \
+                 WHERE public_key = {source_key} AND revision = {revision} AND retired_at IS NULL AND managed = TRUE"
+            )
+            .update()
+            .await
+            .map_err(|error| Failure::Known(format!("database:{error}")))?;
+            if updated == 0 {
+                return Err(Failure::Known("stale".to_owned()));
+            }
+            bump_catalog_state().await?;
+            Ok(())
+        }
+        "disable" => update_state(plan, false, false).await,
+        "retire" => update_state(plan, false, true).await,
+        _ => Err(Failure::Known("invalid_action".to_owned())),
+    }
+}
+
+async fn update_state(plan: &SourceChangePlan, enabled: bool, retire: bool) -> Result<(), Failure> {
+    let source_key = plan
+        .source_key
+        .as_deref()
+        .ok_or_else(|| Failure::Known("invalid_source".to_owned()))?;
+    let current = load_source(source_key)
+        .await
+        .map_err(|error| Failure::Known(error.code.to_owned()))?;
+    require_editable_failure(&current)?;
+    if Some(current.revision) != plan.expected_revision {
+        return Err(Failure::Known("stale".to_owned()));
+    }
+    let updated = if retire {
+        db::query!(
+            "UPDATE sources SET enabled = FALSE, retired_at = CURRENT_TIMESTAMP, revision = revision + 1, updated_at = CURRENT_TIMESTAMP \
+             WHERE public_key = {source_key} AND revision = {plan.expected_revision} AND retired_at IS NULL AND managed = TRUE"
+        )
+        .update()
+        .await
+    } else {
+        db::query!(
+            "UPDATE sources SET enabled = {enabled}, revision = revision + 1, updated_at = CURRENT_TIMESTAMP \
+             WHERE public_key = {source_key} AND revision = {plan.expected_revision} AND retired_at IS NULL AND managed = TRUE"
+        )
+        .update()
+        .await
+    }
+    .map_err(|error| Failure::Known(format!("database:{error}")))?;
+    if updated == 0 {
+        return Err(Failure::Known("stale".to_owned()));
+    }
+    bump_catalog_state().await?;
+    Ok(())
+}
+
+async fn bump_catalog_state() -> Result<(), Failure> {
+    db::query!("UPDATE catalog_state SET revision = revision + 1, updated_at = CURRENT_TIMESTAMP WHERE id = 1")
+        .update()
+        .await
+        .map_err(|error| Failure::Known(format!("database:{error}")))?;
+    Ok(())
+}
+
+pub async fn observe_change(plan: &SourceChangePlan) -> Observation {
+    let Some(source_key) = plan.source_key.as_deref() else {
+        return Observation::Unknown;
+    };
+    let Ok(Some(source)) = Source::query().filter(Source::public_key.eq(source_key)).first().await else {
+        return Observation::Absent;
+    };
+    match plan.action.as_str() {
+        "add" | "edit" => {
+            let expected_enabled = plan.definition.as_ref().map(|definition| definition.enabled);
+            if expected_enabled == Some(source.enabled)
+                && plan.definition.as_ref().is_some_and(|definition| {
+                    definition.endpoint_key == source.endpoint_key && definition.kind == source.kind
+                })
+                && source.retired_at.is_none()
+            {
+                if let Some(definition) = plan.definition.as_ref()
+                    && definition.kind == KIND_FLATPAK
+                {
+                    return observe_flatpak_source(definition, source.enabled);
+                }
+                Observation::Exact
+            } else {
+                Observation::Different
+            }
+        }
+        "disable" => {
+            if source.enabled {
+                Observation::Different
+            } else if source.retired_at.is_none() {
+                Observation::Exact
+            } else {
+                Observation::Different
+            }
+        }
+        "retire" => {
+            if source.retired_at.is_some() {
+                Observation::Exact
+            } else {
+                Observation::Different
+            }
+        }
+        _ => Observation::Unknown,
+    }
+}
+
+/// Fetch and verify the signed portable index for an enabled source.
+pub async fn validate_remote(definition: &NormalizedSource) -> Result<VerifiedIndex, SourceFailure> {
+    let base =
+        Url::parse(&definition.base_url).map_err(|_| SourceFailure::new("invalid_url", "the base URL is invalid"))?;
+    let url = base
+        .join(&definition.index_path)
+        .map_err(|_| SourceFailure::new("invalid_url", "the index path is invalid"))?;
+    let response = client::get(url.as_str())
+        .timeout(5.seconds())
+        .await
+        .map_err(|error| SourceFailure::new("unreachable", format!("the source could not be reached: {error}")))?;
+    if !response.successful() {
+        return Err(SourceFailure::new(
+            "unreachable",
+            format!("the source returned HTTP {}", response.status()),
+        ));
+    }
+    let final_url = Url::parse(response.url())
+        .map_err(|_| SourceFailure::new("endpoint_changed", "the final source URL is invalid"))?;
+    if final_url.scheme() != "https"
+        || final_url.host_str() != base.host_str()
+        || final_url.port_or_known_default() != base.port_or_known_default()
+    {
+        return Err(SourceFailure::new(
+            "endpoint_changed",
+            "the verified index moved to a different origin",
+        ));
+    }
+    let body = response.bytes();
+    if body.len() > MAX_INDEX_BYTES {
+        return Err(SourceFailure::new("index_too_large", "the signed index is too large"));
+    }
+    verify_envelope(body, &definition.key_id, &definition.public_key)
+}
+
+pub fn verify_envelope(bytes: &[u8], expected_key_id: &str, public_key: &str) -> Result<VerifiedIndex, SourceFailure> {
+    if bytes.len() > MAX_INDEX_BYTES {
+        return Err(SourceFailure::new("index_too_large", "the signed index is too large"));
+    }
+    let envelope: Envelope = serde_json::from_slice(bytes)
+        .map_err(|_| SourceFailure::new("invalid_envelope", "the signed envelope is malformed"))?;
+    if envelope.schema != 1 || envelope.key_id != expected_key_id {
+        return Err(SourceFailure::new(
+            "invalid_envelope",
+            "the envelope schema or key id is wrong",
+        ));
+    }
+    let payload = STANDARD
+        .decode(envelope.payload)
+        .map_err(|_| SourceFailure::new("invalid_envelope", "the payload is not valid base64"))?;
+    let signature_bytes = STANDARD
+        .decode(envelope.signature)
+        .map_err(|_| SourceFailure::new("invalid_envelope", "the signature is not valid base64"))?;
+    if payload.len() > MAX_INDEX_BYTES {
+        return Err(SourceFailure::new("index_too_large", "the decoded index is too large"));
+    }
+    let (_, _, key_bytes) = decode_public_key(public_key)?;
+    let verifying = VerifyingKey::from_bytes(&key_bytes)
+        .map_err(|_| SourceFailure::new("invalid_verification", "the public key is invalid"))?;
+    let signature = Signature::from_slice(&signature_bytes)
+        .map_err(|_| SourceFailure::new("invalid_signature", "the signature shape is invalid"))?;
+    let mut signed = ENVELOPE_NAMESPACE.to_vec();
+    signed.extend_from_slice(&payload);
+    verifying
+        .verify_strict(&signed, &signature)
+        .map_err(|_| SourceFailure::new("invalid_signature", "the index signature is invalid"))?;
+
+    let parsed: IndexPayload = serde_json::from_slice(&payload)
+        .map_err(|_| SourceFailure::new("invalid_index", "the signed index payload is malformed"))?;
+    if parsed.schema != 1 {
+        return Err(SourceFailure::new("invalid_index", "unsupported index schema"));
+    }
+    if parsed.sequence == 0 {
+        return Err(SourceFailure::new(
+            "invalid_index",
+            "the index sequence is not positive",
+        ));
+    }
+    if parsed.entries.len() > MAX_ENTRIES {
+        return Err(SourceFailure::new("index_too_large", "the index has too many entries"));
+    }
+    if parsed.count != parsed.entries.len() {
+        return Err(SourceFailure::new(
+            "invalid_index",
+            "the index count does not match its entries",
+        ));
+    }
+    let now = laravel::now().timestamp().as_second();
+    let issued = parsed.issued_at.as_second();
+    let expires = parsed.expires_at.as_second();
+    if issued > now + 300 {
+        return Err(SourceFailure::new("invalid_index", "the index is issued in the future"));
+    }
+    if expires <= issued {
+        return Err(SourceFailure::new("invalid_index", "the index expiry is invalid"));
+    }
+    if expires <= now {
+        return Err(SourceFailure::new("expired_index", "the signed index has expired"));
+    }
+    if expires - issued > 30 * 24 * 60 * 60 {
+        return Err(SourceFailure::new("invalid_index", "the index validity is too long"));
+    }
+    let mut ids = BTreeSet::new();
+    for entry in &parsed.entries {
+        validate_entry(entry)?;
+        if !ids.insert(entry.id.clone()) {
+            return Err(SourceFailure::new("invalid_index", "the index repeats an entry id"));
+        }
+    }
+    Ok(VerifiedIndex {
+        sequence: parsed.sequence,
+        payload_digest: hex(&Sha256::digest(&payload)),
+        expires_at: parsed.expires_at,
+        entry_count: parsed.entries.len(),
+        entries: parsed.entries,
+    })
+}
+
+fn validate_entry(entry: &IndexEntry) -> Result<(), SourceFailure> {
+    if !matches!(entry.provider.as_str(), "appimage" | "tar") {
+        return Err(SourceFailure::new(
+            "invalid_index",
+            "an entry has an unsupported provider",
+        ));
+    }
+    for (name, value) in [
+        ("id", entry.id.as_str()),
+        ("name", entry.name.as_str()),
+        ("version", entry.version.as_str()),
+        ("arch", entry.arch.as_str()),
+        ("channel", entry.channel.as_str()),
+    ] {
+        if value.is_empty() || value.len() > 255 || value.chars().any(char::is_control) {
+            return Err(SourceFailure::new(
+                "invalid_index",
+                format!("an entry has an invalid {name}"),
+            ));
+        }
+    }
+    if entry.name.len() > 160 || entry.summary.len() > 500 || entry.summary.chars().any(char::is_control) {
+        return Err(SourceFailure::new("invalid_index", "an entry has invalid display text"));
+    }
+    if !safe_relative(&entry.artifact_path) {
+        return Err(SourceFailure::new("invalid_index", "an artifact path is unsafe"));
+    }
+    if entry.sha256.len() != 64
+        || !entry
+            .sha256
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+    {
+        return Err(SourceFailure::new("invalid_index", "an artifact digest is invalid"));
+    }
+    if entry.download_bytes == 0 || entry.download_bytes > 4 * 1024 * 1024 * 1024 {
+        return Err(SourceFailure::new("invalid_index", "an artifact size is invalid"));
+    }
+    if entry
+        .installed_bytes
+        .is_some_and(|bytes| bytes == 0 || bytes > 16 * 1024 * 1024 * 1024)
+    {
+        return Err(SourceFailure::new("invalid_index", "an installed size is invalid"));
+    }
+    match (&entry.icon_path, &entry.icon_sha256) {
+        (Some(path), Some(digest)) => {
+            if !safe_relative(path) {
+                return Err(SourceFailure::new("invalid_index", "an icon path is unsafe"));
+            }
+            if digest.len() != 64
+                || !digest
+                    .bytes()
+                    .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+            {
+                return Err(SourceFailure::new("invalid_index", "an icon digest is invalid"));
+            }
+        }
+        (None, None) => {}
+        _ => {
+            return Err(SourceFailure::new("invalid_index", "an icon path requires its digest"));
+        }
+    }
+    if entry.aliases.len() > 16
+        || entry
+            .aliases
+            .iter()
+            .any(|alias| alias.is_empty() || alias.len() > 160 || alias.chars().any(char::is_control))
+    {
+        return Err(SourceFailure::new("invalid_index", "an entry has invalid aliases"));
+    }
+    Ok(())
+}
+
+fn source_effects(action: &str, enabled: bool) -> Vec<String> {
+    let mut effects = vec![
+        if action == "add" {
+            "Create a portable source definition".to_owned()
+        } else {
+            "Update the portable source definition".to_owned()
+        },
+        "Keep installed applications and their receipts unchanged".to_owned(),
+    ];
+    if enabled {
+        effects.push("Fetch and verify the signed portable index before enabling".to_owned());
+    } else {
+        effects.push("Store the draft disabled without contacting the source".to_owned());
+    }
+    effects
+}
+
+fn source_warnings(enabled: bool) -> Vec<String> {
+    if enabled {
+        vec!["The public key is a local trust choice; changing it requires a new review.".to_owned()]
+    } else {
+        vec!["This draft is not verified and cannot supply offers until enabled.".to_owned()]
+    }
+}
+
+async fn ensure_endpoint_available(definition: &NormalizedSource, own_key: Option<&str>) -> Result<(), SourceFailure> {
+    if let Some(existing) = Source::query()
+        .filter(Source::endpoint_key.eq(&definition.endpoint_key))
+        .filter(Source::retired_at.is_null())
+        .first()
+        .await
+        .map_err(|error| SourceFailure::new("database", error.to_string()))?
+        && Some(existing.public_key.as_str()) != own_key
+    {
+        let existing_verification: serde_json::Value =
+            serde_json::from_str(&existing.verification_json).unwrap_or_default();
+        let existing_key = existing_verification
+            .get("public_key")
+            .and_then(|value| value.as_str())
+            .unwrap_or_default();
+        if existing_key == definition.public_key {
+            return Err(SourceFailure::new(
+                "duplicate_source",
+                "this source is already configured",
+            ));
+        }
+        return Err(SourceFailure::new(
+            "trust_conflict",
+            "the same endpoint is already configured with a different key",
+        ));
+    }
+    Ok(())
+}
+
+async fn load_source(source_key: &str) -> Result<Source, SourceFailure> {
+    if require_key(source_key).is_err() {
+        return Err(SourceFailure::new("unknown_source", "the source key is invalid"));
+    }
+    Source::query()
+        .filter(Source::public_key.eq(source_key))
+        .first()
+        .await
+        .map_err(|error| SourceFailure::new("database", error.to_string()))?
+        .ok_or_else(|| SourceFailure::new("unknown_source", "the source does not exist"))
+}
+
+fn require_editable(source: &Source) -> Result<(), SourceFailure> {
+    if !source.managed {
+        return Err(SourceFailure::new("not_owned", "this source is managed elsewhere"));
+    }
+    if source.retired_at.is_some() {
+        return Err(SourceFailure::new("retired", "this source was retired"));
+    }
+    Ok(())
+}
+
+fn require_editable_failure(source: &Source) -> Result<(), Failure> {
+    if !source.managed || source.retired_at.is_some() {
+        return Err(Failure::Known("not_owned".to_owned()));
+    }
+    Ok(())
+}
+
+fn current_key(verification_json: &str) -> Option<String> {
+    serde_json::from_str::<serde_json::Value>(verification_json)
+        .ok()?
+        .get("public_key")?
+        .as_str()
+        .map(str::to_owned)
+}
+
+fn verification_state(verification_json: &str) -> Option<(u64, String)> {
+    let value: serde_json::Value = serde_json::from_str(verification_json).ok()?;
+    Some((
+        value.get("validated_sequence")?.as_u64()?,
+        value.get("validated_digest")?.as_str()?.to_owned(),
+    ))
+}
+
+fn verification_json_with_state(
+    definition: &NormalizedSource,
+    validation: Option<&VerifiedIndex>,
+) -> Result<String, Failure> {
+    let mut value: serde_json::Value = serde_json::from_str(&definition.verification_json)
+        .map_err(|error| Failure::Known(format!("invalid_verification:{error}")))?;
+    if let Some(validation) = validation {
+        value["validated_sequence"] = json!(validation.sequence);
+        value["validated_digest"] = json!(validation.payload_digest);
+        value["validated_at"] = json!(laravel::now().to_string());
+        value["expires_at"] = json!(validation.expires_at.to_string());
+        value["entry_count"] = json!(validation.entry_count);
+    }
+    Ok(value.to_string())
+}
+
+fn normalize_base_url(value: &str) -> Result<String, SourceFailure> {
+    if value.contains("%2e") || value.contains("%2E") || value.contains("%2f") || value.contains("%2F") {
+        return Err(SourceFailure::new(
+            "invalid_url",
+            "the base URL contains encoded separators",
+        ));
+    }
+    let mut url = Url::parse(value).map_err(|_| SourceFailure::new("invalid_url", "the base URL is invalid"))?;
+    if url.scheme() != "https" {
+        return Err(SourceFailure::new("invalid_url", "the source base URL must use HTTPS"));
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(SourceFailure::new(
+            "invalid_url",
+            "the base URL must not contain credentials",
+        ));
+    }
+    if url.query().is_some() || url.fragment().is_some() {
+        return Err(SourceFailure::new(
+            "invalid_url",
+            "the base URL must not contain a query or fragment",
+        ));
+    }
+    if url.host_str().is_none() {
+        return Err(SourceFailure::new("invalid_url", "the base URL needs a host"));
+    }
+    if url.path().split('/').any(|part| part == "." || part == "..") {
+        return Err(SourceFailure::new("invalid_url", "the base URL contains traversal"));
+    }
+    if url.port() == Some(443) {
+        let _ = url.set_port(None);
+    }
+    let path = url.path().trim_end_matches('/').to_owned();
+    url.set_path(&format!("{path}/"));
+    Ok(url.to_string())
+}
+
+fn normalize_index_path(value: &str) -> Result<String, SourceFailure> {
+    let value = value.trim();
+    if !safe_relative(value) || value.len() > MAX_PATH {
+        return Err(SourceFailure::new(
+            "invalid_index_path",
+            "the index path must be a bounded relative path",
+        ));
+    }
+    Ok(value.to_owned())
+}
+
+fn normalize_key_id(value: &str) -> Result<String, SourceFailure> {
+    let value = value.trim();
+    if value.is_empty()
+        || value.len() > MAX_KEY_ID
+        || !value
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.' | ':'))
+    {
+        return Err(SourceFailure::new("invalid_key_id", "the key id is invalid"));
+    }
+    Ok(value.to_owned())
+}
+
+fn decode_public_key(value: &str) -> Result<(String, String, [u8; 32]), SourceFailure> {
+    let value = value.trim();
+    let bytes = if value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        let mut bytes = Vec::with_capacity(32);
+        for index in (0..64).step_by(2) {
+            bytes.push(
+                u8::from_str_radix(&value[index..index + 2], 16)
+                    .map_err(|_| SourceFailure::new("invalid_key", "the public key is invalid"))?,
+            );
+        }
+        bytes
+    } else {
+        STANDARD
+            .decode(value)
+            .map_err(|_| SourceFailure::new("invalid_key", "the public key is not valid base64"))?
+    };
+    let bytes: [u8; 32] = bytes
+        .try_into()
+        .map_err(|_| SourceFailure::new("invalid_key", "the Ed25519 public key must be 32 bytes"))?;
+    let encoded = STANDARD.encode(bytes);
+    let fingerprint = hex(&Sha256::digest(bytes));
+    Ok((encoded, fingerprint, bytes))
+}
+
+fn endpoint_key(base_url: &str, index_path: &str) -> String {
+    sha256_hex(format!(
+        "source-v1\0{KIND_PORTABLE}\0{PROFILE_PORTABLE}\0{base_url}\0{index_path}"
+    ))
+}
+
+fn safe_relative(value: &str) -> bool {
+    if value.is_empty()
+        || value.len() > MAX_PATH
+        || value.starts_with('/')
+        || value.contains('\\')
+        || value.contains('?')
+        || value.contains('#')
+        || value.chars().any(char::is_control)
+    {
+        return false;
+    }
+    value
+        .split('/')
+        .all(|part| !part.is_empty() && part != "." && part != "..")
+}
+
+fn sanitize_text(value: &str, limit: usize) -> Option<String> {
+    let cleaned: String = value
+        .trim()
+        .chars()
+        .filter(|character| !character.is_control())
+        .take(limit)
+        .collect();
+    if cleaned.is_empty() { None } else { Some(cleaned) }
+}
+
+fn require_key(value: &str) -> Result<(), ()> {
+    if value.len() == 32
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+    {
+        Ok(())
+    } else {
+        Err(())
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    let mut output = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(output, "{byte:02x}");
+    }
+    output
+}

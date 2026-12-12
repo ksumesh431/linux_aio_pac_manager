@@ -1,0 +1,286 @@
+import { Form, Head } from '@inertiajs/react';
+import { type ReactNode, useMemo } from 'react';
+
+import ManagerLayout from '../../layouts/ManagerLayout';
+import { requestKey } from '../../lib/request';
+
+interface SourceDefinition {
+    kind: string;
+    profile: string;
+    label: string;
+    enabled: boolean;
+    base_url: string;
+    verification: { scheme: string; key_id: string; public_key: string };
+    options: { index_path: string };
+}
+
+interface SourceRow {
+    publicKey: string;
+    revision: number;
+    label: string;
+    kind: string;
+    profile: string;
+    enabled: boolean;
+    managed: boolean;
+    endpointLabel: string;
+    fingerprint: string;
+    trust: string;
+    lastErrorCode: string | null;
+    definition: SourceDefinition;
+}
+
+interface Props {
+    sources: SourceRow[];
+}
+
+const fieldClass =
+    'mt-1 w-full rounded-md border border-[#d8d7d2] bg-white px-3 py-2 text-sm dark:border-[#33332f] dark:bg-[#111110]';
+
+function SourceFields({ definition }: { definition?: SourceDefinition }) {
+    return (
+        <div className="grid gap-3 sm:grid-cols-2">
+            <label className="text-sm">
+                Label
+                <input
+                    name="label"
+                    defaultValue={definition?.label ?? ''}
+                    required
+                    maxLength={96}
+                    className={fieldClass}
+                />
+            </label>
+            <label className="text-sm">
+                Base URL
+                <input
+                    name="base_url"
+                    type="url"
+                    defaultValue={definition?.base_url ?? ''}
+                    required
+                    placeholder="https://example.com/portable/"
+                    className={fieldClass}
+                />
+            </label>
+            <label className="text-sm">
+                Index path
+                <input
+                    name="index_path"
+                    defaultValue={definition?.options.index_path ?? 'index.json'}
+                    required
+                    maxLength={1024}
+                    className={fieldClass}
+                />
+            </label>
+            <label className="text-sm">
+                Key ID
+                <input
+                    name="key_id"
+                    defaultValue={definition?.verification.key_id ?? ''}
+                    required
+                    maxLength={128}
+                    className={fieldClass}
+                />
+            </label>
+            <label className="text-sm sm:col-span-2">
+                Ed25519 public key
+                <input
+                    name="public_key"
+                    defaultValue={definition?.verification.public_key ?? ''}
+                    required
+                    maxLength={256}
+                    className={`${fieldClass} font-mono`}
+                />
+            </label>
+            <input type="hidden" name="kind" value="portable" />
+            <input type="hidden" name="profile" value="portable" />
+            <label className="flex items-center gap-2 text-sm sm:col-span-2">
+                <input type="checkbox" name="enabled" defaultChecked={definition?.enabled ?? false} />
+                Enabled (verifies the signed index now; unchecked saves a draft offline)
+            </label>
+        </div>
+    );
+}
+
+function Repositories({ sources }: Props) {
+    const addKey = useMemo(() => requestKey(), []);
+    const editKeys = useMemo(
+        () => Object.fromEntries(sources.map((source) => [source.publicKey, requestKey()])),
+        [sources],
+    );
+    const retireKeys = useMemo(
+        () => Object.fromEntries(sources.map((source) => [source.publicKey, requestKey()])),
+        [sources],
+    );
+    const refreshKeys = useMemo(
+        () => Object.fromEntries(sources.map((source) => [source.publicKey, requestKey()])),
+        [sources],
+    );
+
+    return (
+        <>
+            <Head title="Repositories" />
+
+            <div className="mx-auto max-w-4xl px-6 py-10 lg:px-10">
+                <header className="mb-8">
+                    <h1 className="text-2xl font-semibold tracking-tight">Repositories</h1>
+                    <p className="mt-2 text-sm text-[#706f6c] dark:text-[#a1a09a]">
+                        Signed portable sources. Reviews and changes appear in Activity; installed applications are
+                        never removed by a source edit.
+                    </p>
+                </header>
+
+                <section className="mb-8 rounded-xl border border-[#e3e3e0] bg-white p-5 dark:border-[#2a2a27] dark:bg-[#161615]">
+                    <h2 className="text-base font-medium">Add a portable source</h2>
+                    <Form action="/repositories" method="post" className="mt-4 flex flex-col gap-4">
+                        {({ processing }) => (
+                            <>
+                                <input type="hidden" name="request_key" value={addKey} />
+                                <SourceFields />
+                                <button
+                                    type="submit"
+                                    disabled={processing}
+                                    className="self-start rounded-md bg-[#1b1b18] px-4 py-2 text-sm font-medium text-white disabled:opacity-50 dark:bg-[#ededec] dark:text-[#111110]"
+                                >
+                                    Review source
+                                </button>
+                            </>
+                        )}
+                    </Form>
+                </section>
+
+                {sources.length === 0 ? (
+                    <section className="rounded-xl border border-dashed border-[#d8d7d2] px-6 py-12 text-center dark:border-[#33332f]">
+                        <h2 className="text-base font-medium">No sources configured</h2>
+                        <p className="mx-auto mt-2 max-w-sm text-sm text-[#706f6c] dark:text-[#a1a09a]">
+                            Add a signed portable index to make applications available.
+                        </p>
+                    </section>
+                ) : (
+                    <ul className="divide-y divide-[#e3e3e0] overflow-hidden rounded-xl border border-[#e3e3e0] dark:divide-[#2a2a27] dark:border-[#2a2a27]">
+                        {sources.map((source) => (
+                            <li key={source.publicKey} className="bg-white/60 px-5 py-4 dark:bg-[#161615]">
+                                <div className="flex flex-wrap items-start justify-between gap-3">
+                                    <div className="min-w-0">
+                                        <p className="text-sm font-medium">{source.label}</p>
+                                        <p className="mt-0.5 break-all font-mono text-[11px] text-[#706f6c] dark:text-[#a1a09a]">
+                                            {source.endpointLabel}
+                                        </p>
+                                        <p className="mt-1 text-xs text-[#706f6c] dark:text-[#a1a09a]">
+                                            {source.kind} · {source.profile} · {source.trust} · revision{' '}
+                                            {source.revision}
+                                        </p>
+                                        <p className="mt-1 break-all font-mono text-[11px] text-[#706f6c] dark:text-[#a1a09a]">
+                                            key {source.fingerprint.slice(0, 24)}…
+                                        </p>
+                                        {source.lastErrorCode && (
+                                            <p className="mt-1 text-xs text-[#7a2e1f] dark:text-[#f0b9a9]">
+                                                Last error: {source.lastErrorCode}
+                                            </p>
+                                        )}
+                                    </div>
+                                    <span
+                                        className={`shrink-0 rounded-full px-2.5 py-1 text-xs font-medium ${
+                                            source.enabled
+                                                ? 'bg-[#e8f0ff] text-[#1d4ed8] dark:bg-[#12203a] dark:text-[#9bbcff]'
+                                                : 'bg-[#f3e8e4] text-[#7a2e1f] dark:bg-[#2a1712] dark:text-[#f0b9a9]'
+                                        }`}
+                                    >
+                                        {source.enabled ? 'Enabled' : 'Not verified'}
+                                    </span>
+                                </div>
+
+                                {source.enabled && (
+                                    <Form
+                                        action={`/repositories/${source.publicKey}/refreshes`}
+                                        method="post"
+                                        className="mt-4"
+                                    >
+                                        {({ processing }) => (
+                                            <>
+                                                <input
+                                                    type="hidden"
+                                                    name="request_key"
+                                                    value={refreshKeys[source.publicKey]}
+                                                />
+                                                <input type="hidden" name="revision" value={source.revision} />
+                                                <button
+                                                    type="submit"
+                                                    disabled={processing}
+                                                    className="rounded-md border border-[#1b1b18]/15 px-3 py-1.5 text-xs font-medium disabled:opacity-50 dark:border-white/20"
+                                                >
+                                                    Refresh catalog…
+                                                </button>
+                                            </>
+                                        )}
+                                    </Form>
+                                )}
+
+                                <details className="mt-4">
+                                    <summary className="cursor-pointer text-sm font-medium text-[#4b4b47] dark:text-[#c9c8c2]">
+                                        Edit source
+                                    </summary>
+                                    <Form
+                                        action={`/repositories/${source.publicKey}`}
+                                        method="patch"
+                                        className="mt-3 flex flex-col gap-4"
+                                    >
+                                        {({ processing }) => (
+                                            <>
+                                                <input
+                                                    type="hidden"
+                                                    name="request_key"
+                                                    value={editKeys[source.publicKey]}
+                                                />
+                                                <input type="hidden" name="revision" value={source.revision} />
+                                                <SourceFields definition={source.definition} />
+                                                <button
+                                                    type="submit"
+                                                    disabled={processing}
+                                                    className="self-start rounded-md border border-[#1b1b18]/15 px-4 py-2 text-sm font-medium disabled:opacity-50 dark:border-white/20"
+                                                >
+                                                    Review change
+                                                </button>
+                                            </>
+                                        )}
+                                    </Form>
+                                    <Form
+                                        action={`/repositories/${source.publicKey}`}
+                                        method="delete"
+                                        className="mt-4 border-t border-[#e3e3e0] pt-4 dark:border-[#2a2a27]"
+                                    >
+                                        {({ processing }) => (
+                                            <>
+                                                <input
+                                                    type="hidden"
+                                                    name="request_key"
+                                                    value={retireKeys[source.publicKey]}
+                                                />
+                                                <input type="hidden" name="revision" value={source.revision} />
+                                                <input type="hidden" name="label" value={source.label} />
+                                                <button
+                                                    type="submit"
+                                                    disabled={processing}
+                                                    className="text-sm font-medium text-[#7a2e1f] hover:underline disabled:opacity-50 dark:text-[#f0b9a9]"
+                                                >
+                                                    Retire source…
+                                                </button>
+                                            </>
+                                        )}
+                                    </Form>
+                                </details>
+                            </li>
+                        ))}
+                    </ul>
+                )}
+
+                <p className="mt-6 text-sm text-[#706f6c] dark:text-[#a1a09a]">
+                    A disabled draft stays offline and unverified. Enabling fetches and verifies the signed index before
+                    the source can supply applications.
+                </p>
+            </div>
+        </>
+    );
+}
+
+export default Object.assign(Repositories, {
+    layout: (page: ReactNode) => <ManagerLayout>{page}</ManagerLayout>,
+});

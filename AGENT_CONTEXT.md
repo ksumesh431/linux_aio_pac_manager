@@ -1,7 +1,7 @@
 # AIO PAC Manager — current handoff
 
-**Last updated:** 2026-12-12 · **Phase:** S00–S04 complete · **Next:** S05 AppImage lifecycle.
-**Repository state:** checkpoint tag **`s00-s04`** on the S00–S04 commit (see `git log -1`); this checkout has **no git remote**. Inspect `git status` for work after the checkpoint.
+**Last updated:** 2026-12-13 · **Phase:** S00–S09 implemented; S10 E10 M1/M2/M3/M4 journeys, native drops, root system copy and X07 waiver pass · **Next planned:** CI remote, mid-apply/X05 closure, then S11.
+**Repository state:** checkpoint tag **`s00-s04`**; S05–S10 changes are in the working tree (no new commit/tag yet). This checkout has **no git remote**. Inspect `git status` for the S05–S09 diff.
 
 ## Read in this order
 
@@ -10,7 +10,7 @@
 3. This page — current state, decisions, blockers and next action.
 4. The active work card in [docs/plan/README.md](docs/plan/README.md#delivery-order), its linked sections, and the matching scenario in [docs/plan/13-scenarios.md](docs/plan/13-scenarios.md).
 5. [docs/plan/evidence.md](docs/plan/evidence.md) — append-only proof for every card.
-6. [docs/plan/02-architecture.md#decision-record](docs/plan/02-architecture.md#decision-record) — D01–D14.
+6. [docs/plan/02-architecture.md#decision-record](docs/plan/02-architecture.md#decision-record) — decisions and open proposals.
 
 ## Current status
 
@@ -21,10 +21,17 @@
 | S02 | verified on M2 | XDG root, UI lock, verified pre-migration backup + rotation, receipts, Installed page |
 | S03 | verified on M2 | Durable operations journal, review/choice/ack/cancel/reconcile, recovery, Activity UI |
 | S04 | verified on M2 for native Drop | Shared staging/classify action, real Dolphin drop to Inspect files, picker handler tests |
+| S05 | verified on M2 for the real AppImage lifecycle; cross-cutting cells partial | Type 2 + Type 1 install/launch/remove, menu launch without manager, negative cases |
+| S06 | verified on M2 for two-copy gesture/Keep app; repair and interruption service-tested | Drag/button parity, Escape/Keep app, checks, missing-entry cleanup, drift protection |
+| S07 | verified on M2 for real gzip tar; all five decoders now have a real GTK launch/removal run | Bounded tar inspect/extract, entry choice, common publish/launch/remove, foreign-archive precedence |
+| S07.a | implemented; routing/F09/guards automated · native picker/drop cell open (owner authorized proceeding) | `.tgz`/`.txz` aliases, XBPS/Slackware rejection, stale/direct request guard |
+| S08 | implemented; offline drafts, CRUD, signed fixture verification and native add/retire pass | Typed portable source, canonical endpoint, Ed25519 index, reviewed source changes, repositories editor |
+| S09 | implemented; signed sync/swap, offline browse and exact AppImage/tar installs pass · icons/drag open | Catalog state/offers, generation swap, Discover exact install, source provenance |
+| S10 | E10 M1/M2/M3/M4 journeys, native drops, root system copy and X07 waiver pass · mid-apply/X05/CI open | feature lifecycle, source/catalog/intake, bundle+ref, negatives, native UI, VM matrix |
 
-**Current checks (last run):** `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked` (**41 passed**), `npm run types:check`, `npm run check`, `npm run build`, and `npm run test:desktop` all pass. Native screenshots: `target/e2e/desktop-shell.png`, `desktop-installed.png`, `desktop-activity.png`, `recovery-activity.png`, `native-drop-preview.png`.
+**Current checks (last run):** `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked` (**104 passed; the AppImage/tar lab cells are ignored**), `npm run types:check`, `npm run check`, `npm run build`, `npm run test:desktop`, the S06/S07 lifecycles, the S08 source UI check and both ignored lab tests pass; S09 has automated catalog coverage. Feature gate: `cargo clippy --features flatpak --all-targets -- -D warnings`, the parser test and **13 real Flatpak lab tests** pass under `/tmp/aio-s10` (source/offers, remote lifecycle, bundle, cancellation, native intake, GTK window/menu, bad signature, changed commit, external ref, branches, system lookalike, `.flatpakref`/`.flatpakrepo` routes, offline offer cache). Feature-enabled native UI journey passes with screenshots `flatpak-catalog/review/installed/library/removal-review/removed.png` and `flatpak-gtk-window.png`. Native screenshots: `target/e2e/desktop-shell.png`, `desktop-installed.png`, `desktop-activity.png`, `recovery-activity.png`, `native-drop-preview.png`, `appimage-installed.png`, `appimage-check-review.png`, `appimage-check-complete.png`, `appimage-removal-review.png`, `appimage-removed.png`, `appimage-activity-history.png`, `appimage-menu-launch.png`, `tar-menu-launch.png`, `tar-installed.png`, `tar-check-review.png`, `tar-check-complete.png`, `tar-removal-review.png`, `tar-removed.png`, `tar-activity-history.png`, `desktop-repositories.png`, `source-review.png`, `source-updated.png`, `source-repositories.png`, `source-retired.png`.
 
-**Budget:** active idle shell measured **227.3 MiB median / 241.4 MiB p95** (full 60-sample S03 series; WebKit suspension ~134 MiB); S04's 12-sample delta was **228.7 MiB**. [D14](docs/plan/02-architecture.md#decision-record) **proposes** 232/248 MiB interim ceilings. Do **not** claim the 220 MiB aim is met; owner confirmation is open.
+**Budget:** S09 adds **+487,920 B** release binary and **+680 B** gzip assets with no new dependency; S08 added +1,079,344 B / +2,429 B, S07.a +55,584 B / +141 B, S07 +722,792 B / +0.2 KiB, S06 +151,352 B / +1.7 KiB, S05 +1.16 MB / +6.7 KiB. Same-session 12-sample idle A/B: S04 checkpoint **331.5 MiB** vs S05 **286.6 MiB** median/p95. Historical 227.3/228.7 series is not directly comparable to today's WebKit session. [D14](docs/plan/02-architecture.md#decision-record) **proposes** 232/248 MiB and [D15](docs/plan/02-architecture.md#decision-record) keeps it open pending a fresh-session S23 series. Do **not** claim the 220 MiB aim is met.
 
 ## Decisions and waivers that must survive
 
@@ -32,10 +39,19 @@
 - One common `apps/<installationKey>/` managed entry per install, with provider-owned bytes where required (Q2).
 - Rootless Podman for APX-like profiles, AUR builds in a disposable builder (D05/D06, no provider implementation yet).
 - Local search and live network choice only among proven equivalent offers (D08/D09, later cards).
+- **[Format plan only](docs/plan/evidence.md#format-extension-plan) (D16–D18):** S07.a archive routing, S17.a Void XBPS, S17.b Slackware `.tgz`/`.txz`. S24–S26 plan Snap after S23; [Q11](docs/plan/01-requirements.md#decision-checkpoints) on system scope is open.
 - **S01 waiver (owner, 2026-12-12):** proceed with M2 (KDE Wayland) evidence only; **M1/M3/M4 + Orca remain open** and must never be reported as passed.
 - **S04 open cell:** the real native picker dialog was not separately exercised; its post-selection path is covered by `TauriFake`. The real native drop **is** verified.
-- **D14 open:** the 220 MiB aim is not met; current proposal is 232 MiB median / 248 MiB p95, recheck at S05/S23.
-- No production operation can be created yet: the executor runs `UnavailableProvider`; the submit route lands with S05. This is intentional, not a bug.
+- **S05 open cells:** Type 2 desktop metadata/icon is not parsed (safe filename/generic icon fallback; Type 1 metadata is covered). X01 is M2-only and X07 accessibility/Orca is **not signed**. Full X03 stop-before/after matrix is partial; pending-publication reconciliation is covered.
+- **S06 open cells:** native missing-export repair and native interrupted-removal recovery are service-tested only; removal while running remains the service-level `in_use` case. X07 covers Keep app focus/Escape and the button equivalent, but Orca/zoom/high-contrast/IME/RTL are not signed. X03 remains partial.
+- **S07 open cells:** all five decoders now have a real GTK install/launch/remove run, but low-disk extraction was not simulated. X03 is partial. The shared provider type is still named `AppImageProvider` while dispatching both portable formats.
+- **S07.a open cell:** F09 routing, aliases, preview projection and stale/direct-request guards are automated; the real native picker dialog and file-manager drop were not re-exercised for these fixtures. Do not mark those E07.a cells passed. The owner authorized proceeding to S08 with this cell open; X01/X07 and hosted CI remain open.
+- **S08 open cells:** signed-index validation used `client::fake`, not a real HTTPS fixture/native enable; the new sources migration ran on fresh databases, not a pre-S08 upgrade (X06); X03 source stop-boundaries, X04 and X07 accessibility are not signed.
+- **S09 open cells:** in-app drag-to-install and native Discover interaction are not exercised; icon ingestion/`GET /icons` and malformed-icon fallback are missing; ETag/304, search/pagination and large-generation memory are deferred; mid-generation process-stop and X03/X06 upgrade/X07 are open.
+- **S10 implemented; environment cells nearly complete:** QEMU/KVM guests provide M1 GNOME/Mutter Wayland, M3 GNOME Xorg and M4 Plasma/KWin Xorg; the feature-enabled catalog → review → install → launch → removal journey passes in all three, with M2 on the host. Real Nautilus and Dolphin drops of `.flatpak`, `.flatpakref` and `.flatpakrepo` reach the correct bundle/remote/source review. A root-owned system Flatpak copy remained unchanged while the manager installed and removed its user copy. Offline offers, bad signature, changed commit, branches, external ref, GTK window/menu and simulated/real system copies pass. **Owner waiver:** human X07 Orca/usability sign-off was explicitly waived for this S10 pass on 2026-12-13; machine AT-SPI evidence only, never report accessibility as passed. **Still open:** one mid-apply stop, the deferred X05 fresh-session memory series and hosted CI. The CI workflow now installs `libflatpak-dev`, lints/tests the feature and builds the feature desktop; it has not run until a git remote exists.
+- **S10 environment caveat:** the binding build needs `PKG_CONFIG_PATH=/tmp/aio-s10/pc`, `RUSTFLAGS=-L /tmp/aio-s10/root/usr/lib/x86_64-linux-gnu`, `LIBRARY_PATH`/`LD_LIBRARY_PATH` to the same root, and isolated `XDG_DATA_HOME`/`XDG_CONFIG_HOME` for the fixture. `/tmp` may be cleared; recreate via the S10-01 recipe or install `libflatpak-dev` system-wide.
+- **D14/D15 open:** the 220 MiB aim is not met. D14 proposes 232/248 MiB; D15 records the same-session S04→S05 A/B and requires a fresh-session S23 series before choosing a ceiling.
+- The executor now uses the real portable provider for AppImage and tar; install/removal routes create durable operations. Other formats still fall back to preview/unavailable until their cards.
 - CI has not run on GitHub (no remote); a clean Ubuntu 24.04 container ran the Rust gate. Do not invent a hosted CI result.
 
 ## Environment and commands
@@ -45,28 +61,33 @@
 - Native e2e needs `tauri-driver` (`~/.cargo/bin/tauri-driver`) and a WebKitWebDriver. The working extracted binary is `/tmp/wkdriver/usr/bin/WebKitWebDriver`; `/tmp` may be cleared. Recreate with:
   `apt-get download webkitgtk-webdriver && dpkg-deb -x webkitgtk-webdriver_*.deb /tmp/wkdriver`.
 - `npm run test:desktop` with `WEBKIT_WEBDRIVER=/tmp/wkdriver/usr/bin/WebKitWebDriver` and `TAURI_DRIVER=$HOME/.cargo/bin/tauri-driver`.
-- Test fixtures used for S04 are in `/tmp/aio-s04/` (`Clock.AppImage`, `clock.deb`); regenerate from `tests/intake.rs` helpers if missing.
-- Known quirk: the server logs `GET 499` for static assets even when they load; direct curl and screenshots prove delivery. Do not “fix” working assets from that log alone.
+- AppImage lab evidence: `ClockProbe-1.2.3.AppImage` (SHA-256 `2662f30a…0bbc54`) is built from a GTK3 probe with appimagetool + static `type2-runtime`. The host lacks `libfuse2`; the static runtime uses FUSE3. Reuse `/tmp/aio-s05/` if present, otherwise rebuild from the recipe in [S05 evidence](docs/plan/evidence.md#s05-01--appimage-install-launch-and-safe-removal).
+- Real-provider lab run: migrate the lab DB, then `cargo run --example s05_lab_install` with `AIO_S05_LAB_ROOT`, `AIO_S05_LAB_APPIMAGE`, `DATABASE_URL` and `AIO_MANAGER_EXECUTABLE=$PWD/target/debug/desktop`. UI lifecycle: `AIO_E2E_XDG_ROOT=<lab root> python3 tests/e2e/appimage_lifecycle.py` (`npm run test:desktop:appimage`).
+- `cargo test --locked --test installations lab_real_appimage -- --ignored --nocapture` runs the ignored real-image provider check.
+- **S10 VM matrix in progress:** QEMU 11 is extracted under `/tmp/aio-s10/qemu`; the Ubuntu 24.04 cloud base is at `~/.cache/aio-s10/noble-server-cloudimg-amd64.img`. GNOME and Plasma overlays are at `~/.cache/aio-s10/vm-gnome` and `vm-plasma` (SSH ports 2221/2222, QEMU monitor sockets in each directory). Desktop package installs and the guest Rust build were still running when this note was written. No M1/M3/M4 result exists yet; do not record one until a real session and UI run pass.
+- Known quirk: the server logs `GET 499` for static assets even when they load; direct curl and screenshots prove delivery. Do not “fix” working assets from that log alone. Activity pages do not auto-refresh; reload to see a plan reach review.
 
-## Next exact action: S05
+## Next exact action: E10 sign-off decision
 
-Read the [S05 card](docs/plan/work/02-library.md#s05), [AppImage](docs/plan/07-intake.md#appimage), [receipt/launch](docs/plan/03-storage.md#receipt), [install/remove](docs/plan/04-operations.md#install), and [E05](docs/plan/13-scenarios.md#e05).
+The KVM matrix closed M1/M3/M4, native drops and the root system copy; see [S10-05](docs/plan/evidence.md#s10-05--kvm-desktop-matrix-native-drops-and-root-system-copy). What remains cannot be honestly claimed from this environment:
 
-1. Add the real AppImage provider and replace `UnavailableProvider` in the desktop executor.
-2. Add Install from the intake preview, plan/review with the staged SHA-256, then I1–I6: copy to `apps/<installationKey>/payload/app.AppImage`, write the receipt and launch entry, verify identity, and create the installation row atomically with success.
-3. Add launch and safe removal (including inventory/export checks), then tests for valid, duplicate, changed, missing-runtime, cancel and interrupted cases.
-4. Run the card gate, record evidence, update this page to S05/next. Do not start S06 before S05 passes or is explicitly waived.
+- human X07 usability is **owner-waived** for this pass; machine AT-SPI evidence is in `target/e2e/vm-m1/`, but do not report accessibility as passed;
+- one stop during an applying Flatpak transaction (pre-commit cancel and changed-commit abort are covered);
+- the X05 fresh-session memory series (D15 already defers it to S23);
+- hosted CI (no git remote).
+
+The owner waived human X07 usability for this pass. Add a GitHub remote and push the working tree so the updated `.github/workflows/ci.yml` can run the hosted Rust/frontend and Flatpak-feature jobs. Then obtain a waiver or evidence for the mid-apply stop and X05 series before S11.
 
 ## New-chat resume prompt
 
 ```text
-Read AGENTS.md, AGENT_CONTEXT.md, project_requirements.md, the S05 card in
-docs/plan/work/02-library.md, and docs/plan/evidence.md. Continue at S05 only.
-First run git status and the current checks; do not redo S00–S04. Use the
-installed framework docs and existing patterns. Implement the real AppImage
-provider, install-from-preview, launch and safe removal with tests. Do not claim
-M1/M3/M4, Orca, hosted CI or 220 MiB as passed. Record real evidence and update
-AGENT_CONTEXT.md before handing off.
+Read AGENTS.md, AGENT_CONTEXT.md, project_requirements.md, S10-05 and S10 in
+docs/plan/work/02-library.md. E10 passes on M1 GNOME Wayland, M2 KDE Wayland,
+M3 GNOME Xorg and M4 Plasma Xorg, including real Nautilus/Dolphin .flatpak/
+.flatpakref/.flatpakrepo drops and a root-owned system copy. The only open
+cells are human X07 usability, one mid-apply stop, the X05 series and hosted
+CI (no remote). Obtain an explicit owner waiver or evidence, then start S11.
+Do not claim the waived cells as passed.
 ```
 
 ## Update protocol

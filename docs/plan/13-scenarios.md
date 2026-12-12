@@ -16,6 +16,8 @@ Run this for each format when introduced, substituting that provider's independe
 6. **Remove.** Cancel one removal and verify ability to launch. Then remove via button or drag target. Confirm this copy's provider absence with an independent query, absence of owned exports/live directory, removed history and preserved original, user data, other app and host database. Reopen and verify it stays removed. Retry the old removal request: no additional effect.
 7. **Negative run.** Reset and try a damaged file, wrong architecture, missing prerequisite and externally changed post-install artifact. Assert specific safe failure, no substitute, no accidental deletion and actionable recovery. Pair with [X03](#x03) for interruption points.
 
+For S25/S26 record the [Q11-approved system inventory](15-snap.md#scope-gate) separately. Preview and cancel still leave it untouched. After confirmation compare each daemon change against the approved set. Prove data retention by restoring the verified snapshot in the lab. All unrelated system objects and distro package databases must match their baselines.
+
 ## E00
 
 **Baseline · R22–R24.** Start from a clean checkout or isolated copy, record revision, lockfile checksums and tool versions. Run [current checks](12-testing.md#commands) and capture failures before changing anything. Confirm actual selected DB is SQLite by opening a disposable DB with migrations. Load `/`, `/api/version` and `/up` as appropriate. Build assets, launch desktop from the checkout offline and inspect the rendered page, DB filename and tray/close behavior. Record startup, PSS and asset B0. After S00 CI correction, repeat from clean Linux CI with the native build dependencies. No PostgreSQL service required. Log the rest of the matrix inventory and unresolved gaps.
@@ -48,13 +50,27 @@ Run this for each format when introduced, substituting that provider's independe
 
 **Tar · R13–R16.** Run common journey with each supported compression and a one-wrapper directory. Verify entry selection with an unambiguous and a two-binary archive. Submit a stale choice ID and ensure no path can be introduced. Test no entry, invalid ELF, duplicate normalized paths, special entry, changed PAX path, nesting and expansion limits and truncated stream. A sibling canary outside staging must be unchanged; no candidate is published on failure. An Arch package or AUR snapshot must not reach generic extraction.
 
+## E07.a
+
+**Archive dispatch · R13–R16, R25, R26.** Start with S07 and F02/F09. Exercise each case through the native picker and a file-manager drop. Record the detected family, visible action and whether the portable extractor was called.
+
+| Fixture | Required result |
+|---|---|
+| `Clock.tgz` and `Clock.txz`, valid prebuilt app, no package metadata | [Common journey](#common-provider-journey) for both. Re-present identical bytes as `.tar.gz` or `.tar.xz` while installed → same slot. An earlier S07 receipt still launches and removes. |
+| `desk-clock-1.2-x86_64-2.tgz` and `.txz`, root `install/slack-desc`, matching payload, with/without hook | Slackware. No portable action, extraction or script. At S07.a show `provider_unavailable`; at S17.b the same cases enter Slackware review. |
+| Native `.xbps` and a copy with a generic tar suffix matching its actual compression | XBPS. No portable action or extraction. At S07.a show `provider_unavailable`; at S17.a resolve via native metadata. |
+| Valid `AppRun` first, complete package metadata after entry 2,001 | Same package result as markers first, never portable. Repeat with an extra conflicting marker at the end → reject. |
+| Wrapped distro package, hook alone, half a plist pair, conflicting Arch/AUR/XBPS/Slackware markers, wrong codec, truncated or over-limit scan | Reject each incomplete, conflicting or unreadable variant. No partial payload, launcher or installed row. |
+
+Submit the install action directly on unavailable and invalid items, including a stale S07 preview labeling a package as `tar`; confirm the executor cannot reserve a portable slot. Cancel and restart in the scan. Compare the original hashes, outside sentinel, hook marker and scratch inventory. Repeat E07's entry-choice and invalid-path cases.
+
 ## E08
 
 **Repository changes · R17.** Add a signed portable source, validate the normalized endpoint and fingerprint, confirm the reviewed change and inspect the DB. Add equivalent endpoint spelling → same source/conflict. Open two edits, commit one then submit the stale revision → no lost update. Change the endpoint/key and revalidate; invalid change preserves old config. Disable offline, re-enable after verification and retire. Confirm no host package config changes and no deletion of installed copies. Test a disabled draft, invalid scheme, wrong target, excessive public-key data and unmanaged source.
 
 ## E09
 
-**Catalog publication · R14, R17, R19.** Publish F06 generation A, refresh, inspect icons and select exact portable offer by button and in-app drag separately. Complete the common journey for AppImage and tar from the verified index. Begin B, stop midway and restart; search/browse sees complete A only. Submit valid B, observe one pointer change. Repeat while disabling source: no B resurrection. Test zero-count signed generation vs accidentally truncated input, bad icon fallback, stale ETag, artifact digest mismatch and offline cached browse. No half-listed generation or broken launcher.
+**Catalog publication · R14, R17, R19.** Publish F06 generation A, refresh, inspect icons and select exact portable offer by button and in-app drag separately. Complete the common journey for AppImage and tar from the verified index. A correctly hashed `tar` offer containing a Slackware or XBPS package must fail classification without installation or provider switching. Begin B, stop midway and restart; search/browse sees complete A only. Submit valid B, observe one pointer change. Repeat while disabling source: no B resurrection. Test zero-count signed generation vs accidentally truncated input, bad icon fallback, stale ETag, artifact digest mismatch and offline cached browse. No half-listed generation or broken launcher.
 
 ## E10
 
@@ -88,6 +104,24 @@ Run this for each format when introduced, substituting that provider's independe
 
 **Additional family · R12, R14–R17.** On a glibc host run the common journey from a signed Alpine index and a compatible local Alpine `.apk`. Verify musl guest, correct branch, native package database and launch in the guest. Supply an Android APK, incompatible binary and wrong repository key. Reject without falling through to tar. Verify no new host package privilege or architecture-specific code in UI handlers.
 
+## E17.a
+
+**Void XBPS · R12, R14–R17, R25.** Use F04/F09 on a non-Void host. Record the glibc base digest, exact XBPS versions, pinned repodata and installed database before the run.
+
+1. Re-run [E07.a](#e07a) with Void enabled. Install `desk-clock-1.2_3.x86_64.xbps` while a newer `_4` is on the mirror. Require `_3` with the original digest and only the planned signed dependencies. Repeat the [common journey](#common-provider-journey) from the exact signed offer, testing the source button and drag independently.
+2. Query the installed XBPS database from a fresh guest. Match full version, architecture, configured state, dependency set and executable owner to the plan and receipt. Check only the expected hook marker appeared inside the installer after confirmation. A second revision conflicts with the live slot.
+3. Try musl against glibc, a malformed plist, a changed signer, wrong index pin, invalid package signature, missing shared library and a repository revision change at commit. Require rejection or fresh review with no automatic key import, substitution or portable extraction.
+4. Cancel resolution, interrupt image publication and restart twice. Remove one of two guest apps. Compare the remaining launch, host package inventory, source settings, app homes, shared layers and original files to their expected states.
+
+## E17.b
+
+**Slackware · R12–R17, R26.** Use F04/F09 on a non-Slackware host with a pinned stable profile. Record the verified release tree and initial package log list.
+
+1. Repeat [E07.a](#e07a) with both guests enabled. Complete the [common journey](#common-provider-journey) separately for Slackware `.tgz`, Slackware `.txz` and a verified tree offer. Compare the portable pair: only portable installs get a managed payload; only Slackware installs produce guest pkgtools records.
+2. For `desk-clock-1.2-x86_64-2.txz` verify the hyphenated name and build `2`, package log, owned executable and desktop entry in the published image. A harmless `doinst.sh` marker must be absent in preview, after cancel and on the host, and present in the installed guest. Also test a valid package without a hook.
+3. Try a wrong description, script-only input, SlackBuild, mismatched compression, wrong release/architecture, missing prerequisite, base-file collision, unsigned replacement and changed build tag. Require a specific failure or fresh review, no implicit dependency install and no portable fallback.
+4. Interrupt the install and later the removal, each from a clean baseline. Reconcile twice. Verify retained documents, the original archive, a still-launchable Void guest and the host inventory. Remove only the approved image and its owned projections.
+
 ## E18
 
 **Popular repository lifecycle · R17, R18.** Publish signed directory sequence 10 on a controlled endpoint. Fetch on a clean install. One click on an eligible preset must create exactly one source and schedule sync with no second data entry. Edit it locally, publish sequence 11 with a changed value and compare the diff; local edits win. Test Add twice, Edit first, existing conflicting endpoint, stale submission, withdrawn entry, bad signature, sequence rollback, expired envelope, 304, offline restart and key rotation. Preserve prior good list on every invalid replacement. Repeat publish → fetch → add → edit against the release publisher; log actual sequence and public fingerprint, never signing material.
@@ -110,7 +144,28 @@ Run this for each format when introduced, substituting that provider's independe
 
 ## E23
 
-**Release acceptance · R01–R24.** Freeze the candidate artifact hash. In fresh users repeat all three [product journeys](01-requirements.md#product-outcome) and the common journey for each promised input/provider and desktop cell, with every X suite. Match required cells to actual evidence, compare budgets to B0 and the previous release, exercise recovery and support diagnostics. Have a second operator follow the handoff from scratch. Any unresolved required cell or critical/high defect blocks release. Produce the release decision and support owner record.
+**Per-user release acceptance · R01–R26.** Freeze the candidate artifact hash. In fresh users repeat all three [product journeys](01-requirements.md#product-outcome) and the common journey for each promised input/provider and desktop cell, including E07.a and E17.a/E17.b, with every X suite. Match required cells to actual evidence, compare budgets to B0 and the previous release, exercise recovery and support diagnostics. Have a second operator follow the handoff from scratch. Any unresolved required cell or critical/high defect blocks release. Produce the release decision and support owner record.
+
+## E24
+
+**Snap feasibility · R15, R16, R24, R27.** Require the recorded Q11 decision first. Use F10 on a disposable system with an ordinary desktop user, OS-managed authorization and a second user. Record the [scope-gate observations](15-snap.md#scope-gate) and supported versions.
+
+1. Compare read-only observations on the supported host, a host missing snapd and a partially confined host. No authorization prompt, daemon setup or system mutation during inspection. Deny the OS request at commit and verify the resulting state.
+2. Using the approved lab procedure, install an exact asserted desktop snap. Disconnect after submission. Recover the original change, verify installed identity, confinement, connections and a single working menu entry. Compare all effects to the reviewed set. Test a change made by a competing client.
+3. Demonstrate a running instance in another session blocks removal. Exercise a refresh and an external removal/reinstall of identical bytes. Prove that neither can be removed as the original manager-owned generation. Inability to distinguish the replacement blocks this gate.
+4. On a clean positive run, preserve data sentinels, verify the retained snapshot, remove the intended instance and demonstrate recovery of the sentinels from that snapshot. Verify unrelated user data and shared bases. Record separate costs for the client, provider and retained data. A lab proof alone does not certify the UI.
+
+## E25
+
+**Local Snap · R14–R16, R27.** Repeat E24 through the guarded desktop implementation. Run the [common journey](#common-provider-journey) for an asserted `.snap` with known proof and a `.snap` plus `.assert` selected together in both orders. Check one review and one install, exact revision, strict confinement, real menu launch, restart and removal with a verified restore. No original input path, assertion contents or credentials in props or logs.
+
+Try unrelated SquashFS, an AppImage, orphan or conflicting assertions, a renamed file with altered bytes, a local unasserted snap, classic/devmode, missing base, existing unmanaged copy and missing `system_snap`. Verify each routes correctly or stops before mutation. Test OS denial, failed snapshot, lost daemon, incomplete change history, an automatic refresh and a concurrent reinstall. Use [X03](#x03) at every external boundary. No second request, adoption, name-only cleanup or deletion of the replacement is permitted.
+
+## E26
+
+**Snap Store · R14–R17, R19–R21, R27.** Refresh the supported public subset with F06/F07/F10 and the real Store. Search offline with a typo, expand sources and verify no requests. Reconnect and choose a verified offer by button and drag separately. Complete the common journey and compare app ID, revision, digest, ownership slot and removal outcome to the local case. Check the selected channel against the Store observation. The same instance supplied by file and Store cannot be installed twice.
+
+Make Snap the fastest, only or fully cached offer. Require explicit selection and zero automatic probes. Try a different publisher, moved channel, bad native digest, unsupported architecture, interrupted refresh and a disabled source between review and confirmation. Preserve last-good data, reject stale plans and never change the selected revision silently. Retire the source with an installed app; verify the receipt, launch and safe removal. Repeat E22/E23 on the extended candidate with R27 and the full X matrix before release.
 
 ## X01
 
@@ -130,6 +185,7 @@ Run this for each format when introduced, substituting that provider's independe
 | Plan / approval / application claim | Clear stale permission; show review before any new effect. |
 | Reservation / provider intent | If no effect is proved, close pending reservation safely. No repeat install on mere intent. |
 | Tool exit / observed identity | Exact ownership proof → finish once; uncertainty → visible repair with slot held. |
+| S25–S26 assertion acceptance, daemon request / change ID, terminal result, retained snapshot / removal | Follow [Snap recovery](15-snap.md#recovery-decisions) per effect. Record residual changes, no duplicate mutation, verified retention before deletion. |
 | Directory rename / export / SQL publication | No partially launchable app. Publish missing owned projection only with matching provider and receipt. |
 | Removal withdrawal / provider removal / cleanup | Restore unchanged entry if effect never took place, finish exact proven cleanup, or preserve both sides for repair. |
 | Source mutation / generation swap | Old complete generation or verified new one, never partial; check external remote and source revision. |

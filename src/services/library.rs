@@ -30,6 +30,10 @@ pub enum LibraryError {
     Receipt(String),
     #[error("an installation receipt already exists at this path")]
     ReceiptExists,
+    #[error("the installation key is invalid")]
+    InvalidKey,
+    #[error("the installation is in use")]
+    InUse,
 }
 
 #[derive(Debug, Clone)]
@@ -39,6 +43,42 @@ pub struct DesktopPaths {
     pub locks: PathBuf,
     pub backups: PathBuf,
     pub apps: PathBuf,
+    pub staging: PathBuf,
+    pub retired: PathBuf,
+    pub user_data: PathBuf,
+}
+
+impl DesktopPaths {
+    #[must_use]
+    pub fn from_data_dir(data_dir: impl Into<PathBuf>) -> Self {
+        let data_dir = data_dir.into();
+        let locks = data_dir.join("locks");
+        Self {
+            database: data_dir.join(DATABASE_FILE),
+            apps: data_dir.join("apps"),
+            staging: data_dir.join("staging"),
+            retired: data_dir.join("retired"),
+            user_data: data_dir.join("user-data"),
+            backups: data_dir.join("backups"),
+            locks,
+            data_dir,
+        }
+    }
+
+    #[must_use]
+    pub fn app_dir(&self, installation_key: &str) -> PathBuf {
+        self.apps.join(installation_key)
+    }
+
+    #[must_use]
+    pub fn app_lock(&self, installation_key: &str) -> PathBuf {
+        self.locks.join("apps").join(installation_key)
+    }
+
+    #[must_use]
+    pub fn staging_root(&self, key: &str) -> PathBuf {
+        self.staging.join(key)
+    }
 }
 
 /// Holds the exclusive desktop lock for as long as the manager runs.
@@ -46,6 +86,12 @@ pub struct DesktopPaths {
 pub struct DesktopGuard {
     _lock: File,
     pub paths: DesktopPaths,
+}
+
+/// Holds a shared launch lock or an exclusive change lock for one installation.
+#[derive(Debug)]
+pub struct AppLock {
+    _file: File,
 }
 
 /// Resolve the per-user data directory used by both the desktop shell and this library.
@@ -56,20 +102,76 @@ pub fn desktop_data_dir() -> Result<PathBuf, LibraryError> {
     )
 }
 
-pub fn resolve_data_dir(xdg_data_home: Option<&OsStr>, home: Option<&OsStr>) -> Result<PathBuf, LibraryError> {
-    let base = match xdg_data_home {
-        Some(value) if !value.is_empty() && Path::new(value).is_absolute() => PathBuf::from(value),
+/// Resolve `${XDG_DATA_HOME:-$HOME/.local/share}`, used for exported desktop entries.
+pub fn desktop_data_home() -> Result<PathBuf, LibraryError> {
+    resolve_data_home(
+        std::env::var_os("XDG_DATA_HOME").as_deref(),
+        std::env::var_os("HOME").as_deref(),
+    )
+}
+
+pub fn resolve_data_home(xdg_data_home: Option<&OsStr>, home: Option<&OsStr>) -> Result<PathBuf, LibraryError> {
+    match xdg_data_home {
+        Some(value) if !value.is_empty() && Path::new(value).is_absolute() => Ok(PathBuf::from(value)),
         _ => {
             let home = home.ok_or(LibraryError::InvalidPath)?;
             let home = PathBuf::from(home);
             if !home.is_absolute() {
                 return Err(LibraryError::InvalidPath);
             }
-            home.join(".local/share")
+            Ok(home.join(".local/share"))
         }
-    };
+    }
+}
 
-    Ok(base.join(DATA_DIR_NAME))
+pub fn resolve_data_dir(xdg_data_home: Option<&OsStr>, home: Option<&OsStr>) -> Result<PathBuf, LibraryError> {
+    Ok(resolve_data_home(xdg_data_home, home)?.join(DATA_DIR_NAME))
+}
+
+/// Open the per-installation lock. Launch takes it shared, changes exclusive without waiting indefinitely.
+pub fn app_lock(
+    paths: &DesktopPaths,
+    installation_key: &str,
+    exclusive: bool,
+    wait: bool,
+) -> Result<AppLock, LibraryError> {
+    require_installation_key(installation_key)?;
+    let dir = paths.locks.join("apps");
+    ensure_private_dir(&dir)?;
+    let path = dir.join(installation_key);
+    let mut options = OpenOptions::new();
+    options.create(true).read(true).write(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let file = options.open(&path)?;
+
+    let operation = match (exclusive, wait) {
+        (true, true) => FlockOperation::LockExclusive,
+        (true, false) => FlockOperation::NonBlockingLockExclusive,
+        (false, true) => FlockOperation::LockShared,
+        (false, false) => FlockOperation::NonBlockingLockShared,
+    };
+    flock(&file, operation).map_err(|error| match error {
+        rustix::io::Errno::WOULDBLOCK => LibraryError::InUse,
+        other => LibraryError::Io(other.into()),
+    })?;
+
+    Ok(AppLock { _file: file })
+}
+
+fn require_installation_key(value: &str) -> Result<(), LibraryError> {
+    if value.len() == 32
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+    {
+        Ok(())
+    } else {
+        Err(LibraryError::InvalidKey)
+    }
 }
 
 /// Create the private layout, take the startup lock, and verify a pre-migration backup.
@@ -80,9 +182,16 @@ pub fn prepare(data_dir: impl AsRef<Path>) -> Result<DesktopGuard, LibraryError>
     let locks = data_dir.join("locks");
     let backups = data_dir.join("backups");
     let apps = data_dir.join("apps");
+    let staging = data_dir.join("staging");
+    let retired = data_dir.join("retired");
+    let user_data = data_dir.join("user-data");
     ensure_private_dir(&locks)?;
     ensure_private_dir(&backups)?;
     ensure_private_dir(&apps)?;
+    ensure_private_dir(&locks.join("apps"))?;
+    ensure_private_dir(&staging)?;
+    ensure_private_dir(&retired)?;
+    ensure_private_dir(&user_data)?;
 
     let lock = private_file(locks.join("ui"))?;
     flock(&lock, FlockOperation::NonBlockingLockExclusive).map_err(|error| match error {
@@ -97,6 +206,9 @@ pub fn prepare(data_dir: impl AsRef<Path>) -> Result<DesktopGuard, LibraryError>
         locks,
         backups,
         apps,
+        staging,
+        retired,
+        user_data,
     };
 
     backup_before_migration(&paths)?;
@@ -125,7 +237,7 @@ fn hex(bytes: &[u8]) -> String {
     output
 }
 
-fn ensure_private_dir(path: &Path) -> Result<(), LibraryError> {
+pub fn ensure_private_dir(path: &Path) -> Result<(), LibraryError> {
     let existed = path.exists();
     fs::create_dir_all(path)?;
 
@@ -284,7 +396,7 @@ fn write_backup(
     Ok(())
 }
 
-fn sha256_file(path: &Path) -> Result<String, LibraryError> {
+pub fn sha256_file(path: &Path) -> Result<String, LibraryError> {
     let mut file = File::open(path)?;
     let mut hasher = Sha256::new();
     let mut buffer = [0_u8; 64 * 1024];
@@ -340,6 +452,8 @@ pub struct ReceiptOrigin {
 pub enum Locator {
     Portable {
         entry: String,
+        #[serde(default)]
+        working_dir: Option<String>,
     },
     Flatpak {
         scope: String,
@@ -412,9 +526,16 @@ impl Receipt {
 impl Locator {
     fn validate(&self) -> Result<(), LibraryError> {
         match self {
-            Self::Portable { entry } => {
+            Self::Portable { entry, working_dir } => {
                 if !is_safe_relative(entry) {
                     return Err(LibraryError::Receipt("the portable entry path is unsafe".to_owned()));
+                }
+                if let Some(working_dir) = working_dir
+                    && !is_safe_relative(working_dir)
+                {
+                    return Err(LibraryError::Receipt(
+                        "the portable working directory is unsafe".to_owned(),
+                    ));
                 }
             }
             Self::Flatpak {
@@ -475,20 +596,19 @@ pub fn parse_receipt(bytes: &[u8]) -> Result<Receipt, LibraryError> {
 }
 
 pub fn receipt_digest(receipt: &Receipt) -> Result<String, LibraryError> {
-    receipt.validate()?;
-    let bytes = serde_json::to_vec(receipt)
-        .map_err(|error| LibraryError::Receipt(format!("cannot serialize the receipt: {error}")))?;
-    Ok(sha256_hex(bytes))
+    Ok(sha256_hex(receipt_bytes(receipt)?))
 }
 
-/// Write a receipt without replacing an existing one. Returns the digest of the stored bytes.
-pub fn write_receipt(apps: &Path, receipt: &Receipt) -> Result<String, LibraryError> {
+/// Serialize the receipt exactly as it will be stored on disk and in SQLite.
+pub fn receipt_bytes(receipt: &Receipt) -> Result<Vec<u8>, LibraryError> {
     receipt.validate()?;
-    let dir = apps.join(&receipt.installation_key);
-    ensure_private_dir(&dir)?;
+    serde_json::to_vec(receipt).map_err(|error| LibraryError::Receipt(format!("cannot serialize the receipt: {error}")))
+}
 
-    let bytes = serde_json::to_vec(receipt)
-        .map_err(|error| LibraryError::Receipt(format!("cannot serialize the receipt: {error}")))?;
+/// Write a receipt into an installation directory without replacing an existing one.
+pub fn write_receipt_in(dir: &Path, receipt: &Receipt) -> Result<String, LibraryError> {
+    ensure_private_dir(dir)?;
+    let bytes = receipt_bytes(receipt)?;
     let digest = sha256_hex(&bytes);
     let temp = dir.join(format!(".manifest-{}.tmp", &generate_key()[..12]));
 
@@ -508,7 +628,7 @@ pub fn write_receipt(apps: &Path, receipt: &Receipt) -> Result<String, LibraryEr
     let outcome = match fs::hard_link(&temp, &target) {
         Ok(()) => {
             fs::remove_file(&temp)?;
-            File::open(&dir)?.sync_all()?;
+            File::open(dir)?.sync_all()?;
             Ok(digest)
         }
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Err(LibraryError::ReceiptExists),
@@ -518,6 +638,26 @@ pub fn write_receipt(apps: &Path, receipt: &Receipt) -> Result<String, LibraryEr
         let _ = fs::remove_file(&temp);
     }
     outcome
+}
+
+/// Write a receipt into `apps/<installationKey>` without replacing an existing one.
+pub fn write_receipt(apps: &Path, receipt: &Receipt) -> Result<String, LibraryError> {
+    write_receipt_in(&apps.join(&receipt.installation_key), receipt)
+}
+
+/// Read the exact receipt bytes plus the parsed value from an installation directory.
+pub fn read_receipt_in(dir: &Path) -> Result<(Vec<u8>, Receipt), LibraryError> {
+    let path = dir.join("manifest.json");
+    let metadata = fs::symlink_metadata(&path)?;
+    if metadata.file_type().is_symlink() {
+        return Err(LibraryError::UnsafePath);
+    }
+    if metadata.len() > RECEIPT_LIMIT as u64 {
+        return Err(LibraryError::Receipt("the receipt is too large".to_owned()));
+    }
+    let bytes = fs::read(&path)?;
+    let receipt = parse_receipt(&bytes)?;
+    Ok((bytes, receipt))
 }
 
 pub fn read_receipt(apps: &Path, installation_key: &str) -> Result<Receipt, LibraryError> {

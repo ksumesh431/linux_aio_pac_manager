@@ -74,6 +74,8 @@ Use `q`, `source_key`, `page`, `show_sources`, `catalog_revision` from the route
 3. A sole eligible offer needs no comparison; still verify connectivity or complete local availability. A completely cached verified candidate with all dependencies and base bytes available has transfer cost zero. If offline, only those candidates may proceed. Otherwise show **Connection required**. No eligible automatic choice but manual possibilities → **Choose a source** with reasons.
 4. If the network is metered and measurement is disabled, use a valid fresh sample for that network or show manual choice. Never turn off verification to enable automated selection. Show when a large missing base affects the download. Unknown free space is not “unlimited”.
 
+**Additional provider cases.** Count the Void base and every missing XBPS dependency, including the selected revision. For Slackware require a proven prerequisite set on the exact base and include the full build tag in the offer. An unknown requirement blocks installation. The [Snap extension](15-snap.md#store-input) changes system scope: expose its manual offer only, even for a verified match. Exclude it **before** probes, even if cached or the only source. A source toggle cannot change that policy.
+
 ### Measuring
 
 - Derive the actual delivery origin(s) from approved artifact and dependency locations, not a user-supplied testing URL. Prefer recent observations of real verified transfers on that origin. Use a small HTTPS range read of an approved representative object for a missing sample; if the server ignores Range, close at the cap. No ping, uploads or public third-party speed test. A HEAD response alone measures latency, not throughput.

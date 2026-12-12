@@ -34,6 +34,7 @@ Proposed starting policy for a desktop workload. Keep numbers in one typed Rust 
 | File intake | ≤8 files in one drop/picker batch and ≤16 uncommitted intake items. 4 GiB per input, 8 GiB staged inputs per batch, stream in ≤1 MiB chunks. Refuse space overcommit before copying another item. |
 | Tar / portable tree | ≤100,000 entries, depth ≤32, component ≤255 bytes, normalized relative path ≤1,024 bytes, ≤8 GiB expanded, ≤100:1 expansion. Apply to actual decoded bytes, entry count and metadata, not just headers. No links or special entries. |
 | Metadata | Per package descriptive record ≤64 KiB; descriptor ≤256 KiB; ≤512 KiB for one recipe text file, ≤4 MiB total reviewable recipe content, ≤16 reviewed AUR package bases, no cycles. Large non-recipe sources use verified separate downloads. |
+| Package markers | Apply descriptor limits to XBPS properties and Snap YAML, descriptive limits to `slack-desc`. Stream file manifests under the archive entry/byte limits. No external XML entities, YAML expansion, mounts or script evaluation. Bound a Snap assertion bundle to 1 MiB, 32 assertions and 256 KiB per assertion. |
 | Directory / catalog | Directory decoded payload ≤1 MiB and ≤500 entries. Signed portable index ≤16 MiB decoded. Native source sync ≤256 MiB decoded metadata and ≤250,000 candidates per source, streamed in chunks; larger sources need a validated app-only projection or a recorded new budget. Preserve previous generation on overflow. |
 | Icons | ≤1 MiB per input file, ≤1,024×1,024 and ≤1,048,576 decoded pixels. Re-encode raster to ≤96×96 PNG. One failure means fallback glyph. |
 | Network | ≤3 validated HTTPS redirects, 5 s connect, 15 s no progress for metadata, 60 s metadata request total. Artifact transfers: 60 s no progress, 30 min total; validate signed size with a configured ceiling. Selection uses the much smaller [probe limits](10-discovery.md#measuring). |
@@ -53,6 +54,9 @@ Proposed starting policy for a desktop workload. Keep numbers in one typed Rust 
 | `blocked` | Invalid signature, revoked root, changed pin, unsupported format, wrong architecture, unsafe contents or unsatisfied policy | Show reason; no override, launch or fallback. A known bad signature cannot be relabeled as unsigned local content. |
 
 Signature evidence, artifact hash, identity matching and explicit consent solve distinct problems. A SHA-256 computed after a local drop detects subsequent change, not publisher authenticity. A trusted publisher cannot grant its application permission to change the manager's own configuration.
+
+- **S07.a, S17.a, S17.b:** reserve [package metadata](07-intake.md#archive-dispatch) before portable extraction. Missing readers cannot demote a package. Local XBPS/Slackware inputs without authenticated origin are manual only. An invalid native signature or a failed [snapshot check](09-repositories.md#void-and-slackware-verification) is `verification_failed`. Re-indexing or renaming cannot downgrade the failed proof to `local`.
+- **S25–S26 only:** [Q11](15-snap.md#scope-gate) and demonstrated OS authorization are prerequisites for system effects. Valid assertions are mandatory even for local snaps. `system_snap` records user intent, never supplies OS permission. Do not send daemon credentials, assertion bundles, raw responses, snapshot contents or other users' details to the page or logs. No system service access from browser preview.
 
 ## Desktop boundary
 

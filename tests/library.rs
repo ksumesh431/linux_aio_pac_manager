@@ -210,6 +210,7 @@ fn malformed_receipts_are_rejected() {
     let mut traversal = receipt.clone();
     traversal.locator = Locator::Portable {
         entry: "../outside".to_owned(),
+        working_dir: None,
     };
     assert!(parse_receipt(&serde_json::to_vec(&traversal).unwrap()).is_err());
 
@@ -242,6 +243,7 @@ fn fixture_receipt() -> Receipt {
         inventory_digest: Some(sha256_hex(b"inventory")),
         locator: Locator::Portable {
             entry: "payload/app.AppImage".to_owned(),
+            working_dir: None,
         },
         exports: vec![ReceiptExport {
             kind: "desktop".to_owned(),

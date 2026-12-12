@@ -83,6 +83,8 @@ Store tiny original fixture source, manifests, expected identities and creation 
 | F06 · discovery | Stable signed directory and portable index generations, updated/expired/invalid variants, two equivalent verified offers, unrelated namesake, untrusted fast source, duplicate endpoint, icons and 100,000 synthetic offers with 50,000 groups. |
 | F07 · network | Controlled HTTPS origins with independent latency, throughput, outage, redirects, size/Range behavior, changed ETag, timeout and 304. Inject a test trust root only into fixture builds or an isolated fixture VM. Never weaken release validation. |
 | F08 · recovery | Last-release DB plus receipt inventory, interrupted checkpoints, missing/mutated export, busy locks, insufficient disk, empty and corrupted DB copies, and an unrelated canary file outside each owned root. |
+| F09 · package archives | Matched portable and Slackware `.tgz`/`.txz` pairs, hyphenated names, different build tags, optional guest-only script marker, original XBPS package plus a second revision, incompatible musl package, mixed/late/partial metadata and corrupt streams. Record expected family, tuple, inventory, entry and whether extraction is permitted. Use F04 for real profiles, signed trees and native read-back. |
+| F10 · Snap extension | Public, strictly confined, Store-asserted GTK and Qt fixtures with corresponding `.assert` files, exact app IDs, two revisions, required preinstalled bases and independent digest/permission evidence. Include mismatched assertions, unsupported confinement, a second OS user, unmanaged instance, unrelated snap, data sentinels, missing daemon and expired change history. Record how to obtain the exact public fixtures without private account state. |
 
 ## Desktop matrix
 
@@ -105,6 +107,7 @@ Use separate maintained images for native X11 when the current GNOME or Plasma r
 | Shell, input, drop, launch, uninstall, desktop behavior | X01 and X07 on M1–M4 for changed gestures/screens. Test both native file managers, drag and equivalent picker. |
 | Persistent state, worker and filesystem | X02, X03 and affected X06 migration/restore cases in disposable roots; native restart on the reference image. |
 | Every new package family | Local and catalog paths when applicable, valid provider + missing/invalid case, launch GTK and Qt, remove and restart. Run X01 on M1–M4; require different-family host for foreign packages, plus X02/X03. |
+| Snap extension only | S24 proves the approved scope and daemon behavior in disposable machines. S25/S26 repeat the real desktop matrix with system authorization, a denied request, independent daemon state, snapshot restore and an unaffected second user. Compare a clean host with no snapd. Never exercise system changes on the developer machine. |
 | Repositories, feeds, selection and downloads | X02 and X04 deterministic tests plus controlled live transport. X01/X07 for changed UI. Production directory round trip required at S18. |
 | Catalog, search, dependency or background changes | X05 measured delta versus prior gate; search vectors where relevant. All cards record lightweight impact even if zero. |
 | Package and release | X01–X08, full provider matrix on candidate artifacts. Upgrade N−1 and clean install, run offline and rollback drills. |

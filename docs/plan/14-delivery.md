@@ -37,6 +37,7 @@ New requests enter the trace table first. Record impact on previous receipts, mi
 |---|---|---|
 | Deterministic | Every app change. No public internet dependence after dependency setup. SQLite fakes, isolated files, signed fixtures and controlled clocks. | Format, lint, unit, HTTP, I/O, worker and UI results. |
 | Provider integration | Each affected provider before its card passes. Disposable VM images and named isolated mirrors. Never run live package mutations on a developer workstation or shared CI host. | Before/after package DB, verified commits/digests, resource delta, restart and uninstall. |
+| Snap extension · after S23 | Only after the [scope decision](15-snap.md#scope-gate). Dedicated disposable OS images with preconfigured snapd and a separate no-daemon regression image. | OS authorization outcomes, exact changes, concurrent ownership, refresh, snapshot restore and unrelated-user evidence. |
 | Desktop matrix | Each changed native/UX behavior and each format. Use actual M1–M4 distributions or equivalent physical machines. | Per-cell keyboard, drag, launch, remove and scaling evidence. |
 | Maintenance | Scheduled by the project after CI is available: check upstream repository formats, supported releases, directory freshness, image pins and tool-version changes using dedicated lab infrastructure. | Compatibility report and a bounded corrective card, never auto-publish refreshed pins. |
 | Candidate | Clean artifacts only. Full tests including restore, privacy, soak and N−1. No untrusted pull-request process has publishing access. | Checksums, SBOM, provenance, matrix, release record and recovery package. |
@@ -77,6 +78,8 @@ Review at each relevant card. `H/M/L` are initial qualitative likelihood and imp
 | Confusing common directory with relocated native bytes | M/H | Product, Q2 unresolved | Demonstrate Show in folder for three providers; reject unsupported physical relocation expectations before coding that path. |
 | GTK WebView integration differs on KWin, X11 or Wayland | H/H | Desktop, missing/duplicate native drop or wrong backend | Native window event proof at S04; X01 per adapter. Picker is recovery, not a drag pass. |
 | Guest cannot run a real desktop workload | M/H | Runtime, missing portals or unbounded grants | S11 proof before further profiles. Restrict published support to proven workload and amend design if needed. |
+| Distro archive mistaken for portable app | M/H | Intake, same suffix or a late marker | Require [E07.a](13-scenarios.md#e07a) before catalog work and repeat on each new tar-based provider. Fail closed on ambiguous metadata. |
+| Snap cannot preserve ownership or data across system-wide changes | H/H | Product/runtime, Q11 unresolved or native generation proof missing | Block S24–S26 until [E24](13-scenarios.md#e24) proves the entire approved scope. Never count a detected file as support. |
 | Storage/idle cost exceeds lightweight goal | H/M | Performance, increasing PSS or layers | Lazy optional providers, deduplicated bases, measured per-app delta, X05. Stop on unexplained growth. |
 | Provider metadata or upstream tool changes | H/H | Adapter maintainer, contract fixture mismatch | Pin versions, test supported ranges and fail closed. Publish a revised profile after evidence. |
 | Untrusted files or build inputs affect user state | M/H | Runtime, changed external sentinel | Bounded non-executing preview and isolated build. Any unexplained host mutation blocks release. |
@@ -91,7 +94,8 @@ Review at each relevant card. `H/M/L` are initial qualitative likelihood and imp
 - **Severity 1:** data loss, unintended host mutation, execution during preview, wrong package installed or trust boundary failure. Stop distribution, preserve evidence, disable affected action through a reviewed fix and verify a recovery procedure.
 - **Severity 2:** required desktop/provider journey broken, app fails startup, persistent unreconciled state, serious regression or loss of accessibility to a required action. Block affected release, isolate a minimal fixture and add a regression test.
 - **Severity 3:** recoverable noncritical issue outside a required acceptance. Record owner, workaround and fix target. A failed required acceptance stays blocking regardless of severity.
-- **Release gate:** all R01–R24 mapped to current candidate evidence; all required cells pass; budgets, ownership, backup/restore and new-user install verified; no open severity 1/2; release and support owners recorded. Start with internal fixture users, then opted-in pilot machines, then general availability. Advance only after the same artifact hash passes, not after rebuilding an untested candidate.
+- **Per-user release gate (S23):** R01–R26 mapped to current candidate evidence, including E07.a, E17.a and E17.b. All required cells pass; budgets, ownership, backup/restore and new-user install verified; no open severity 1/2; release and support owners recorded. Start with internal fixture users, then opted-in pilot machines, then general availability. Advance only after the same artifact hash passes, not after rebuilding an untested candidate.
+- **Snap extension gate (S26):** repeat packaging, upgrade and release checks on the new artifact for R01–R27. Require the Q11 decision, E24–E26, real desktop and data restore results, working per-user providers with snapd absent and an explicit supported-host table. A blocked extension confers no Snap claim on the S23 artifact.
 - **Incident triage:** get version, OS/session, provider version, operation reference and sanitized last phase. Reproduce from a disposable fixture. Classify before proposing recovery. Never ask for raw application keys, user home archives, complete DB dumps or unredacted launch URLs. Write an incident note with observable impact, timeline, repair evidence and a prevention card.
 - **Maintenance:** review stale profile releases, package-manager compatibility, certificate/verification roots and popular presets on a regular release cadence. Re-test oldest supported Xorg and current Wayland combinations after WebView/runtime changes. Remove an advertised configuration only through an explicit product decision and a migration/support note.
 
@@ -101,7 +105,8 @@ Review at each relevant card. `H/M/L` are initial qualitative likelihood and imp
 Version / revision / artifact SHA-256 / signer / channel / date:
 Host packages and supported CPU, distro, desktop, toolkit and profile versions:
 Build toolchain, lockfiles, SBOM and provenance references:
-E00–E23 and X01–X08 evidence by candidate and environment:
+E00–E23 including E07.a, E17.a, E17.b; X01–X08 evidence by candidate and environment:
+For a Snap candidate: Q11 decision, E24–E26, supported snapd range and retention proof:
 Performance vs B0 and previous release; disk cost of each provider:
 Schema + receipt versions, oldest supported upgrade, recovery rehearsal:
 Open issues and mitigations; stop/rollback triggers and responsible owner:

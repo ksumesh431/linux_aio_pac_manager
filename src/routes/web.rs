@@ -1,20 +1,62 @@
 use laravel::prelude::*;
 
 use crate::http::handlers::{
-    catalog, file_selections, installations, intake, operation_cancellations, operation_choices,
-    operation_confirmations, operation_reconciliations, operations,
+    catalog, file_selections, install_plans, installation_checks, installation_launches, installation_reveals,
+    installations, intake, intake_installations, operation_cancellations, operation_choices, operation_confirmations,
+    operation_reconciliations, operations, removal_plans, repositories,
 };
+#[cfg(feature = "flatpak")]
+use crate::http::handlers::{flatpak_install_plans, intake_flatpak};
 use crate::http::middleware::desktop::desktop_only;
 
 pub fn routes(route: &mut Router) {
     route.get("/", catalog::index);
     route.get("/installed", installations::index).middleware(desktop_only);
     route.get("/activity", operations::index).middleware(desktop_only);
+    route.get("/repositories", repositories::index).middleware(desktop_only);
+    route
+        .post("/repositories", repositories::store)
+        .middleware(desktop_only);
+    route
+        .patch("/repositories/{key}", repositories::update)
+        .middleware(desktop_only);
+    route
+        .delete("/repositories/{key}", repositories::destroy)
+        .middleware(desktop_only);
+    route
+        .post("/repositories/{key}/refreshes", repositories::refresh)
+        .middleware(desktop_only);
+    route
+        .post("/install-plans", install_plans::store)
+        .middleware(desktop_only);
     route.get("/activity/{key}", operations::show).middleware(desktop_only);
     route.get("/intake/error", intake::error).middleware(desktop_only);
     route.get("/intake/{key}", intake::show).middleware(desktop_only);
     route
         .post("/file-selections", file_selections::store)
+        .middleware(desktop_only);
+    route
+        .post("/intake/{key}/installations", intake_installations::store)
+        .middleware(desktop_only);
+    #[cfg(feature = "flatpak")]
+    route
+        .post("/intake/{key}/flatpak", intake_flatpak::store)
+        .middleware(desktop_only);
+    #[cfg(feature = "flatpak")]
+    route
+        .post("/flatpak-install-plans", flatpak_install_plans::store)
+        .middleware(desktop_only);
+    route
+        .post("/installations/{key}/launches", installation_launches::store)
+        .middleware(desktop_only);
+    route
+        .post("/installations/{key}/reveals", installation_reveals::store)
+        .middleware(desktop_only);
+    route
+        .post("/installations/{key}/checks", installation_checks::store)
+        .middleware(desktop_only);
+    route
+        .post("/removal-plans", removal_plans::store)
         .middleware(desktop_only);
     route
         .post("/activity/{key}/choices", operation_choices::store)

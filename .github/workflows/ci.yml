@@ -43,6 +43,7 @@ jobs:
                       libayatana-appindicator3-dev \
                       librsvg2-dev \
                       libxdo-dev \
+                      libflatpak-dev \
                       libdbus-1-dev \
                       libx11-dev \
                       libxkbcommon-dev \
@@ -67,6 +68,15 @@ jobs:
 
             - name: Test
               run: cargo test --locked
+
+            - name: Lint with Flatpak feature
+              run: cargo clippy --locked --features flatpak --all-targets -- -D warnings
+
+            - name: Flatpak parser test
+              run: cargo test --locked --features flatpak --test flatpak
+
+            - name: Build feature-enabled desktop
+              run: cargo build --locked --features flatpak --bin desktop
 
     frontend:
         name: Frontend

@@ -25,6 +25,147 @@ export interface OperationEventRow {
     recordedAt: string;
 }
 
+export interface InstallPlan {
+    installationKey: string;
+    operationKey: string;
+    intakeKey: string;
+    provider: string;
+    profile: string;
+    nativeId: string;
+    version: string;
+    arch: string;
+    channel: string;
+    displayName: string;
+    sourceLabel: string;
+    sourceSha256: string;
+    sourceSize: number;
+    imageKind: string;
+    metadataSource: string;
+    hasIcon: boolean;
+    locationLabel: string;
+    effects: string[];
+    warnings: string[];
+}
+
+export interface RemovePlan {
+    installationKey: string;
+    operationKey: string;
+    mode: string;
+    revision: number;
+    displayName: string;
+    provider: string;
+    profile: string;
+    version: string;
+    locationLabel: string;
+    retainedDataLabel: string;
+    exports: string[];
+    effects: string[];
+    warnings: string[];
+}
+
+export interface TarPlan {
+    installationKey: string;
+    operationKey: string;
+    intakeKey: string;
+    provider: string;
+    profile: string;
+    nativeId: string;
+    version: string;
+    arch: string;
+    channel: string;
+    displayName: string;
+    sourceLabel: string;
+    sourceSha256: string;
+    sourceSize: number;
+    compression: string;
+    wrapper: string | null;
+    entry: string | null;
+    workingDir: string | null;
+    choices: string[];
+    entryCount: number;
+    expandedBytes: number;
+    inventoryDigest: string;
+    hasIcon: boolean;
+    locationLabel: string;
+    effects: string[];
+    warnings: string[];
+}
+
+export interface FlatpakPlan {
+    installationKey: string;
+    operationKey: string;
+    intakeKey: string | null;
+    remote: string;
+    reference: string;
+    nativeId: string;
+    arch: string;
+    branch: string;
+    commit: string;
+    displayName: string;
+    originLabel: string;
+    locationLabel: string;
+    bundle: boolean;
+    resolvedRefs: string[];
+    downloadBytes: number;
+    installedBytes: number;
+    sourceKey: string | null;
+    sourceRevision: number | null;
+    effects: string[];
+    warnings: string[];
+}
+
+export interface CheckPlan {
+    installationKey: string;
+    revision: number;
+    displayName: string;
+    provider: string;
+    profile: string;
+    status: string;
+    problemCode: string | null;
+    missingExports: string[];
+    effects: string[];
+    warnings: string[];
+}
+
+export interface SourceDefinition {
+    kind: string;
+    profile: string;
+    label: string;
+    enabled: boolean;
+    base_url: string;
+    verification: { scheme: string; key_id: string; public_key: string };
+    options: { index_path: string };
+}
+
+export interface SourceSummary {
+    publicKey: string;
+    kind: string;
+    profile: string;
+    label: string;
+    enabled: boolean;
+    managed: boolean;
+    retired: boolean;
+    revision: number;
+    endpointLabel: string;
+    fingerprint: string;
+    trust: string;
+    lastErrorCode: string | null;
+}
+
+export interface SourceChangePlan {
+    action: string;
+    sourceKey: string | null;
+    expectedRevision: number | null;
+    definition: SourceDefinition | null;
+    current: SourceSummary | null;
+    label: string;
+    endpointLabel: string;
+    fingerprint: string;
+    enabled: boolean;
+    effects: string[];
+    warnings: string[];
+}
+
 export interface OperationReview {
     planDigest: string;
     expiresAt: string | null;
@@ -33,10 +174,36 @@ export interface OperationReview {
     choice: string | null;
     choices: string[];
     requiredAcknowledgements: string[];
+    install: InstallPlan | null;
+    tar: TarPlan | null;
+    flatpak: FlatpakPlan | null;
+    removal: RemovePlan | null;
+    check: CheckPlan | null;
+    source: SourceChangePlan | null;
+}
+
+export interface InstallationAction {
+    installationKey: string;
+    revision: number;
+    name: string;
+    state: string;
+    problemCode: string | null;
+    canOpen: boolean;
+    canReveal: boolean;
+    canRemove: boolean;
+    canCheck: boolean;
+    canRemoveMissing: boolean;
 }
 
 export interface OperationDetail extends OperationRow {
     review: OperationReview | null;
     choices: string[];
+    install: InstallPlan | null;
+    tar: TarPlan | null;
+    flatpak: FlatpakPlan | null;
+    removal: RemovePlan | null;
+    check: CheckPlan | null;
+    source: SourceChangePlan | null;
+    installation: InstallationAction | null;
     events: OperationEventRow[];
 }

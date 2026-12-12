@@ -12,6 +12,12 @@ export interface InstallationRow {
     providerLocation: string;
     retainedDataLabel: string;
     iconUrl: string | null;
+    problemCode: string | null;
+    canOpen: boolean;
+    canReveal: boolean;
+    canRemove: boolean;
+    canCheck: boolean;
+    canRemoveMissing: boolean;
 }
 
 export interface Paginator<T> {

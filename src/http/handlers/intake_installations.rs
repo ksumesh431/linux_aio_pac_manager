@@ -1,0 +1,51 @@
+use laravel::prelude::*;
+
+use super::intake::BatchKey;
+use crate::services::intake::IntakeRegistry;
+use crate::services::library::generate_key;
+use crate::services::operations::{self, Intent};
+
+#[laravel::input]
+#[validate(anyone)]
+pub struct InstallSelectionInput {
+    #[validate(required, max_length(64))]
+    pub request_key: String,
+    #[validate(required, max_length(64))]
+    pub intake_key: String,
+}
+
+pub async fn store(
+    Params(batch): Params<BatchKey>,
+    registry: Inject<IntakeRegistry>,
+    Valid(input): Valid<InstallSelectionInput>,
+) -> laravel::Result<Redirect> {
+    let Some(batch) = registry.find(&batch.key) else {
+        laravel::abort!(404);
+    };
+    let Some(item) = batch.items.iter().find(|item| item.intake_key == input.intake_key) else {
+        laravel::abort!(404);
+    };
+    let provider = match item.family {
+        "appimage" => "appimage",
+        "tar" => "tar",
+        _ => return Ok(Redirect::back().with("status", "This file has no available installer.")),
+    };
+    if item.sha256.is_empty() {
+        return Ok(Redirect::back().with("status", "This file is not ready to install."));
+    }
+
+    let installation_key = generate_key();
+    let intent = Intent {
+        marker: "install".to_owned(),
+        provider: Some(provider.to_owned()),
+        intake_key: Some(item.intake_key.clone()),
+        source_name: Some(item.safe_name.clone()),
+        source_sha256: Some(item.sha256.clone()),
+        installation_key: Some(installation_key),
+        ..Intent::default()
+    };
+    match operations::submit(&input.request_key, operations::KIND_INSTALL, &item.safe_name, intent).await {
+        Ok(operation) => Ok(Redirect::to(format!("/activity/{}", operation.public_key))),
+        Err(error) => super::operations::conflict(error),
+    }
+}

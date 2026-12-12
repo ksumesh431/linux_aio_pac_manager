@@ -10,6 +10,7 @@ interface Props {
 const navigation = [
     { href: '/', label: 'Discover' },
     { href: '/installed', label: 'Installed' },
+    { href: '/repositories', label: 'Repositories' },
     { href: '/activity', label: 'Activity' },
 ];
 

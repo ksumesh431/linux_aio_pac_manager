@@ -4,7 +4,7 @@
 
 ## S18
 
-**Popular repository directory · R17, R18 · after S17.** End result: one action adds a verified currently published preset; local edits remain local.
+**Popular repository directory · R17, R18 · after S17.b.** End result: one action adds a verified currently published preset; local edits remain local.
 
 **Read:** [signed data](../09-repositories.md#signed-documents), [directory](../09-repositories.md#popular-directory), [Q8](../01-requirements.md#decision-checkpoints), [E18](../13-scenarios.md#e18).
 
@@ -68,13 +68,13 @@
 
 ## S23
 
-**Release certification and handoff · R01–R24 · after S22.** End result: a reproducible release decision with user journeys, limits and ongoing support documented.
+**Per-user release certification and handoff · R01–R26 · after S22.** End result: a reproducible release decision with user journeys, limits and ongoing support documented.
 
 **Read:** [traceability](../01-requirements.md#traceability), [matrix](../12-testing.md#desktop-matrix), [E23](../13-scenarios.md#e23), [release procedure](../14-delivery.md#release-decision-and-support).
 
-1. Check each R ID against the candidate hash, required tests and all advertised format/desktop cells. Prior evidence may be referenced only for identical artifacts and environment. Run any uncovered cross-product journeys on the frozen candidate, including a different-family host.
+1. Check R01–R26 against the candidate hash, required tests and all advertised format/desktop cells, including E07.a, E17.a and E17.b. Prior evidence may be referenced only for identical artifacts and environment. Run any uncovered cross-product journeys on the frozen candidate, including a different-family host.
 2. Validate pre/post state with independent oracles. Re-run the integrated network reversal, stale popular feed, interruption, offline use, performance soak, menu launch without manager, keyboard-only and restore paths. Review redacted diagnostics and retention costs.
 3. Walk the release/incident runbook with another operator. Triage failures and record required remediation. A candidate code change produces a new hash and requires affected feature/regression verification plus the candidate gate. Do not dismiss a failing case by shrinking the matrix.
 4. Record release notes, real compatibility table, known limits, artifact verification, pilot results, support responsibilities and go/no-go in the [release record](../14-delivery.md#release-record-template). Use only the authenticated release channel and authorized release process. Update root context to the actual decision and next maintenance action.
 
-**Gate:** E23 and all X suites. Resolve every failed requirement or mark release blocked. Only a verified artifact with real evidence can be described as released.
+**Gate:** E23 and all X suites. Resolve every failed in-scope requirement or mark release blocked. Only a verified artifact with real evidence can be described as released. [S24](05-snap.md#s24) opens the separate R27 scope decision after this gate.

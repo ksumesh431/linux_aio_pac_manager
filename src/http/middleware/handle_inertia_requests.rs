@@ -5,6 +5,7 @@ use serde::Serialize;
 
 use crate::http::middleware::desktop::manager_mode;
 use crate::services::operations::{OperationsState, visible_counts};
+use crate::services::packages::appimage::{FUSE_DEVICE, fuse_available};
 
 pub struct HandleInertiaRequests;
 
@@ -27,11 +28,17 @@ impl HandleInertiaRequests {
             .await
             .map_or("ready", |state| state.readiness());
         let (active_count, attention_count) = visible_counts().await.unwrap_or((0, 0));
+        let fuse = fuse_available(std::path::Path::new(FUSE_DEVICE));
 
         ManagerProps {
             mode,
             readiness,
-            capabilities: Vec::new(),
+            capabilities: vec![serde_json::json!({
+                "provider": "appimage",
+                "profile": "portable",
+                "available": fuse,
+                "reasonCode": if fuse { None } else { Some("missing_runtime") },
+            })],
             active_count,
             attention_count,
         }

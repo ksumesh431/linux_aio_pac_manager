@@ -76,3 +76,65 @@ async fn an_ownership_slot_allows_only_one_live_copy(app: Application) -> larave
 
     Ok(())
 }
+
+#[laravel::test]
+async fn repair_rows_are_listed_by_key_with_safe_actions(app: Application) -> laravel::Result<()> {
+    let fake = TauriFake::new();
+    let _tauri = app.swap(fake.handle());
+    let installed_key = app::services::library::generate_key();
+    let missing_key = app::services::library::generate_key();
+
+    Installation::factory()
+        .named("Clock")
+        .state({
+            let key = installed_key.clone();
+            move |installation, _| installation.public_key(key.clone())
+        })
+        .create()
+        .await?;
+    Installation::factory()
+        .named("Clock")
+        .state({
+            let key = missing_key.clone();
+            move |installation, _| {
+                installation
+                    .public_key(key.clone())
+                    .state("needs_repair".to_owned())
+                    .problem_code(Some("missing_entry".to_owned()))
+            }
+        })
+        .create()
+        .await?;
+
+    let page = app.get("/installed").await;
+    page.assert_ok()
+        .assert_inertia()
+        .component("Installed/Index")
+        .equals("installations.total", 2);
+    let rows = page
+        .assert_inertia()
+        .prop("installations.data")
+        .and_then(|rows| rows.as_array())
+        .cloned()
+        .expect("installation rows");
+    let installed = rows
+        .iter()
+        .find(|row| row["installationKey"] == installed_key)
+        .expect("installed row");
+    assert_eq!(installed["canOpen"], true);
+    assert_eq!(installed["canRemove"], true);
+    assert_eq!(installed["canCheck"], true);
+    assert_eq!(installed["canRemoveMissing"], false);
+
+    let missing = rows
+        .iter()
+        .find(|row| row["installationKey"] == missing_key)
+        .expect("repair row");
+    assert_eq!(missing["state"], "needs_repair");
+    assert_eq!(missing["problemCode"], "missing_entry");
+    assert_eq!(missing["canOpen"], false);
+    assert_eq!(missing["canRemove"], false);
+    assert_eq!(missing["canCheck"], true);
+    assert_eq!(missing["canRemoveMissing"], true);
+    Ok(())
+}

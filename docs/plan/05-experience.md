@@ -65,12 +65,19 @@ Data: a private application home is created and kept on removal
 6. **Success:** offer **Open**, **Show in folder**, **View installed**. Do not launch automatically. Removal returns focus to the next row or the empty-library action. A completed repository change links to source refresh. A failure keeps the row visible with a plain-language explanation, one corrective step and an operation reference.
 7. **Activity:** newest first; active work pinned; filter active, needs attention, finished. Show when work began, current phase and sanitized history. Completion survives navigation and restart. After interrupted work, show **Checking last operation…**, then the observed outcome. Distinguish **Check again** from **Retry** and **Repair entry**.
 
+| Input | What the user must be able to distinguish before confirming |
+|---|---|
+| `.tgz` / `.txz` | **Portable archive** with a selected executable versus **Slackware package** with release, build and guest-only installation scripts. Never ask the user to guess the format. A malformed package has no portable override. |
+| `.xbps` | **Void Linux · glibc**, full revision, local or verified repository origin, chosen dependencies and missing profile bytes. Explain a musl mismatch as an unsupported target. |
+| Snap extension | **System · all users**, publisher, channel if known, exact revision, confinement, app entry, automatic refresh and OS authorization. For missing proof, explain how to select the `.snap` and `.assert` together. Show system scope on the offer, review and installed row. |
+
 ## Installed and removal
 
 - One row per owned installation. If an application has two copies, show provider and version on **both**. Detail shows receipt origin, managed directory, physical provider location, size where measurable, scope, health, launch and removal. Only manager-owned rows have Remove. A detected external copy can be labeled **Managed elsewhere**.
 - Use `Installed/Index.tsx`, `InstallationRow`, and `RemovalTarget`. Offer Open and a clearly labeled Remove action. Dragging a row reveals the same target and highlights the exact copy, never the whole application group.
 - The review should fit without a wizard: **Remove Clock (Ubuntu)?** → **Removes this app and its launcher. Keeps your documents and settings.** Show shared/runtime retention and any exact blocked prerequisite. Primary **Remove**, secondary **Keep app**; Escape keeps it. Preserve files by default. Do not use fake OS-trash language implying the package can always be restored.
 - On `in_use`, ask the user to close that app and recheck. On externally changed files, preserve them and show why automatic removal stopped. If an entry is missing, show the verified state and offer a separate metadata-only cleanup when permitted by the [recovery contract](04-operations.md#restart-reconciliation).
+- [S25 removal](15-snap.md#launch-and-removal) uses **Remove for all users** and **Keep app**. Explain that live snap data is removed and how to restore the retained snapshot. Show snapshot verification and daemon progress separately. Do not reuse the portable promise that settings stay in place.
 
 ## Repositories
 

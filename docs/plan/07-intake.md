@@ -21,11 +21,29 @@ The entry point takes a native selection and a `Drop` or `Picker` origin. A cata
 | 1 | Flatpak bundle recognized by the native reader; `.flatpakref` or `.flatpakrepo` parsed as a bounded key file with exactly the correct section and typed fields | Descriptor can route to source review; never treat an arbitrary key file as a command. |
 | 2 | ELF family with AppImage marker at offset 8, valid compatible ELF header and corresponding filesystem layout | Ordinary ELF is unsupported; bad marker/layout is not a portable executable fallback. |
 | 3 | Debian ar with `debian-binary`, control and data members; binary RPM with native header and payload identity | Source RPMs, corrupt members and incompatible architecture are rejected. |
-| 4 | Alpine package verified as such by compatible `apk-tools` (including older multi-member format where supported) | Android ZIP/APK and unrelated gzip streams are not Alpine packages. |
-| 5 | Bounded tar scan finds Arch `.PKGINFO` and matching pacman metadata, or one AUR package base containing both `.SRCINFO` and `PKGBUILD` | Package-specific metadata reserves its family. Conflicting types, incomplete recipe or missing required fields fail closed. |
-| 6 | Generic prebuilt tar application matching the portable rules below | Reject source trees, ambiguous unsupported layouts and non-app archives. |
+| 4 | [Snap, S25](15-snap.md#local-intake): standalone SquashFS containing a valid `meta/snap.yaml` | A SquashFS signature alone is insufficient. An assertion is verification material, never an app. |
+| 5 | Alpine package verified as such by compatible `apk-tools` (including older multi-member format where supported) | Android ZIP/APK and unrelated gzip streams are not Alpine packages. |
+| 6 | Bounded tar scan finds Arch `.PKGINFO` and matching pacman metadata, or one AUR package base containing both `.SRCINFO` and `PKGBUILD`; S07.a adds the [XBPS and Slackware rules](#archive-dispatch) | Package-specific metadata reserves its family. Conflicting types, incomplete recipe or missing required fields fail closed. |
+| 7 | Generic prebuilt tar application matching the portable rules below | Reject source trees, ambiguous unsupported layouts and non-app archives. |
 
-Use the file descriptor's bytes, never filename-only MIME detection. A missing reader must not demote a known package to generic tar. Prevent generic unpack of `.pkg.tar.*`, Alpine packages or recipe snapshots. Do not rely on external `file` output or localized human-readable CLI text as a protocol.
+Use the file descriptor's bytes, never filename-only MIME detection. A missing reader must not demote a known package to generic tar. Do not rely on external `file` output or localized human-readable CLI text as a protocol.
+
+### Archive dispatch
+
+**S07.a · [fixtures](12-testing.md#fixtures) F02/F09 · [E07.a](13-scenarios.md#e07a).** This follows the S07 portable lifecycle. `.tgz` means gzip-compressed tar; `.txz` means xz-compressed tar. Both can carry a portable app or a Slackware package. A Void `.xbps` can also look like a compressed tar stream.
+
+1. Select the decoder from the staged bytes. Scan effective names and bounded metadata through the end of the archive under [file limits](11-validation.md#limits), even after finding `AppRun` or a package marker. Normalize leading `./` and PAX/GNU overrides. Check package roots **before** stripping a portable wrapper. A wrapped reserved layout is unsupported unless its own format permits it (e.g. AUR). No extraction or invocation of any package tool in this scan.
+2. Collect all family signals. Do not pick the first match. Reserve the archive as soon as a family-specific marker appears. One complete family goes to that provider; multiple families, repeated metadata, a partial pair, corrupt metadata or a failed scan never become portable. Preserve Alpine, pacman and AUR precedence. Honor path, count, size, expansion and cancellation failures distinctly.
+3. Apply the rows below to drops, picker bytes and later downloads. A specific filename or catalog provider contradicting content is `format_mismatch`; an unsupported layout or decoder is `unsupported_format`. Missing support for an otherwise recognized family is `provider_unavailable`. Never offer **Try as tar**.
+
+| Observed data, regardless of entry order | Decision |
+|---|---|
+| Root `props.plist` and `files.plist`, both regular files, with XBPS `pkgver`, `architecture` and file metadata | Reserve `xbps`. Require a matching native read at [S17.a](08-subsystems.md#void-xbps). Either marker alone, a non-XBPS `.xbps`, or malformed fields stop intake. |
+| Root `install/slack-desc`, payload under a system prefix such as `usr/` or `opt/`, and a `name-version-arch-build` basename whose name matches the description prefix | Reserve `slackware` for [S17.b](08-subsystems.md#slackware). `install/doinst.sh` and `install/douninst.sh` are optional package signals, never entry points. An orphan hook, missing description or conflicting identity blocks this subset. |
+| A package-style Slackware basename and system tree but insufficient metadata; or a SlackBuild recipe tree | Ambiguous or source-only: reject. A filename alone cannot authorize pkgtools, and an executable in the tree cannot authorize the portable path. |
+| No reserved signals, valid `Clock.tgz` / `Clock.txz` portable tree | Use [S07](#tar-applications) with the same inventory, selection, receipt and removal rules as `.tar.gz` / `.tar.xz`. Compression must agree with the declared alias. |
+
+**Revalidation.** Carry the staged SHA-256, detected family and decoder into review. Recheck before apply. If two names refer to identical portable bytes they share the existing slot. Keep previously installed copies on their recorded provider; reclassify only new inputs and uncommitted plans. At S09 also reject a signed `tar` offer containing a reserved package.
 
 ## Shared provider contract
 

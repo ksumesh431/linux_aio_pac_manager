@@ -147,6 +147,10 @@ Corresponding form body to the operation's confirmations resource:
 
 Removal review replaces download information with exact identity, retained data and affected artifacts. A source-change review uses old/new typed fields and impact. AUR adds a bounded file manifest and reviewable, escaped recipe content, never arbitrary filesystem reads. See [AUR](08-subsystems.md#aur).
 
+**Provider additions use these same resources.** S07.a reports the detected family and availability even when install is disabled. S17.a adds the native revision and libc to the guest review; S17.b adds release, build tag, script names and prerequisite status. Keep operation choices opaque. The server resolves each entry again at confirmation.
+
+After S24, project Snap scope, publisher, revision, confinement, permissions and retention summary as display fields. Require `system_snap` on both system install and removal reviews; the server checks Q11 capability and the current instance separately. Only native intake can pair an [assertion](15-snap.md#local-intake). No client-supplied daemon action, change ID, assertion bytes, local path, privilege token or system-scope switch. S26 rejects automatic selection of any Snap offer even on direct requests.
+
 ## Native bridge
 
 1. Keep `main` as the single intake window. Use `Desktop::configure_tauri` to register `Builder::on_window_event` and match `WindowEvent::DragDrop`. The pinned `tauri-runtime-wry` 2.13.0 routes `WindowContent` drops through a synthesized **window** event; child webviews use `WebviewEvent`. Check the pinned source when upgrading. Do not handle both paths for the same drop.

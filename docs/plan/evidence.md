@@ -218,3 +218,343 @@ The empty PSS result exceeds the provisional 220 MiB target. Proposed reconcilia
 **Next action:** S05 AppImage lifecycle (install, launch, remove).
 
 **Checkpoint.** The S00–S04 implementation, tests and planning docs are committed together and tagged **`s00-s04`** (no git remote exists).
+
+### S05-01 · AppImage install, launch and safe removal
+
+2026-12-12 · actor: builder agent + owner desktop session · status: **verified on M2 for the real AppImage lifecycle; several cross-cutting cells remain partial** · card: S05 · R07, R14–R16 · E05, X01 (M2), X02, X03 (partial), X05, X07 (not signed), X08.
+
+**Outcome.** A dropped/picked AppImage reaches the preview, shows a review with staged SHA-256 and native-execution warning, then installs one manager-owned copy under `apps/<key>/payload/app.AppImage` with an inventory, receipt and desktop entry. The receipt and digest are written before publication and the SQL row reaches `installed` only after an exact read-back. **Open** runs the copy directly (manager closed or open), **Show in folder** reveals `apps/<key>/`, and **Remove** reviews, withdraws the launcher and deletes only the owned copy while keeping the original and user data. The exported launcher starts the app with the manager closed.
+
+**Changed.** `src/services/packages/{mod,appimage}.rs` (read-only ELF/AppImage validation, ISO metadata/icon fallback, FUSE/noexec checks); `src/services/installations.rs` (plan/apply I1–I6, receipt/inventory/desktop entry, observe/complete, removal); `src/services/launch.rs` (verify+spawn, filtered environment, reveal, `--launch` fast path); `src/services/{library,operations,intake}.rs`; `src/http/handlers/{installations,operations,intake_installations,installation_launches,installation_reveals,removal_plans}.rs`; `src/routes/web.rs`; `src/bin/desktop.rs`; `src/http/middleware/handle_inertia_requests.rs`; frontend preview/installed/activity pages and types; `tests/{appimage,installations,installations_http}.rs`; `tests/common/`, `tests/fixtures/launch-probe(.S)`; `examples/s05_lab_install.rs`; `tests/e2e/appimage_lifecycle.py`. No new crate dependency.
+
+**G0 inputs.** Predecessor `s00-s04` (1254b89) verified. Fixtures: generated Type 2 probe image (ELF + bounded SquashFS superblock), Type 1 probe image (ELF + ISO 9660 with desktop metadata/icon), ordinary ELF, invalid layout, wrong CPU. Lab image: GTK3 `Clock Probe` built into an AppImage with appimagetool continuous and static `type2-runtime` (FUSE3), SHA-256 `2662f30a4ff3b896751bdb4824b532f7ce07e2e22baed2eb63d3a1eb2f0bbc54`; the probe fixture is `9e3c44a16a7f94e616b90d01e47866b25b0841df8589bbe20b9ec1bbf00f3f70`.
+
+**G1 behavior / G2 implementation.** `UnavailableProvider` is replaced by `AppImageProvider` in the desktop executor. Planning inspects staged bytes without executing them, re-hashes at I2, copies into a private stage, writes inventory/receipt/launcher, publishes with no-replace rename, exports the desktop entry, and completes to `installed` only after read-back. Removal plans against the SQL revision, takes the exclusive per-app lock without waiting, checks receipt/inventory/export digests, records `removing`, moves the entry to `retired/<operationKey>`, proves absence, cleans and records `removed`. Launch/reveal and removal reject preview mode and unknown/stale revisions. Per-app locks are shared for launch and exclusive for install/removal.
+
+**G3 automated checks.**
+- `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`: pass.
+- `cargo test --locked`: **57 app tests** pass (appimage 6, installations 8 + 1 ignored lab, installations_http 2, plus prior 41).
+- `npm run types:check`, `npm run check`, `npm run build`: pass.
+- Native smoke still passes: `DESKTOP_SMOKE_PASS` (Applications → Installed → Activity).
+- Covered E05 rows: Type 2 layout and Type 1 ISO metadata/icon; missing metadata/icon fallback; ordinary ELF, invalid internal layout and wrong CPU produce distinct codes; FUSE absence produces `missing_runtime` instead of a substituted run; `noexec` mount detection is table-tested and blocks planning (a real noexec data filesystem was not mounted); original mode stays `0644`, installed copy is `0500` and executable; duplicate re-install fails `already_installed`; changed staged bytes fail `input_changed` before publication; changed installed payload fails `changed_payload`; an extra payload file fails `inventory_changed` for both launch and removal; removal while a shared launch lock is held fails `in_use`; pending published state reconciles to `installed`; desktop entry validates with `desktop-file-validate`; Type 1 and Type 2 install/launch/remove paths pass.
+- HTTP tests: preview install/launch/reveal/removal routes return `404` in browser mode; desktop picker → preview → Install → review → confirm → installed → duplicate → removal operation flow passes.
+
+**G4 real use (M2/KDE Wayland).**
+- Lab install via the real provider wrote `apps/<key>/` with receipt, inventory, `launch.desktop` and export; original AppImage unchanged.
+- **Menu launch without the manager:** ran the exported `Exec` directly with the manager closed; exit 0, `gtk-launch-ran.txt` reported `argv0=/tmp/.mount_app.ApmKkMgf/usr/bin/clock-probe version=1.2.3 backend=gtk3`, proving the AppImage runtime mounted and started the GTK app. Screenshot `target/e2e/appimage-menu-launch.png`.
+- **Native UI lifecycle:** `tests/e2e/appimage_lifecycle.py` passed (`APPIMAGE_LIFECYCLE_PASS`): Installed showed the app with Open / Show in folder / Remove; Open launched the real image; Remove showed the review and then **Removed**; the owned app directory and exported entry were absent afterwards. Screenshots `target/e2e/appimage-installed.png`, `appimage-removal-review.png`, `appimage-removed.png`.
+- Final clean lab postconditions: one installation row `removed`; exactly two operations (`install` and `remove`, both `succeeded`); `apps/` and `applications/` empty; original AppImage SHA-256 unchanged.
+
+**X05 / budget.** S05 adds no crate dependency; parser work is on the executor thread and digesting is bounded by the staged file size. Binary **66,516,168 → 67,675,984 B (+1,159,816)**; frontend assets **113.1 → 119.8 KiB gzip (+6.7 KiB)**. Same-session 12-sample idle PSS after 60 s: **S04 checkpoint 331.5 MiB median/p95 → S05 286.6 MiB median/p95** (min 286.6, max 286.6, samples `293460–293472 kB`). The absolute value is above D14's proposed 232 MiB and differs from the historical 227.3/228.7 series, so it is session/WebKit-state dependent; the same-day A/B shows **no S05 idle regression**. Recheck with a fresh login session at S23. [D15](02-architecture.md#decision-record) records this.
+
+**Known gaps / not signed.**
+- Type 2 desktop metadata/icon is not parsed (no reviewed SquashFS reader); real Type 2 installs use the safe filename/generic-icon fallback. Type 1 metadata/icon is covered. The card permits fallback; do not claim Type 2 metadata.
+- Removal while the app is actually running is covered only by the service-level shared-lock `in_use` test; the native **in use** dialog belongs to S06. Abrupt install/removal interruption is covered by pending-publication reconciliation and S03 recovery tests, not a full X03 stop-before/after matrix.
+- X01 was exercised through the M2 desktop session and real menu launch, not the full four-cell matrix. X07 accessibility (Orca, keyboard-only destructive flow, scaling) is **not signed**. M1/M3/M4 and Orca remain waived-open from S01.
+- The real native picker dialog remains a separate open S04 cell; its post-selection path is covered by `TauriFake`. Hosted CI still has no remote run.
+
+**Next action:** S06 simple removal gesture, conflict and repair UX. Do not start S06 work before this record is reviewed; S05 remains the active card if any gap above is judged blocking for its gate.
+
+### S06-01 · Removal gesture, checks and repair UX
+
+2026-12-12 · actor: builder agent + owner desktop session · status: **verified on M2 for the two-copy removal gesture and Keep app; repair/interruption covered in service tests; X07 accessibility incomplete** · card: S06 · R16 · E06, X01 (M2), X02, X03 (partial), X07 (partial), X08.
+
+**Outcome.** A managed row can be removed by its button or by dragging it to a distinct Remove target (6 px threshold, pointer cancel/blur/release-outside cancels, Escape cancels, focus returns to the row button). Both paths submit the same removal-plan action for the exact installation key. The review names the copy, shows provider/preserved data, keeps **Keep app** focused as the safe action, and Escape activates it without any effect. **Check** submits a real `check` operation: exact copies record a fresh observation, a provably missing export is recreated from the intact private launcher, drift/absence/provider-unavailable are recorded as `needs_repair` without touching files, and a proved absent copy offers a separate metadata-only **Remove missing entry** review. No destructive cleanup is offered for changed or unknown state. Removal now halts before mutation when the managed tree contains any unknown/extra file.
+
+**Changed.** `src/services/installations.rs` (CheckPlan/`plan_check`/`apply_check`, removal modes, owned-tree verification, metadata-only removal, interrupted-removal complete/restore, missing-export repair); `src/services/operations.rs` (`check` kind, check planning, restore hook, unresolved-slot lookup); `src/http/handlers/{installation_checks,removal_plans,operation_cancellations,installations,operations}.rs`; `src/routes/web.rs`; `resources/js/pages/{Installed/Index,Activity/Show}.tsx`; `resources/js/types/{installation,operation}.ts`; `tests/{installations,installations_http,installed}.rs`; `tests/e2e/appimage_lifecycle.py`.
+
+**G1/G2.** The gap was a button-only removal with no check/repair projection and no protection against extra files. The new check is read-only until confirmation; a missing export is the only projection it recreates, and only when the private launcher still matches the receipt digest. Absence must be proved by observation before `missing_entry` cleanup; stale keys and changed revisions are rejected. Unknown files are preserved and block normal removal rather than being deleted.
+
+**G3 automated.**
+- `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`: pass.
+- `cargo test --locked`: **67 app tests** pass (installations 15 + 1 ignored lab, installations_http 4, installed 5, plus prior 43).
+- `npm run types:check`, `npm run check`, `npm run build`: pass.
+- Service coverage: two same-name owned slots plus an unowned lookalike — only the selected key is removed and the other copy, export, lookalike and user-data sentinel remain; old removal key cannot target a later reinstall; exact check; missing-export check/repair with digest match; mutated export records `changed_export` and refuses `missing_entry`; extra payload file fails `inventory_changed`/`extra_files`; shared-lock check fails `in_use`; foreign provider reports `provider_unavailable`; proved missing copy → `needs_repair`/`missing_entry` → metadata-only removal with user data preserved; interrupted removal restores (`interrupted_removal`) when the entry is intact or completes cleanup when absent.
+- HTTP: desktop check route reaches review and redirects a second request to the unresolved operation; preview check route returns `404`; `missing_entry` is rejected for an installed copy; repair rows expose their safe action flags by key.
+
+**G4 real use (M2/KDE Wayland).** Prepared two real AppImage copies with identical display name `ClockProbe-1.2.3` (different content) plus an unowned `apps/ffff…` lookalike. In the native UI: **Check** reviewed `exact` and completed; **Escape** on the removal review cancelled it and left the app installed; the second drag review completed removal of only the dragged key. Afterwards one installed row and its export remained, the removed key's directory/export were absent, the unowned lookalike sentinel was unchanged, post-removal focus landed on **Open library**, and Activity showed the cancelled and succeeded history. Screenshots `target/e2e/appimage-check-review.png`, `appimage-check-complete.png`, `appimage-removal-review.png`, `appimage-removed.png`, `appimage-activity-history.png`. `APPIMAGE_LIFECYCLE_PASS`.
+
+**X05 delta.** Release desktop **67,675,984 → 67,827,336 B (+151,352)**; compressed assets **119.8 → 121.5 KiB (+1.7)**; no new dependency. Idle series not re-run for this UX-only card; S05's D15 A/B remains the current budget record.
+
+**Known gaps / not signed.**
+- Native repair of a missing export and native interrupted-removal recovery were exercised only in service tests; the native session covered exact check, gesture, Escape/Keep app and two-copy removal.
+- X07: Keep app auto-focus, Escape, pointer cancellation and the button equivalent were exercised. Orca announcements, 200% zoom, high contrast/IME/RTL and the full keyboard matrix are **not signed**. M1/M3/M4 remain waived-open.
+- X03 is partial: the two sides of removal interruption are reconstructed in service tests, not by stopping the real process at each boundary.
+- Hosted CI still has no remote run.
+
+**Next action:** S07 portable tar lifecycle (bounded inspection/extraction, entry selection, common publish/launcher).
+
+### S07-01 · Portable tar lifecycle
+
+2026-12-12 · actor: builder agent + owner desktop session · status: **verified on M2 for a real gzip tar common journey; all five decoders automated; several cross-cutting cells partial** · card: S07 · R13–R16 · E07, X01 (M2), X02, X03 (partial), X05, X07 (not signed), X08.
+
+**Outcome.** A dropped/picked tar archive is inspected by content through a bounded streaming decoder (plain, gzip, xz, zstd, bzip2), one common wrapper directory is stripped, names are normalized once, unsafe/ambiguous paths fail before extraction, and a bounded inventory plus executable candidates are collected. A unique `AppRun`/desktop-mapped/top-level/binary entry is selected automatically; multiple plausible entries require an explicit revision-scoped choice, and an arbitrary typed path is rejected. Installation extracts only the inspected inventory into a private payload, verifies every byte/mode before publication, writes the receipt/inventory/launcher through the same portable publication path as AppImage, and supports launch (with the entry's working directory), check, drift detection and removal. Nested archives stay as data; no installer runs. Tar-as-pacman, tar-as-AUR and Alpine `.apk` are identified before generic tar and remain unavailable.
+
+**Changed.** `src/services/packages/archive.rs` (new); `packages/mod.rs`; `src/services/installations.rs` (TarPlan, tar planning/extraction, common `publish_portable`, provider dispatch, inventory-relative verification, working-directory launch contract, tar removal); `src/services/operations.rs` (tar plans/choices); `src/services/launch.rs`; `src/services/intake.rs` (tar/pacman/aur/apk families, marker precedence); handlers/routes for tar installs; `Activity/Show`, `Intake/Preview`, types; `tests/{archive,installations,installations_http}.rs`, `tests/common/`, `tests/e2e/appimage_lifecycle.py`, `examples/s05_lab_install.rs`; `Cargo.toml`/lock add `tar`, `flate2`, `xz2`, `zstd`, `bzip2`. The launch fast path now derives the entry and working directory from the receipt locator instead of AppImage constants.
+
+**G1/G2.** Before this card only AppImage had a provider and any tar was a generic recognized preview. Inspection and extraction now share one normalization path; extraction re-verifies the persisted inventory, rejects new/changed/early-ending entries, and publication re-verifies the staged tree before rename. Choice IDs are the candidate relative paths validated against the plan, never caller-supplied paths.
+
+**G3 automated.**
+- `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`: pass.
+- `cargo test --locked`: **82 app tests** pass (archive 10, installations 19 + 1 ignored lab, installations_http 5, plus prior 48).
+- `npm run types:check`, `npm run check`, `npm run build`, `npm run test:desktop`: pass.
+- E07 coverage: all five decoders share one install/launch/remove journey; one common wrapper; unique AppRun, desktop `Exec`, top-level and `bin/` selection; two-candidate choice with stale/arbitrary choice rejection; data-only/script-only/invalid-ELF → `no_entrypoint`; duplicate/collision, symlink/hardlink/fifo, setuid mode, oversized depth/path, traversal/absolute raw and PAX paths normalized or rejected with no escape; GNU long names round-trip; truncated stream; expansion limit; changed bytes between inspection/extraction; changed staged archive between review/apply; source-only archive publishes nothing; pacman/AUR/APK markers take precedence.
+- HTTP: picker preview reports `tar` ready; install reaches `awaiting_choice`; choice → review → confirm → installed `tar` row and payload entry.
+
+**G4 real use (M2/KDE Wayland).** The ignored `lab_all_tar_decoders_install_launch_and_remove` test installed, launched and removed the real GTK3 fixture through **plain tar, gzip, xz, zstd and bzip2** (real provider + real native process launch, 40.7 s). Real GTK3 fixture packaged as `ClockProbe-2.0.tar.gz` (wrapper `ClockProbe-2.0`, SHA-256 `0870ccbce312b8b6c9e797ad32aeb5f79ebea36c132a8186605fb08af3d0da37`). Real provider install produced `apps/<key>/payload/` with `clock-probe` `0500`, data files `0600`, `icon.png`, inventory, receipt (`provider=tar`, entry `payload/clock-probe`, workingDir `payload`) and an exported launcher. Menu launch with the manager closed exited 0 and the app reported `argv0=…/apps/<key>/payload/clock-probe version=1.2.3 backend=gtk3`. Native UI then ran Check (exact), drag → removal review, Escape/Keep app (cancelled), drag → Remove, and the Removed result; only the selected copy was removed. Screenshots `target/e2e/tar-menu-launch.png`, `tar-installed.png`, `tar-check-review.png`, `tar-check-complete.png`, `tar-removal-review.png`, `tar-removed.png`, `tar-activity-history.png`. `APPIMAGE_LIFECYCLE_PASS`.
+
+**X05 dependency/measurement.** Added `tar 0.4.46`, `flate2 1.1.11`, `xz2 0.1.7`, `zstd 0.13.6`, `bzip2 0.5.2` for streaming decoders; no archive shell command. Release desktop **67,827,336 → 68,550,128 B (+722,792)**; compressed assets **121.5 → 121.7 KiB (+0.2)**. Idle series not re-run for this provider-only card; S05/D15 remains the current budget record.
+
+**Known gaps / not signed.**
+- All five decoders now have a real GTK install/launch/remove provider run; only the native picker/drop UI path for these fixtures remains under S07.a.
+- Low-disk extraction was not simulated; expansion/size limits and early truncation are tested.
+- X03 is partial (changed/truncated inventory and staged-archive tests, not process-stop at every boundary). X07 accessibility/Orca, 200% zoom, IME/RTL remain **not signed**. M1/M3/M4 and hosted CI remain open.
+- The shared provider type is still named `AppImageProvider` although it now dispatches both portable providers; rename in a later cleanup if warranted.
+- XBPS/Slackware package metadata routing is **S07.a**, recorded separately below.
+
+**Next action:** S07.a (archive routing).
+
+### Format extension plan
+
+2026-12-12 · working tree based on `1254b89` · **documentation review only** · R13, R25–R27 · [D16–D18](02-architecture.md#decision-record). The missing-document observation in S07-01 is resolved: [S07.a](work/02-library.md#s07a) and [E07.a](13-scenarios.md#e07a) are present. This updates the plan, not the implementation results above.
+
+- [Delivery order](README.md#delivery-order): S07.a reserves package metadata before portable extraction. S17.a and S17.b add Void XBPS and Slackware to the planned per-user release. [S24–S26](work/05-snap.md) cover the separate Snap proposal. Q11 remains with the product owner; system-wide changes are not approved by this record.
+- **Checks:** compared the 30 delivery rows with the ordered work-card headings, immediate predecessors, gates and matching E sections; all matched. Checked the 27 requirement rows, local section targets, worked package names and archive cases. The README extraction commands returned the S07.a/E07.a pair. `git diff --check -- docs/plan AGENT_CONTEXT.md` passed. No app, provider or desktop test result is claimed for this documentation change.
+- **Handoff:** review [S07-01](#s07-01--portable-tar-lifecycle) against the required checks before advancing. The next planned work is the F09 archive comparison in S07.a. All six new cards remain planned.
+
+### S07.a-01 · Archive routing and portable aliases
+
+2026-12-12 · actor: builder agent · status: **verified for routing, aliases and guards; native picker/drop cell open** · card: S07.a · R13–R16, R25, R26 · E07.a, X01 (not re-run), X02, X03 (partial), X05, X07 (not signed), X08.
+
+**Outcome.** `.tgz` and `.txz` portable bundles use the S07 lifecycle; identical bytes re-presented as `.tar.gz`/`.tar.xz` share the existing ownership slot. Slackware and Void XBPS packages are recognized from complete bounded content signals before wrapper stripping or portable entry selection and are shown as unavailable, never offered the portable extractor. Half plist pairs, orphan hooks, repeated or conflicting markers, Slackware-style names with system trees but missing identity, codec/alias mismatches, truncated/over-limit scans and scan failures are rejected. A stale preview or direct request cannot make the planner reserve a portable slot.
+
+**Changed.** `src/services/packages/archive.rs` (complete bounded marker scan to `MAX_ENTRIES`, regular-file/root checks, Slackware name/description/system-tree validation, XBPS pair and nesting checks, `Incomplete` result); `src/services/intake.rs` (`.tgz`/`.txz` codec agreement, XBPS/Slackware/format-mismatch/ambiguous/unreadable families and messages); `src/services/installations.rs` (`tar_family_refusal` revalidation in plan and apply, so stale/direct package requests fail); `resources/js/pages/Intake/Preview.tsx` family labels; `tests/archive.rs`, `tests/intake.rs`, `tests/installations.rs`, `tests/installations_http.rs`; new `tests/fixtures/f09/`.
+
+**G1/G2.** S07's marker scan stopped at 2,000 entries and returned the first match, and `refine_tar` turned scan errors into `tar`. S07.a turns the scan into a bounded full pass that collects every family signal, checks package roots before wrapper stripping, and treats partial/conflicting/corrupt metadata as non-portable. The planner repeats the family decision on the staged bytes, closing the stale-preview/direct-request path even when a missing provider would otherwise leave the archive looking like a generic tar.
+
+**G3 automated.**
+- `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`: pass.
+- `cargo test --locked`: **87 app tests** pass (archive 12, installations 22 + 2 ignored lab, installations_http 6, plus prior 47); both ignored lab tests pass when run explicitly.
+- `npm run types:check`, `npm run check`, `npm run build`, `npm run test:desktop`: pass.
+- All five decoders have a real GTK install/launch/remove provider run (`lab_all_tar_decoders_install_launch_and_remove`, 40.7 s).
+- F09 fixtures (`tests/fixtures/f09/`, SHAs in its README): portable `.tgz`/`.txz` install, launch and remove; identical bytes under `.tar.gz`/`.tar.xz` fail `already_installed` with one slot; Slackware `.txz`, XBPS `.xbps`, mixed markers, half plist pair, late `.PKGINFO` after entry 2,001, wrong codec and truncated stream produce the documented family/availability/reason; picker preview marks portable ready and XBPS/Slackware/ambiguous unavailable; install action on the XBPS item creates no operation.
+- Direct planner tests cover XBPS, Slackware, late Arch marker, mixed and wrong-codec inputs under a stale portable name; all fail before a row, app directory or extraction is created.
+- Existing Alpine, Arch and AUR intake cases still report unavailable; S07 receipts/inventory/locator format is unchanged.
+
+**X05 delta.** Release desktop **68,550,128 → 68,605,712 B (+55,584)**; compressed assets **124,598 → 124,739 B (+141)**; no new dependency. Idle series not re-run for this routing-only card.
+
+**Known gaps / not signed.**
+- E07.a's native picker and file-manager drop cells were **not separately exercised**. The shared picker action and preview projection are covered with `TauriFake`; the S07 real native tar journey used the provider directly, not these F09 files. Do not mark those cells passed.
+- X01/X07 remain M2-only/not signed; X03 scan cancellation/process-stop is partial; hosted CI has no remote run.
+- No guest installation is implemented; S17.a/S17.b remain later cards.
+
+**Next action:** obtain or explicitly waive the S07.a native picker/drop cell, then start S08 source management.
+
+### S08-01 · Typed portable sources
+
+2026-12-12 · actor: builder agent + owner desktop session · status: **verified for offline drafts, reviewed changes, signed fixture validation and native add/retire; live HTTPS and migration cells open** · card: S08 · R17 · E08, X01 (M2), X02, X03 (source, partial), X04 (not exercised), X06 (fresh migration only), X07 (partial), X08.
+
+**Outcome.** A portable source is a closed typed definition `{kind, profile, label, enabled, base_url, verification, options}`. The base URL is canonicalized to HTTPS, IDNA/default-port/trailing-slash form; index paths and Ed25519 keys are bounded and normalized; the endpoint key excludes label/key/enabled and drives unique duplicate detection; the same endpoint with a different key is a trust conflict. Add/edit/disable/retire create `source_change` operations with a review diff; the executor applies revision-checked changes. Disabled drafts are stored offline as **Not verified**. Enabling fetches the signed index with a bounded timeout and origin check, verifies the Ed25519 envelope before parsing entries, checks schema/count/timestamps/entries, records `validated_sequence`/digest and only then publishes the enabled source. Invalid, expired, wrong-key, wrong-sequence and malformed indexes leave the previous row/config intact. Unmanaged sources reject edits. The repositories page lists sources with endpoint, fingerprint, state, revision and error; edit/enable/disable/retire reviews and installed app preservation are shown.
+
+**Changed.** `database/migrations/2026_12_12_020000_create_sources_table.rs`; `src/models/source.rs`; `src/services/sources.rs` (normalization, canonical endpoint, Ed25519 envelope verification, signed-index fetch, source plans/apply/observe, revision/sequence guards); `src/services/operations.rs` (source_change kind/plan/provider hooks); `src/services/installations.rs` (provider source dispatch); `src/http/handlers/repositories.rs`; routes; `Repositories/Index.tsx`, `Activity/Show.tsx`, layout/types; `tests/repositories.rs`, `tests/e2e/repositories_ui.py`, `tests/e2e/desktop_smoke.py`. Added `base64`, `ed25519-dalek`, `url`.
+
+**G1/G2.** There was no source table, typed definition or signed metadata path. The implementation keeps source changes in the existing review/journal machinery, canonicalizes before hashing or contacting the endpoint, verifies signatures before reading payload entries, and preserves the previous row when validation fails. No host package configuration or installed copy is touched.
+
+**G3 automated.**
+- `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`: pass.
+- `cargo test --locked`: **97 app tests** pass (repositories 10, plus prior 87; 2 ignored lab tests remain).
+- `npm run types:check`, `npm run check`, `npm run build`, `npm run test:desktop`: pass (desktop smoke now also checks the empty Repositories page).
+- E08 coverage: canonical HTTPS endpoint and equivalent spelling produce one endpoint key; duplicate add is rejected, same endpoint/different key is `trust_conflict`; disabled draft saves offline; signed envelope via `client::fake` adds/validates an enabled source and records sequence/entry count; invalid signature and expired envelope create no row; malformed count and duplicate entry IDs fail verification; invalid scheme/kind, oversized public key, traversal index path and label issues fail normalization; edit revision conflict returns `stale`; unmanaged source returns `not_owned`; re-enable validation failure preserves the old label/state; sequence regression returns `sequence`; disable and retire work offline; HTTP POST/PATCH/DELETE start reviewed `source_change` operations; installed rows/receipts are untouched.
+- Native M2 UI (`SOURCE_UI_PASS`): added a disabled portable draft through the real Repositories form, reviewed and applied it, saw **Not verified** on the row, opened the source details and retired it; the page returned to **No sources configured**. Screenshots `target/e2e/source-review.png`, `source-updated.png`, `source-repositories.png`, `source-retired.png`.
+
+**X05 delta.** Release desktop **68,605,712 → 69,685,056 B (+1,079,344)**; compressed assets **124,739 → 127,168 B (+2,429)** for the Ed25519/URL/base64 dependencies. Idle series not re-run for this configuration-only card.
+
+**Known gaps / not signed.**
+- The signed-index validation used `client::fake`; a real HTTPS fixture origin and redirect/transport limits were not exercised. Native enable against a live fixture is open.
+- X06: the new migration ran on fresh test databases and `migrate`; an upgrade from a pre-S08 database with retained data was not rehearsed.
+- X03 source: stale revisions and failure preservation are tested; abrupt process-stop at each source boundary is not. X04 and X07 accessibility are not signed; M1/M3/M4 and hosted CI remain open.
+
+**Next action:** review S08-01; resolve the live-HTTPS/native-enable and X06 upgrade cells or record a waiver, then S09 portable catalog.
+
+### S09-01 · Portable catalog publication
+
+2026-12-12 · actor: builder agent · status: **verified for signed catalog sync, generation swap, offline browse and exact AppImage/tar installs; icons/in-app drag/native catalog cell open** · card: S09 · R14, R17, R19 · E09, X01 (not signed), X02, X03 (partial), X04 (not exercised), X06 (fresh migration only), X07 (not signed), X08.
+
+**Outcome.** `catalog_state` and `offers` are published from the signed portable index. A `catalog_sync` operation reads the enabled source revision, fetches/verifies the envelope, inserts the complete offer generation invisibly, then atomically swaps `sources.active_generation`, clears the source error, records validation sequence/digest, bumps `catalog_state.revision` and deletes obsolete generations. Disabled/retired sources disappear immediately and bump the catalog revision. A signed empty index is allowed; lower/equal-different sequences, failed verification, changed artifacts and package-shaped tar artifacts do not replace the last good generation. Exact offers download bounded bytes, verify the signed digest, classify the bytes against the declared provider, and hand a staged file to the existing AppImage/tar install plan with source/offer provenance in the installation row and receipt. Discover lists only current-generation offers and starts `install_plans::store` for an exact offer; Repositories exposes **Refresh catalog…**.
+
+**Changed.** `database/migrations/2026_12_12_030000_create_catalog_tables.rs`; `src/models/offer.rs`; `src/services/catalog.rs` (sync plan/apply/observe, offer projection, exact offer download/classification); `src/services/sources.rs` (validated state/catalog revision; envelope entries exposed); `src/services/operations.rs` (catalog_sync, source/offer provenance); `src/services/installations.rs` (offer source fields, receipt origin, provider dispatch); handlers/routes (`catalog`, `install_plans`, repository refresh); `Catalog/Index.tsx`, `Repositories/Index.tsx`, types. No new dependency.
+
+**G3 automated.**
+- `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`: pass.
+- `cargo test --locked`: **103 app tests** pass (catalog_sync 5, catalog 3, plus prior 95; 2 ignored lab tests).
+- `npm run types:check`, `npm run check`, `npm run build`, `npm run test:desktop`: pass.
+- E09 coverage: signed generation A publishes one offer; generation B replaces it with exactly one pointer/catalog revision change; offline cached browse still lists A/B without the source; signed empty generation clears offers; lower sequence with different digest fails `stale_sequence` and preserves the current generation; disabling a source hides offers, bumps catalog revision, and blocks refresh with `source_disabled`; exact AppImage install downloads/verifies the artifact, records source/offer provenance, launches and can be removed; tar offer completes the common install/launch/remove journey; changed artifact bytes fail `artifact_changed`; a correctly hashed tar offer containing a Slackware package fails `provider_mismatch` before installation; catalog page renders current offers and the exact install-plan route is desktop-guarded.
+
+**X05 delta.** Release desktop **69,685,056 → 70,172,976 B (+487,920)**; compressed assets **127,168 → 127,848 B (+680)**; no new dependency. No large-generation memory measurement yet.
+
+**Known gaps / not signed.**
+- In-app drag-to-install and the native Discover catalog interaction were not exercised; only the button/exact route and service/HTTP paths are covered.
+- Icon ingestion/`GET /icons/{hash}` and malformed-icon fallback are not implemented; Discover uses the local text fallback only.
+- ETag/Last-Modified conditional fetch, 304 handling, catalog search/pagination and cleanup timing are deferred. Generation B was swapped only in tests, not stopped mid-insert in a real process.
+- X03/X04/X06 upgrade/X07 accessibility, M1/M3/M4 and hosted CI remain open.
+
+**Next action:** review S09-01; resolve or waive the icon/in-app-drag/native catalog and X03 large-generation cells, then S10 Flatpak.
+
+### S10-00 · Flatpak evidence gate blocked
+
+2026-12-12 · actor: builder agent · status: **blocked before implementation** · card: S10 · R06, R14–R17 · E10.
+
+**Blocked by required evidence, not by product code.** The S10 card requires a proven system `libflatpak` Rust binding with the pinned GTK/GLib graph and a signed F03 fixture remote with real app/runtime refs before the adapter is written. The current host has the Flatpak runtime and CLI but not the development binding or fixture environment.
+
+Smallest reproducible observations:
+
+```text
+$ pkg-config --modversion flatpak
+Package flatpak was not found in the pkg-config search path.
+$ ls -d /usr/include/flatpak*        # no output
+$ command -v flatpak-builder ostree  # no output
+$ flatpak --version
+Flatpak 1.18.4
+$ flatpak remotes --user             # no output (no user remote)
+$ flatpak remotes --system
+flathub
+$ flatpak list --system --runtime --columns=ref   # no runtimes installed
+```
+
+`libflatpak.so.0` exists at runtime, but there is no development header/`pkg-config` file or Rust binding cached in the project. `flatpak-builder` and the OSTree CLI are absent, and there is no signed fixture remote, runtime, app ref or bundle. `libflatpak-dev`/`flatpak-builder` would require package installation (no passwordless sudo) and a real signed fixture repository; the system `flathub` remote is not an acceptable test substitute.
+
+Per the card and gate rules, a disabled-only build, CLI wrapper or fake transaction cannot pass. No Flatpak adapter, feature flag, remote change or fixture was added, and no installed/system Flatpak state was modified. S11 must not start while S10 is blocked.
+
+**Recovery required:** provide (or authorize installation of) `libflatpak-dev` and a compatible GLib binding/toolchain, plus a disposable signed F03 user-remote fixture with a small GTK app, shared runtime, second branch, bundle and `.flatpakref`; or explicitly waive the S10 prerequisite and record the missing real evidence. Then start with the binding/version proof and transaction resolution/abort before any adapter code.
+
+**Next action:** obtain the binding and signed F03 evidence, then resume S10.
+
+### S10-01 · Flatpak prerequisites obtained
+
+2026-12-12 · actor: builder agent + owner authorization · status: **binding and signed fixture prerequisites pass; adapter implementation not started** · card: S10 · R06, R14–R17 · E10.
+
+**Environment obtained (no system-wide install needed).** `libflatpak-dev` 1.18.4 and its development dependency set were downloaded as `.deb` packages and extracted under `/tmp/aio-s10/root`; pkg-config was pointed at a rewritten `.pc` overlay, and the runtime `libflatpak.so.0`/`libostree-1.so.1` were linked from the system. The optional `flatpak` Cargo feature adds `libflatpak 0.7.0`; the default build remains dependency-free.
+
+**Binding proof (real calls).** `tests/flatpak_binding.rs` (feature `flatpak`) passed against Flatpak 1.18.4:
+
+- `Installation::new_user` opened the user installation.
+- `list_remotes` and `list_installed_refs` returned successfully.
+- `default_arch` returned `x86_64`.
+- `Transaction::for_installation` constructed successfully.
+
+The binding’s GLib/GIO 0.21 crates coexist with the application’s 0.22 stack; the adapter must keep GLib objects on its worker context.
+
+**Signed F03-style fixture built.** Under `/tmp/aio-s10/fixture`:
+
+- Generated a disposable OpenPGP key (fingerprint `DC7109D4F9279F735774EFF96FF5F3F8718C931D`) in an isolated `GNUPGHOME`.
+- Built a minimal `org.example.Platform/x86_64/master` runtime and `org.example.Clock/x86_64/master` application with `flatpak build-init`/`build-finish`/`build-export`, both signed with `flatpak build-sign`; the repository summary is signed with `build-update-repo`.
+- Added a signed **user** remote `fixture` pointing at `file:///tmp/aio-s10/fixture/repo` in isolated `XDG_DATA_HOME`/`XDG_CONFIG_HOME`.
+- `flatpak --user install fixture org.example.Clock` resolved and installed the app plus its runtime; `flatpak --user run org.example.Clock` exited 0; both were uninstalled and the user ref lists were empty afterwards.
+- Exported a `beta` branch, a `clock.flatpak` bundle and a bounded `clock.flatpakref` to cover the remaining input shapes.
+
+The fixture app is a static launch probe, not a GTK/Qt GUI, and the same-name external/system copy, shared-runtime preservation across unrelated apps, bad-signature and stopped-transaction cases are not yet assembled. E10’s real GTK/Qt visual cell remains open.
+
+**Adapter status.** No `packages/flatpak.rs` adapter, Flatpak source kind, transaction planner or launch/remove integration has been written yet. The only code changes so far are the optional feature, binding-proof test and lockfile.
+
+**Next action:** implement S10 step 2 onward against this fixture: capability, ref/commit parser, `.flatpakrepo`/`.flatpakref`/bundle review, user-remote source schema, transaction plan/apply/observe, native export/launch/remove, then E10.
+
+### S10-02 · Flatpak user-ref adapter (service level)
+
+2026-12-12 · actor: builder agent + owner authorization · status: **real binding and user-ref install/launch/remove pass; app integration pending** · card: S10 · R06, R14–R17 · E10.
+
+**Outcome.** The feature-gated `src/services/packages/flatpak.rs` adapter now provides capability, bounded full-ref parsing, `.flatpakref` parsing, user app-ref listing/observation, exact install from an already configured user remote through a `FlatpakTransaction`, exact app uninstall through a transaction, and user-scoped launch via `flatpak --user run <ref>`. It refuses runtime refs as app installs, already-installed refs, missing refs, invalid remotes and control characters. No system scope, global cleanup, runtime removal or user-data deletion is performed.
+
+**Lab evidence.** With the signed `/tmp/aio-s10/fixture` user remote and isolated `XDG_DATA_HOME`/`XDG_CONFIG_HOME`, the ignored `flatpak_lab` test:
+
+1. installed `app/org.example.Clock/x86_64/master`;
+2. observed the exact ref/commit/origin `fixture`;
+3. launched it through the user-scoped command, exit 0;
+4. removed only the app ref and observed it absent.
+
+The fixture runtime `org.example.Platform/x86_64/master` remained installed, and the user remote remained configured. Default build/test remains **103 passed**; feature clippy (`--features flatpak --all-targets`) passes with the extracted development environment. The optional feature is not in the default binary.
+
+**Still open.** The adapter is not wired into the application source schema, reviewed `source_change`/install operations, receipts, launch/reveal/check/remove handlers or UI. `.flatpakrepo` source review, `.flatpakref` new-remote review, bundle install, resolved-operation-set authorization, running-instance checks, same-name external/system lookalikes, bad-signature and stopped-transaction cases, and a real GTK/Qt fixture remain. E10 is not satisfied.
+
+**Next action:** integrate the adapter into the Flatpak source/operation lifecycle and finish E10.
+
+### S10-03 · Flatpak lifecycle integrated into the application
+
+2026-12-12 · actor: builder agent + owner authorization · status: **core lifecycle, source review, bundle/remote/HTTP paths and cancellation pass; E10 and native feature UI remain open** · card: S10 · R06, R14–R17 · E10.
+
+**Implemented.** The optional `flatpak` feature now reaches the application lifecycle, not just the adapter:
+
+- `Intent`/`Plan` carry Flatpak remote, ref and mode; install planning resolves a `no_deploy` transaction before review and records the app ref, commit, resolved refs and download/installed costs.
+- Apply re-resolves and rejects operations outside the reviewed remote/app ref, verifies the installed commit, writes a `flatpak`/`flatpak-user` receipt with a user-scope locator, and observes the exact ref/commit.
+- Launch verifies the receipt and current commit/origin, then uses the documented user-scoped `flatpak --user run` command. No second desktop entry is created; the native Flatpak export remains the only menu projection.
+- Removal verifies the exact current commit/origin, rejects running instances, removes only the app ref through an uninstall transaction, preserves the shared runtime and other refs, and retires only the manager receipt directory.
+- Check observes the ref/commit/origin and records exact, absent or drift without changing refs.
+- A Flatpak user-remote source kind (`flatpak`/`user-remote`) normalizes a reviewed `.flatpakrepo`, adds only the reviewed remote/key, and rejects an existing remote as managed elsewhere. `.flatpakref` and `.flatpakrepo` parse through `intake`; bundle, known-remote and new-remote paths submit the appropriate operation.
+- Catalog reads typed app-only offers and sizes from enabled Flatpak sources and shows them beside portable offers. Intake preview exposes a Flatpak review action; the Activity and Installed pages use the shared launch/reveal/remove/check actions.
+
+**Real lab evidence (feature `flatpak`, isolated XDG roots, signed `/tmp/aio-s10` fixture):**
+
+1. `a_signed_repo_source_adds_an_unmanaged_user_remote_and_lists_typed_offers` — reviewed source operation added the user remote, listed only `app/` offers, and cleaned up.
+2. `a_flatpak_user_ref_completes_plan_apply_check_launch_and_exact_removal` — review → apply → exact receipt/commit/origin → launch exit 0 → check → exact app removal; the shared runtime remained.
+3. `a_reviewed_local_bundle_installs_and_removes_only_its_user_ref` — bundle inspection/plan, install, exact removal, runtime commit unchanged.
+4. `cancelling_a_flatpak_review_leaves_no_ref_or_remote_change` — before/after user ref inventory identical.
+5. `the_native_intake_route_reviews_a_flatpak_bundle_before_install` — real `/file-selections` → `/intake/.../flatpak` route, review, confirm and install.
+6. `flatpak_key_files_are_bounded_and_typed` — bounded `.flatpakrepo`/`.flatpakref` parsing.
+
+**Checks.** Default gate: `fmt`, clippy `-D warnings`, **104 tests** (plus ignored lab tests), types, frontend check/build, desktop smoke. Feature gate: clippy `--features flatpak --all-targets -D warnings`, parser test and the five ignored lab tests above. A stripped default build reports `provider_unavailable` for a Flatpak source and check.
+
+**Open / not proven.** No feature-enabled native desktop run was made, so there are no Flatpak UI screenshots or real file-manager drops. The `.flatpakref` new-remote review route is implemented but not exercised end to end. Bad signature, changed commit between plan/apply, stopped transaction, same-name external/system lookalike, another-branch collision, offline cached metadata, a real GTK/Qt window, X03 stop boundaries, X06 upgrade, X07 accessibility, X01 on other desktops and hosted CI remain open. E10 is **not** satisfied and S11 must not start.
+
+**Next action:** run the feature-enabled desktop with the signed fixture, exercise bundle/known-remote/new-remote/`.flatpakrepo` journeys through the native UI and file manager, then assemble the negative and lookalike cases before claiming E10.
+
+### S10-04 · Flatpak negative, bundle, reference and native GTK cells
+
+2026-12-12 · actor: builder agent + owner authorization · status: **E10 common journeys and negative cells largely pass; file-manager drops, offline cache, mid-apply stop and X01/X07 remain open** · card: S10 · R06, R14–R17 · E10.
+
+**What now passes against the signed `/tmp/aio-s10` fixtures.**
+
+1. **Native feature-enabled journey.** Built `target/debug/desktop` with `--features flatpak`, seeded one reviewed Flatpak source after migrations, then used only the normal catalog → review → confirm → launch → Installed → removal UI. Screenshots: `target/e2e/flatpak-catalog.png`, `flatpak-review.png`, `flatpak-installed.png`, `flatpak-library.png`, `flatpak-removal-review.png`, `flatpak-removed.png`. The run asserted the exact user ref, one native Flatpak menu entry, the shared runtime before/after, and exit `FLATPAK_UI_PASS`.
+2. **Real GTK window and menu export.** Built a GTK 3 fixture with a signed `org.example.GtkPlatform` runtime (host loader/GTK closure, fonts, fontconfig, XKB, GLib schemas). The service test opened the GTK window, verified exactly one native Flatpak menu symlink, removed only the app ref and preserved the runtime. Screenshot: `target/e2e/flatpak-gtk-window.png`.
+3. **Bad signature.** Corrupting the signed summary-index content failed the plan/apply path and left no app ref.
+4. **Changed commit between review and apply.** After review, the same remote was repointed at a rebuilt app commit; apply detected the new commit, refused publication and removed the just-installed ref.
+5. **Unmanaged/external ref.** A direct user ref install was reported `managed_elsewhere` without adopting or changing it.
+6. **Another branch.** Master and beta were installed independently; removing master left beta and the shared runtime intact.
+7. **System lookalike.** A writable simulated system installation was created with `FLATPAK_SYSTEM_DIR` by copying the signed deployment out of the user installation. With only that copy present, the manager installed its own user copy, removed only that copy, and the simulated system copy remained.
+8. **New `.flatpakref` remote.** The native route started a source review for the new remote, then a second submission resumed with a fresh install plan and installed the exact ref.
+9. **`.flatpakrepo` drop.** The native route produced source review only and installed no app.
+10. **Bundle and cancellation.** The reviewed bundle installs/removes only its ref; cancelling a review left the user ref and remote inventory unchanged.
+
+11. **Offline cached offers.** A successful Flatpak offer read is written to a bounded private cache. Renaming the signed repository away makes the next read return the cached offers with a stale flag and `remote_unreachable`; the Catalog page shows the unavailable source and marks the cached rows. Test: `cached_flatpak_offers_remain_visible_when_the_remote_is_offline`.
+
+**Checks.** Default: fmt, clippy `-D warnings`, **104 tests**, frontend types/check/build, desktop smoke. Feature: clippy `--features flatpak --all-targets -D warnings`, **13 real ignored lab tests** plus the parser test, and the feature-enabled native UI journey above.
+
+**Still open.** Native Dolphin/Nautilus drops of the Flatpak files were not re-exercised (picker/native intake routes are covered); no stop while the Flatpak transaction is mid-apply (cancellation before commit and commit-set rejection are covered); X01 on M1/M3/M4, X03 full stop matrix, X05 memory series, X06 upgrade and X07 accessibility remain unsigned; hosted CI still has not run. E10 is not fully closed and S11 must not start without an owner waiver for these environment cells.
+
+**Next action:** run the real file-manager drops and remaining stop/offline/X cells when the desktop matrix and a root-owned system installation are available; otherwise record an explicit owner waiver instead of claiming E10.
+
+### S10-05 · KVM desktop matrix, native drops and root system copy
+
+2026-12-13 · actor: builder agent + owner authorization · status: **M1/M3/M4 native journeys, Nautilus/Dolphin drops and a root-owned system copy pass; human X07 sign-off, mid-apply stop, X05 series and hosted CI remain** · card: S10 · R01–R06, R14–R17 · E10, X01.
+
+**Environment.** Ubuntu 24.04.5 cloud guests on QEMU 11/KVM with `virtio-gpu-pci`, USB tablet, SSH and a QEMU monitor. Recipe and paths in [tests/e2e/vm/README.md](../../tests/e2e/vm/README.md). The feature-enabled desktop was built inside the guest with Rust 1.100.1 and the extracted Flatpak development graph; the same binary was reused in the Plasma guest.
+
+| Cell | Actual session | Result |
+|---|---|---|
+| M1 | GNOME Shell 46.0 / Mutter Wayland, `loginctl Type=wayland` | Feature-enabled catalog → review → install → launch → removal passed with screenshots in `target/e2e/vm-m1`; session text in `vm-m1/session.txt`. |
+| M3 | GNOME Shell 46.0 / Xorg 21.1.12, `Type=x11` | Same journey passed; screenshots in `vm-m3`, session text in `vm-m3/session-and-system.txt`. |
+| M4 | Plasma 5.27.12 / KWin 5.27.11 Xorg, `startplasma-x11`, `Type=x11` | Same journey passed; screenshots in `vm-m4`, session text in `vm-m4/session.txt`. |
+
+**Native file-manager drops.** Real OS drags, not synthetic DOM events:
+
+- Nautilus (M3): `clock.flatpak` → Intake **Ready to review**; `clock.flatpakref` → remote review; `fixture.flatpakrepo` → source review. Screenshots `vm-m3/drop-*.jpg`.
+- Dolphin (M4): the same three files produced bundle, remote and source review. Screenshots `vm-m4/drop-*.png`.
+- No file ran and no install began before the review.
+
+**Root-owned system copy.** The GNOME guest's `/var/lib/flatpak` contains signed `org.example.Clock`, `org.example.GtkClock` and both shared runtimes. A user-scope catalog → install → remove run left that system inventory unchanged and the user inventory empty afterwards; see `vm-m3/session-and-system.txt`.
+
+**Accessibility machine evidence.** Orca 46.1 runs in the GNOME Wayland session; AT-SPI exposes the manager frame plus the web document, navigation links, headings, form/button and links. `vm-m1/orca-accessibility.txt` and `vm-m1/a11y-tree.txt` record it. This is not a substitute for a blind-user/Orca usability sign-off.
+
+**Checks.** Default host gate unchanged: fmt, clippy, **104 tests**, frontend check/build, desktop smoke. Feature host gate: clippy and 13 real lab tests. The four desktop VMs add the native journeys above.
+
+**Still open.** A human X07 sign-off (focus order, announcements, contrast, zoom, IME, RTL), one stop while the Flatpak transaction is applying, the X05 fresh-session memory series and hosted CI (no git remote). These are the only cells I cannot honestly mark passed from this environment.
+
+**Owner waiver (2026-12-13).** The owner explicitly waived the human X07 Orca/accessibility usability sign-off for this S10 pass. Machine evidence (Orca 46.1 running, AT-SPI frame/document/links/headings/buttons, keyboard-operable controls in the UI) is recorded, but focus order, announcements, contrast, zoom, IME and RTL are **not** claimed as passed. The waiver does not cover host/CI or the other provider cells.

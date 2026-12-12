@@ -4,9 +4,9 @@
 
 ## Common adapter checklist
 
-S12–S17 each extend only one real package family or profile. Run this list within each card. Use [guest lifecycle](../08-subsystems.md#guest-lifecycle), [typed sources](../09-repositories.md#source-definitions) and [common journey](../13-scenarios.md#common-provider-journey) as shared contracts.
+S12–S17.b each extend only one real package family or profile. Run this list within each card. Use [guest lifecycle](../08-subsystems.md#guest-lifecycle), [typed sources](../09-repositories.md#source-definitions) and [common journey](../13-scenarios.md#common-provider-journey) as shared contracts.
 
-1. Record supported release and image digest, native manager version, trust evidence and a successful non-executing read of an original test package. Build F04/F05 test data and capture the exact machine-readable output. Missing runtime, wrong architecture, dependency and wrong-signature cases come first.
+1. Record supported release and image digest, native manager version, trust evidence and a successful non-executing read of an original test package. Use [F04](../12-testing.md#fixtures), plus F05 for AUR or F09 for Void/Slackware. Capture the exact machine-readable output. Missing runtime, wrong architecture, dependency and wrong-signature cases come first.
 2. Add one typed adapter/profile, inspector, validated source fields, capability check, sync-to-offers translation, exact plan, resolver comparison, apply, independent observation, entry mapping, remove/reconcile. Reuse guest runner, journal, library and UI. Do not add a new web command route or a manager-specific progress screen.
 3. Verify native queries/arguments with fakes and recorded version-pinned outputs. Use the real manager in a disposable guest and compare the native database from an independent inspection. Check that preview makes no live install and no host or unrelated profile config changes. Test from a foreign-family host.
 4. Verify local file drag and picker, repository card drag and exact Install, first-use base download, cancel, offline failure, launch of both GTK and Qt, retained documents, original digest, removal, crash and restart. Resolve any missing evidence before the next profile.
@@ -85,4 +85,30 @@ S12–S17 each extend only one real package family or profile. Run this list wit
 2. Add the typed source editor and signed catalog projection. Resolve exact version, install/verify via the profile's `apk` database, launch a musl GTK/Qt fixture on a glibc host, then remove only that image.
 3. Complete the shared checks. Compare the change list with the [family extension checklist](../08-subsystems.md#add-a-family). Record any newly discovered cross-cutting assumptions as a decision change; demonstrate no parallel router or dependency solver was required.
 
-**Gate:** E17 and recurring gate. This is the concrete proof for “other distros”. After evidence, next is [S18](04-completion.md#s18).
+**Gate:** E17 and recurring gate. This is the concrete proof for “other distros”. After evidence, next is [S17.a](#s17a).
+
+## S17.a
+
+**Void Linux XBPS · R12, R14–R17, R25 · after S17.** End result: a local `.xbps` and a signed Void offer each produce one launchable, removable guest installation on a non-Void host.
+
+**Read:** [adapter checklist](#common-adapter-checklist), [Void XBPS](../08-subsystems.md#void-xbps), [archive dispatch](../07-intake.md#archive-dispatch), [catalog pins](../09-repositories.md#catalog-sync), [E17.a](../13-scenarios.md#e17a).
+
+1. Start with F04/F09 and `tests/xbps.rs`. Capture one original package, native queries, dry-run output and signature verification against a pinned glibc profile. Show the S07.a unavailable result first. Record the difference between a local index, a signed remote, a changed `_revision` and the musl ABI.
+2. Add `src/services/packages/xbps.rs` and the `void` profile. Bind the S07.a family to its real capability. Implement bounded metadata comparison, the isolated single-file index and a dry run. Test a same-name newer remote cannot replace the local file. An unavailable guest keeps the specific reason.
+3. Extend the typed source editor, `services/sources.rs` and `services/catalog.rs` with `xbps` only. Verify the [index digest and package signatures](../09-repositories.md#void-and-slackware-verification) and pin the full version and origin of each resolved input. Display libc, revision, dependencies and any local trust acknowledgement. Recheck the approved set before apply.
+4. Install inside the S11 guest. Compare the native installed database, file owner and launch entry independently. Bind those facts to the guest receipt, launch without the UI and remove the exact derived image. Test failed hooks, stale snapshots, source disable, cancellation and interrupted publication.
+
+**Gate:** E17.a and recurring gate. Include actual signed repository and local-file evidence, with a second installed image still usable after removal. Stop if an exact version or dependency origin cannot be proved. Next is [S17.b](#s17b).
+
+## S17.b
+
+**Slackware pkgtools · R12–R17, R26 · after S17.a.** End result: the same drop target accepts Slackware `.tgz` and `.txz` packages and still installs genuine portable bundles of both suffixes.
+
+**Read:** [adapter checklist](#common-adapter-checklist), [Slackware](../08-subsystems.md#slackware), [archive dispatch](../07-intake.md#archive-dispatch), [catalog pins](../09-repositories.md#catalog-sync), [E17.b](../13-scenarios.md#e17b).
+
+1. Pin one Slackware64 base. Prepare F04/F09 samples with the same app under both compressions, a harmless post-install marker, a missing runtime and a different build. In `tests/slackware.rs` compare the package's expected tuple, log, file list and launcher to the native tools' measured behavior.
+2. Add `src/services/packages/slackware.rs` and the `slackware` profile. Reuse S07.a detection. Check the original basename, package layout, architecture and static runtime needs. Reject unproved dependencies before any installer runs. Keep portable receipts and inventories on their original path.
+3. Add the release-specific source editor and verified package-list projection. Bind release, package path, build, verification, hooks and base compatibility to review. Prove forged descriptions, an untrusted tree, a changed build or signature and another release cannot replace the selected artifact.
+4. Apply the single reviewed package with guest pkgtools. Check the installed record and actual entry from a new inspection container. Publish, launch and remove through the shared guest path. Exercise re-check after an interrupted script, changed guest identity and removal while in use.
+
+**Gate:** E17.b and recurring gate; repeat E07.a and E17.a routing with the providers enabled. Record the actual supported prerequisite set. Stop if a Slackware script runs in preview, the host changes, or a portable alias is lost. Next is [S18](04-completion.md#s18).

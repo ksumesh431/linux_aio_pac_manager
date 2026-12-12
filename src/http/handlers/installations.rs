@@ -19,11 +19,17 @@ pub struct InstallationRow {
     pub provider_location: String,
     pub retained_data_label: String,
     pub icon_url: Option<String>,
+    pub problem_code: Option<String>,
+    pub can_open: bool,
+    pub can_reveal: bool,
+    pub can_remove: bool,
+    pub can_check: bool,
+    pub can_remove_missing: bool,
 }
 
 pub async fn index() -> laravel::Result<Page> {
     let installations = Installation::query()
-        .filter(Installation::state.eq("installed"))
+        .filter(Installation::state.is_in(["installed".to_owned(), "needs_repair".to_owned()].to_vec()))
         .order_by(Installation::display_name.asc())
         .order_by(Installation::public_key.asc())
         .paginate(30)
@@ -46,6 +52,7 @@ impl From<Installation> for InstallationRow {
             source_key,
             origin_json,
             state,
+            problem_code,
             ..
         } = installation;
 
@@ -60,6 +67,9 @@ impl From<Installation> for InstallationRow {
             }
         });
 
+        let installed = state == "installed";
+        let needs_repair = state == "needs_repair";
+        let missing_entry = needs_repair && problem_code.as_deref() == Some("missing_entry");
         Self {
             location_label: format!("apps/{public_key}/"),
             provider_location: format!("{provider} · {profile}"),
@@ -74,6 +84,12 @@ impl From<Installation> for InstallationRow {
             state,
             retained_data_label: "Application data is kept on removal".to_owned(),
             icon_url: None,
+            problem_code,
+            can_open: installed,
+            can_reveal: installed,
+            can_remove: installed,
+            can_check: installed || needs_repair,
+            can_remove_missing: missing_entry,
         }
     }
 }
