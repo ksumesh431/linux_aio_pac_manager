@@ -10,6 +10,7 @@
         "build:ssr": "vp build && vp build --ssr",
         "ssr": "node bootstrap/ssr/app.js",
         "desktop": "cargo run --bin desktop",
+        "test:desktop": "cargo build --locked --bin desktop && python3 tests/e2e/desktop_smoke.py",
         "types:check": "tsc --noEmit",
         "check": "vp check",
         "check:fix": "vp check --fix"

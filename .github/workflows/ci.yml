@@ -16,27 +16,40 @@ jobs:
     rust:
         name: Rust
         runs-on: ubuntu-latest
-        services:
-            postgres:
-                image: postgres:18-alpine
-                env:
-                    POSTGRES_PASSWORD: password
-                    POSTGRES_DB: laravel
-                ports:
-                    - 5432:5432
-                options: >-
-                    --health-cmd "pg_isready -U postgres"
-                    --health-interval 5s
-                    --health-timeout 5s
-                    --health-retries 10
         env:
             CARGO_TERM_COLOR: always
             CARGO_INCREMENTAL: 0
             # Override .cargo/config.toml's shared local build-dir for rust-cache...
             CARGO_BUILD_BUILD_DIR: '{workspace-root}/target'
-            DATABASE_URL: postgres://postgres:password@127.0.0.1:5432/laravel
+            # The app uses SQLite only; tests create and migrate this disposable file.
+            DB_CONNECTION: sqlite
+            DATABASE_URL: sqlite://target/ci-test.sqlite?mode=rwc
         steps:
             - uses: actions/checkout@v7
+
+            - name: Install Linux desktop build dependencies
+              run: |
+                  sudo apt-get update
+                  sudo apt-get install -y --no-install-recommends \
+                      build-essential \
+                      pkg-config \
+                      libssl-dev \
+                      libsqlite3-dev \
+                      libglib2.0-dev \
+                      libgtk-3-dev \
+                      libsoup-3.0-dev \
+                      libjavascriptcoregtk-4.1-dev \
+                      libwebkit2gtk-4.1-dev \
+                      libayatana-appindicator3-dev \
+                      librsvg2-dev \
+                      libxdo-dev \
+                      libdbus-1-dev \
+                      libx11-dev \
+                      libxkbcommon-dev \
+                      libwayland-dev \
+                      libegl1-mesa-dev \
+                      patchelf \
+                      xdg-utils
 
             - uses: dtolnay/rust-toolchain@stable
               with:
@@ -50,10 +63,10 @@ jobs:
                   cache-on-failure: true
 
             - name: Lint
-              run: cargo clippy --all-targets -- -D warnings
+              run: cargo clippy --locked --all-targets -- -D warnings
 
             - name: Test
-              run: cargo test
+              run: cargo test --locked
 
     frontend:
         name: Frontend

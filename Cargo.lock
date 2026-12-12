@@ -3604,13 +3604,18 @@ checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
 name = "linux_aio_pac_manager"
 version = "0.1.0"
 dependencies = [
+ "getrandom 0.3.4",
  "laravel-rust",
  "laravel-rust-tauri",
  "mimalloc",
+ "rusqlite",
+ "rustix",
  "serde",
  "serde_json",
+ "sha2",
  "tauri",
  "tauri-build",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tracing",

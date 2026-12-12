@@ -2,10 +2,15 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use laravel_rust_tauri::{Desktop, TraySpec};
+use laravel_rust_tauri::{Desktop, Tauri, TraySpec};
+use tauri::{DragDropEvent, Manager, WindowEvent};
 
 fn main() {
+    let data_dir = app::services::library::desktop_data_dir().unwrap_or_else(|error| exit(error));
+    let _guard = app::services::library::prepare(&data_dir).unwrap_or_else(|error| exit(error));
+
     Desktop::new(app::configure)
+        .data_dir(data_dir)
         .title("AIO PAC Manager")
         .size(1180.0, 780.0)
         .min_size(800.0, 560.0)
@@ -17,6 +22,80 @@ fn main() {
                 .separator()
                 .quit("quit", "Quit")
         }))
+        .configure_tauri(|builder| {
+            builder.on_window_event(|window, event| {
+                if window.label() != "main" {
+                    return;
+                }
+                match event {
+                    WindowEvent::DragDrop(DragDropEvent::Enter { .. }) => {
+                        drag_overlay(window, true);
+                    }
+                    WindowEvent::DragDrop(DragDropEvent::Leave) => {
+                        drag_overlay(window, false);
+                    }
+                    WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) => {
+                        let paths = paths.clone();
+                        drag_overlay(window, false);
+                        let Ok(application) = laravel_rust_tauri::laravel_app(window.app_handle()) else {
+                            return;
+                        };
+                        tauri::async_runtime::spawn(async move {
+                            let result = application
+                                .scope(async || {
+                                    let registry = laravel::resolve::<app::services::intake::IntakeRegistry>().await?;
+                                    let tauri = laravel::resolve::<Tauri>().await?;
+                                    let data_dir = tauri.data_dir()?;
+                                    match app::services::intake::accept_paths(&registry, &data_dir, paths).await {
+                                        Ok(batch) => {
+                                            tauri.main_window().navigate(&format!("/intake/{}", batch.key))?;
+                                        }
+                                        Err(error) => {
+                                            tracing::warn!(%error, "native drop intake failed");
+                                            tauri.main_window().navigate("/intake/error")?;
+                                        }
+                                    }
+                                    Ok::<(), laravel::Error>(())
+                                })
+                                .await;
+                            if let Err(error) = result {
+                                tracing::warn!(%error, "native drop task failed");
+                            }
+                        });
+                    }
+                    _ => {}
+                }
+            })
+        })
+        .on_ready(|app, _tauri| async move {
+            let result = app
+                .scope(async || {
+                    let state = laravel::resolve::<app::services::operations::OperationsState>().await?;
+                    state.begin();
+                    let recovered = app::services::operations::recover_pending().await;
+                    state.finish(recovered.is_ok());
+                    recovered?;
+                    app::services::operations::spawn(state)?;
+                    Ok::<(), laravel::Error>(())
+                })
+                .await;
+
+            if let Err(error) = result {
+                tracing::error!(%error, "operation recovery failed");
+            }
+        })
         .run(tauri::generate_context!())
         .expect("failed to launch AIO PAC Manager desktop app");
+}
+
+fn drag_overlay(window: &tauri::Window, visible: bool) {
+    if let Some(webview) = window.app_handle().get_webview_window("main") {
+        let event = if visible { "aio:drag-enter" } else { "aio:drag-leave" };
+        let _ = webview.eval(format!("window.dispatchEvent(new Event('{event}'))"));
+    }
+}
+
+fn exit(error: app::services::library::LibraryError) -> ! {
+    eprintln!("AIO PAC Manager: {error}");
+    std::process::exit(1);
 }

@@ -1,8 +1,10 @@
+use laravel::container::Inject;
 use laravel::event::{Event, listener};
+use laravel_rust_tauri::events::AppExiting;
 
-use crate::events::ExampleEvent;
+use crate::services::operations::OperationsState;
 
 #[listener]
-pub async fn handle_example(event: Event<ExampleEvent>) {
-    tracing::info!(id = event.id, "Example event received");
+pub async fn stop_operations(_event: Event<AppExiting>, state: Inject<OperationsState>) {
+    state.stop();
 }

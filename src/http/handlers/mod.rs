@@ -1,1 +1,9 @@
-pub mod welcome;
+pub mod catalog;
+pub mod file_selections;
+pub mod installations;
+pub mod intake;
+pub mod operation_cancellations;
+pub mod operation_choices;
+pub mod operation_confirmations;
+pub mod operation_reconciliations;
+pub mod operations;

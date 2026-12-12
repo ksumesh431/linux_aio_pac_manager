@@ -1,7 +1,7 @@
 use laravel::foundation::ApplicationBuilder;
 use laravel::{Application, inertia, model};
 
-use crate::http::middleware::{HandleInertiaRequests, example_middleware};
+use crate::http::middleware::{HandleInertiaRequests, content_security_policy};
 use crate::models::User;
 use crate::routes;
 
@@ -11,6 +11,10 @@ pub fn configure() -> ApplicationBuilder {
     Application::configure()
         .with_providers(|providers| {
             providers.add(laravel_rust_tauri::TauriServiceProvider);
+        })
+        .with_services(|services| {
+            services.instance(crate::services::operations::OperationsState::default());
+            services.instance(crate::services::intake::IntakeRegistry::default());
         })
         .with_migrations(migrations())
         .with_schema(laravel::db::schema!("database/schema"))
@@ -27,7 +31,7 @@ pub fn configure() -> ApplicationBuilder {
         .with_middleware(|middleware, _| {
             middleware.web(|web| {
                 web.append(inertia::middleware(HandleInertiaRequests))
-                    .append(example_middleware);
+                    .append(content_security_policy);
             });
         })
 }

@@ -14,15 +14,22 @@ name = "app"
 members = ["crates/laravel-rust-tauri"]
 
 [dependencies]
+getrandom = "0.3"
 laravel-rust = { version = "0.3", default-features = false, features = ["database-sqlite", "inertia", "minijinja"] }
 laravel-rust-tauri = { path = "crates/laravel-rust-tauri", features = ["database-sqlite"] }
 mimalloc = "0.1"
+rusqlite = { version = "0.43", default-features = false }
+rustix = { version = "1.1", features = ["fs", "process"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.11"
 tauri = "2"
 thiserror = "2"
-tokio = { version = "1", features = ["fs", "io-util", "macros"] }
+tokio = { version = "1", features = ["fs", "io-util", "macros", "sync", "time"] }
 tracing = "0.1"
+
+[dev-dependencies]
+tempfile = "3"
 
 [build-dependencies]
 tauri-build = "2"

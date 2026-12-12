@@ -1,0 +1,181 @@
+# 02 · High-level architecture
+
+[Plan](README.md) · [Requirements](01-requirements.md) · [Low-level storage](03-storage.md) · [Execution](04-operations.md)
+
+## Existing system
+
+Inspected at `44f39cf`. These facts constrain the design. Verify versions against the lockfiles on each new implementation baseline.
+
+| Actual code | Consequence |
+|---|---|
+| [`Cargo.toml`](../../Cargo.toml), `Cargo.lock`, [`package.json`](../../package.json) | Rust 2024, minimum 1.99, library `app`, `laravel-rust` 0.3.0 with SQLite, Inertia and MiniJinja; Tauri 2.13.0. React 19, Inertia v3, strict TypeScript, Tailwind v4 and Vite Plus already exist. |
+| [`src/app.rs`](../../src/app.rs), [`src/main.rs`](../../src/main.rs), [`src/routes/web.rs`](../../src/routes/web.rs) | Shared builder, web and API groups, session model, Inertia middleware and `/up`. `/` is `Welcome`; `/api/version` is a starter endpoint. No package domain yet. `src/config/cors.rs` permits arbitrary origins on `api/*`; management belongs on protected `web` routes only. |
+| [`src/bin/desktop.rs`](../../src/bin/desktop.rs), [`tauri.conf.json`](../../tauri.conf.json) | Identifier `com.kp.aiopacmanager`, window 1180×780, minimum 800×560, menu/tray, auto-migrated `aio-pac-manager.sqlite`. Windows are created in Rust. `csp` is null and the capability currently covers `*`. No `frontendDist` is expected. |
+| [`crates/laravel-rust-tauri/VENDORED.md`](../../crates/laravel-rust-tauri/VENDORED.md), its `src/desktop.rs`, `server.rs`, `security.rs`, `provider.rs` | Vendored 0.1.1 adjusted for framework 0.3.0. One process runs a guarded ephemeral `127.0.0.1` server, bootstraps the main WebView and injects a live `Tauri`. The web command gets a detached handle. Desktop hooks exist; the vendor window-event handler does not implement intake. |
+| Its `src/storage.rs`, [`src/config/database.rs`](../../src/config/database.rs), [`build.rs`](../../build.rs) | Desktop paths and a local app key are prepared at startup. Browser SQLite defaults to `storage/app/database.sqlite`. Migrations are compiled Rust modules. Directory creation alone does not prove Laravel reads assets or writes logs at the correct packaged paths. |
+| [`resources/views/app.html`](../../resources/views/app.html), [`resources/js/app.tsx`](../../resources/js/app.tsx), [`vite.config.ts`](../../vite.config.ts) | Template uses a remote font. Desktop needs `public/build` and runtime views; it does not start Vite. `npm run check` excludes Markdown formatting. There is no installed end-to-end test script. |
+| [`src/testing.rs`](../../src/testing.rs), [`tests/`](../../tests/), [CI](../../.github/workflows/ci.yml) | Isolated DB, in-memory sessions/test stores, sync test queue; only two application smoke tests. CI declares PostgreSQL and omits explicit Linux WebView build dependencies. Capture actual results before claiming a failure or fix. |
+
+## System context
+
+The manager is a local desktop application with an embedded HTTP interface. Its only remote inputs are explicitly configured package sources, pinned runtime images and the curated directory. The user's OS is the identity boundary. There is no service account, cloud control plane, system daemon or required external queue worker.
+
+```mermaid
+flowchart LR
+  U[Linux desktop user] --> FM[Nautilus or Dolphin]
+  FM -->|native file drop| M[AIO PAC Manager]
+  U -->|search, review, install, remove| M
+  M -->|verified metadata and package downloads| R[Repositories and directory]
+  M -->|user installation| F[Flatpak]
+  M -->|optional managed guests| P[Rootless Podman]
+  M -->|portable apps and receipts| D[XDG data and SQLite]
+  M -->|launch entries and icons| X[Desktop menus]
+  X -->|launch installed app| A[GTK or Qt application]
+  A --> W[Mutter or KWin: Wayland or X11]
+```
+
+**Ownership:** the manager owns its private paths, journal, exported files it created and exact labeled provider resources it recorded. The OS owns desktop state. Flatpak owns its refs, runtimes and exports. Podman owns OCI storage. Providers are authoritative about what is installed; SQLite is authoritative about what this manager intended and owns. Disagreement requires reconciliation.
+
+## Runtime decomposition
+
+```mermaid
+flowchart TB
+  subgraph Desktop[One desktop process and system WebView]
+    N[Tauri native shell: window, picker, drops]
+    V[React + Inertia pages]
+    G[Loopback guard + web middleware + desktop gate]
+    H[Resource handlers and typed input]
+    Q[Catalog and installed read models]
+    A[Plan, confirm, cancel, reconcile actions]
+    W[Single operation executor]
+    L[Library and desktop integration]
+    P[Typed package adapters]
+    C[Source refresh, selection and search]
+    N -->|owned file handles| A
+    N -->|fixed wake-up signal| V
+    V -->|same origin| G --> H
+    H --> Q
+    H --> A
+    A -->|durable intent then notify| W
+    W --> L
+    W --> P
+    W --> C
+  end
+  Q --> DB[(SQLite)]
+  A --> DB
+  W --> DB
+  L --> FS[App data, staging, XDG exports]
+  P --> FP[System libflatpak, user scope]
+  P --> OCI[Rootless OCI runtime]
+  P --> FS
+  C --> NET[Verified sources and HTTPS]
+  C --> DB
+```
+
+The browser development entry point shares components and render handlers. It can render an empty or explicitly seeded development catalog from its own test data. It never gets the desktop executor, native intake, management routes with effects, desktop paths or live source coordinator. No `window.__TAURI__` flag, HTTP parameter or environment variable from the UI grants desktop access.
+
+## Startup and shutdown
+
+1. **Dispatch:** `src/bin/desktop.rs` accepts the normal UI invocation and, from S05, a narrowly typed `--launch <installationKey>` fast path. The latter validates a receipt and launches that exact installed app without a server, migrations or new manager window. All other management lives in the UI.
+2. **Before migrations:** resolve the per-user data directory once; pass the same absolute root through `Desktop::data_dir`. Acquire the nonblocking UI lock, verify storage and take the required consistent backup before `.auto_migrate(true)` runs. The small launcher uses the per-install lock, not the UI lock. See [layout](03-storage.md#paths).
+3. **Bind services:** keep `Desktop::new(app::configure)` and `TauriServiceProvider`. Use `.configure_laravel` and builder `with_services` for shared desktop runtime state. Install native event handling via `.configure_tauri`. Do not replace the vendored `.setup` or patch the vendor just to add an event listener.
+4. **Serve:** the vendored runner prepares paths, binds the ephemeral address, boots Laravel, applies the desktop SQLite URL, runs migrations and opens `main` through its guarded bootstrap. Preserve the guard and Laravel web session/CSRF checks. Return a response CSP for loopback pages. Packaged mode must load only built local content.
+5. **Become ready:** `.on_ready` is asynchronous and may follow the first GET. Start `initializing`; serve the read shell immediately, gate changes, reconcile pending rows and then signal `ready`. A stop or failure during recovery leaves a visible problem, not an apparently empty library. Run database work in `Application::scope` when entering from the native runtime.
+6. **Interact:** handlers accept short requests. The journal owns the queue; a single in-process task drains it. A native drop and the picker converge before classification. Source refresh never blocks a UI thread or runs on every search. Start the Podman or Flatpak work only when that feature is used.
+7. **Exit:** no reliance on a tray for recovery. Route window close and menu/tray quit through the same decision: allow idle exit, offer to wait during a non-cancellable provider commit, cancel safe stages on request. A forced session exit is handled by the journal. The vendored server's short shutdown timeout is not a durability guarantee.
+
+## End-to-end sequences
+
+```mermaid
+sequenceDiagram
+  actor User
+  participant Shell as Tauri or Inertia
+  participant Action as Domain action
+  participant DB as SQLite journal
+  participant Worker as Executor
+  participant Provider
+  participant Library as XDG library
+  User->>Shell: Drop file or click Install
+  Shell->>Action: Native file handle or catalog IDs
+  Action->>DB: Deduplicate and persist queued_plan
+  Action-->>Shell: Operation key
+  Worker->>DB: Claim planning
+  Worker->>Provider: Inspect or resolve without installing
+  Worker->>DB: Persist reviewed plan, digest, expiry
+  Shell-->>User: Source, target, sizes, trust, effects
+  User->>Shell: Confirm this revision
+  Shell->>Action: Operation key and plan stamp
+  Action->>DB: Compare and set queued_apply
+  Worker->>DB: Claim; journal intent before external effect
+  Worker->>Provider: Revalidate; apply exact plan
+  Worker->>Provider: Observe actual installed identity
+  alt Matching observation
+    Worker->>Library: Publish receipt and launcher
+    Worker->>DB: Commit installed record and success together
+    Shell-->>User: Open or Show in folder
+  else Absent, changed or uncertain
+    Worker->>DB: Record verified failure or needs_repair
+    Shell-->>User: Explain and offer bounded recovery
+  end
+```
+
+**Removal is symmetric but not a generic recursive delete.** Look up one installation → compare the receipt and current provider → show the impact → lock the copy → stop if in use → withdraw owned exports → remove that exact ref, image or private payload → verify absence → retain history and separate user data. Recheck ownership before every destructive step. [Removal details](04-operations.md#remove).
+
+**Discovery is independent of the install loop.** A refresh builds an invisible generation, verifies it and switches one pointer in a short transaction. Searches read the latest good generation without making network calls. An Install click freezes one measured offer into a plan. A source edit invalidates dependent uncommitted plans, not existing apps.
+
+## Code map
+
+Names below are proposed paths relative to the repository. Create modules only on the owning card. Prefer a single cohesive file first. Export new module roots from `src/lib.rs` and existing `mod.rs` files as needed.
+
+| Layer | Destination and responsibility | Forbidden dependency |
+|---|---|---|
+| Native composition | `src/bin/desktop.rs`, `src/services/desktop.rs`: roots, locking, event registration, executor lifetime and `--launch` dispatch | Business rules in callbacks or scripts built from user input |
+| Request boundary | `src/routes/web.rs`, `src/http/middleware/desktop.rs`, `src/http/handlers/{catalog,installations,operations,...}.rs` as listed in [contracts](06-contracts.md#routes) | Blocking I/O, arbitrary commands, package solving |
+| Use cases | `src/actions/{intake,operations,installations,repositories,catalog}.rs`: typed data, state changes, transactions | UI framework types below the handler |
+| Durable records | `database/migrations/*.rs`, `src/models/{operation,installation,source,offer}.rs`, `src/models/mod.rs` | Process spawning, serializing raw models into props |
+| Pure rules | `src/support/{package,plan,failure}.rs`: keys, discriminated plans, outcome types and validation; keep single-use types with their feature | Environment lookups, network, mutable global state |
+| Execution | `src/services/{executor,library,launch,runner}.rs`: locks, disk I/O, supervision, receipt projection and integration | Route handlers and raw request fields |
+| Providers | Start in `src/services/packages.rs`; split into `packages/{appimage,archive,flatpak,guest,apt,dnf,pacman,aur,apk}.rs` when needed. Match a closed enum; share guest code. | Executable feed definitions, an extensibility framework or second dependency solver |
+| Sources and index | `src/services/{sources,directory,catalog,selection}.rs`: typed endpoints, signatures, last-good snapshots, normalized keys and measurements | Unbounded network fan-out, mutating the library |
+| UI | `resources/js/{pages,layouts,components,types}/`, `resources/css/app.css`, `resources/views/app.html` | Paths, shell commands, private manifests, provider-specific business rules |
+| Tests | `tests/*.rs`, `tests/support/`, `tests/fixtures/`, `tests/e2e/` as needed. Match [test layers](12-testing.md#layers). | Developer home, ordinary host package database, unconditional internet |
+
+### Dependency budget
+
+At this baseline `Cargo.lock` already resolves `rusqlite` 0.43, `sha2` 0.11, `rustix` 1.1, `url` 2.5, `image` 0.25, `ring` 0.17 and `tempfile` 3.27 transitively. Prefer existing framework facilities and compatible locked versions when they meet the requirement. A transitive dependency is **not** a public application API: declare a direct dependency and its minimum features only on the card that uses it. Check for multiple SQLite `links` crates and incompatible GLib versions before changing native features. Keep test-only dependencies out of release builds.
+
+| First use | Decision guidance for the implementing agent |
+|---|---|
+| S02 | OS randomness for IDs, SHA-256 for pins, standard file locks where adequate, directory-handle operations for containment. Use the same SQLite library family for consistent online backup and read-only fast launch. |
+| S03–S05 | Use existing Tokio/runtime and Tauri hooks. Add a parser for a specific binary format only after demonstrating bounded non-executing reads. Avoid a desktop scripting bridge. |
+| S07 | Use maintained streaming tar and compression decoders, enabling only the supported codecs. Measure the binary delta; a general archive extractor with command hooks is not necessary. |
+| S08–S10 | Reuse the existing HTTP client where it can enforce limits; use a maintained Ed25519 verifier, URL parser, restricted raster decoder and system Flatpak binding. Keep trust policy in application code. |
+| S11–S17 | Prefer the installed rootless runtime and distro-native tools within pinned guest profiles. No bundled engine or daemon. A compatibility failure is a reason to disable a profile, not download a different tool at runtime. |
+| S19–S21 | Add Unicode normalization only when search needs it; test compact local matching and HTTP timing before accepting any external indexing or diagnostics service. |
+
+## Decision record
+
+These are **proposed** decisions unless explicitly marked existing. A future agent appends a dated revision if evidence changes one. Keep the original rationale and link superseding IDs; the current handoff lists only active deltas.
+
+| ID | Decision and rationale | Cost / validation trigger |
+|---|---|---|
+| D01 | Retain the existing single Rust/Tauri application, Inertia and system WebView. The starter already shares routes and typed services. | GTK-based host needs real Qt interoperability tests, not a second UI toolkit. |
+| D02 | Guard all management in the embedded desktop. Development web is preview-only. Use existing web middleware and native injection. | Test both entry points, including direct requests. Reconsider only with a separately specified remote product. |
+| D03 | One per-user SQLite journal and one executor; commit intent before external work. Wake by notification, recover by scanning durable rows. | Less parallel throughput; prevents conflicting package transactions and eliminates a separate queue worker. Revisit only if measured queue latency fails. |
+| D04 | Common real app directory and receipt; provider-specific physical storage. No relocation of a Flatpak deployment or OCI graph. | Users see both managed path and provider location. Q2 is the interpretation checkpoint. |
+| D05 | Match [APX](https://github.com/Vanilla-OS/apx) behavior with typed profiles and rootless Podman. Per-app derived images isolate uninstall and share base layers. [Distrobox](https://distrobox.it/) deliberately integrates host resources, including home, so it is not the AUR build boundary. | Optional runtime and image disk cost; prove real sockets, launch, idle cleanup, storage and supported guest versions at S11. |
+| D06 | Use system libflatpak transactions in full Linux builds, scoped to the current user. Keep remote and runtime ownership with Flatpak. | Full packages need the correct shared library. Validate GLib compatibility and runtime transaction previews before enabling. |
+| D07 | File-picker and drop paths stay in Rust. The page receives opaque keys and a fixed wake-up signal. | Must test native Linux drag event routing and the portal path lifetime; DOM file inputs alone cannot prove it. |
+| D08 | Keep catalog and search local. Combine offers only through verified mappings. Rank on demand with bounded measurements. | Some unrelated-looking duplicate rows are better than installing the wrong app. Require search and network vectors. |
+| D09 | Signed, versioned popular directory; user-edited sources remain local. Never ingest executable manager definitions. | Needs a publisher and key rotation plan. Offline cache remains useful. |
+| D10 | XDG standard directories and desktop entries; system theme, local icons, optional tray. | Requires desktop-specific certification and correct filename/Exec encoding. |
+| D11 | Use installed framework docs and fakes for request tests, isolated real files for actual file semantics, and real Linux sessions for native behavior. | A headless green check alone cannot certify an OS integration. |
+| D12 | **Proposed (S00), resolved by S01 measurement.** The starter Welcome page measured ≈346 MiB PSS. The replacement shell measures **≈219.4 MiB** settled, meeting the provisional ≤220 MiB empty target. Keep the target; no budget change. | The S00 reading was a temporary starter page, not the product shell. Re-measure when the shell gains supported pages or a provider process; gate on the measured baseline + growth cap. |
+| D13 | **Proposed (S02), superseded by D14.** The settled empty shell measured 221.2 MiB; an interim 224 MiB ceiling was proposed. | Kept for history; S03 added the journal/activity pages and moved past this ceiling. |
+| D14 | **Proposed (S03 measurement).** Active idle median **227.3 MiB**, p95 241.4 MiB (WebKit suspension lowers the tree to ~134 MiB). Use a **232 MiB median / 248 MiB p95** interim ceiling for the active multi-page shell, keep the `B0 + 40 MiB` growth cap, and re-measure at S05/S23. | The WebView dominates memory and the high/low spread is large. Do not call 220 MiB met; if growth passes the new ceiling, optimize or record another decision. Owner confirmation requested. |
+
+**Decision change format:** `YYYY-MM-DD · Dnn replaces Dxx · status · observation / alternative considered / chosen trade-off / affected R, S, E IDs / migration or rollback / evidence link`. Do not silently convert a recommendation into a fact.
+
+## Version-matched references
+
+Run `node .agents/skills/writing-laravel-rust-apps/scripts/docs-path.mjs`. At planning time this resolved to the `laravel-rust-0.3.0/docs` directory. Read `documentation.md`, then only the relevant chapters: `handlers.md`, `requests.md`, `validation.md`, `csrf.md`, `inertia.md`, `tasks.md`, `processes.md`, `migrations.md`, `database.md`, `testing.md`, `configuration.md`, `deployment.md`. Use the actual sibling migration signature `&mut Transaction<'_>` for this version. The installed docs and source take precedence over examples for other Laravel versions.

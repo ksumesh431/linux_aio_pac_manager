@@ -2,6 +2,12 @@
 
 This is a full-stack Laravel for Rust application with an Inertia + React + TypeScript + Tailwind frontend.
 
+## AIO PAC Manager — session handoff
+
+- Read [AGENT_CONTEXT.md](AGENT_CONTEXT.md) first, then [project_requirements.md](project_requirements.md) and the active card in the [delivery plan](docs/plan/README.md). Use that card's section links to limit context.
+- Work on **one card at a time**. Before advancing, record its required checks, real desktop results where applicable, and evidence in [the ledger](docs/plan/evidence.md). A failed, missing or simulated-only required result blocks advancement.
+- Update `AGENT_CONTEXT.md` as decisions, scope, progress, checks or blockers change and before each handoff, including unfinished work. Keep it short; put durable design changes in the relevant plan section and append their rationale to the decision record. Distinguish proposed, implemented and verified behavior.
+
 ## Project Layout
 
 - `src/app.rs` — Application configuration (`Application::configure()`), migrations, auth, routing, and middleware.

@@ -40,13 +40,41 @@ cargo run --bin desktop      # native Tauri window
 
 ## Verification
 
+Run from the repository root. Export the toolchain `PATH` first in a
+non-interactive shell (see `AGENTS.md`).
+
 ```bash
-cargo test
-cargo fmt
-cargo clippy --all-targets
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+npm ci                  # clean setup, or after dependency changes
 npm run types:check
 npm run check
+npm run build           # writes public/build/ used by the desktop binary
+cargo build --locked --bin desktop
 ```
+
+The Rust crate uses SQLite only. Tests default to `DB_CONNECTION=sqlite`; CI
+sets `DATABASE_URL=sqlite://target/ci-test.sqlite?mode=rwc` and does not start a
+PostgreSQL service. `for_testing` fills in a temporary `APP_KEY` when no `.env`
+exists, so CI needs no private environment file.
+
+Desktop launch check (isolated data root so personal app state is untouched):
+
+```bash
+XDG_DATA_HOME=$(mktemp -d)/data XDG_CACHE_HOME=$(mktemp -d)/cache \
+  ./target/debug/desktop
+```
+
+Record the actual session (`XDG_SESSION_TYPE`, desktop, toolkit/Qt version) with
+any native result; a headless build is not a substitute for a real window.
+
+## CI baseline (S00)
+
+`.github/workflows/ci.yml` installs the Linux Tauri prerequisites (WebKitGTK
+4.1, GTK 3, Soup 3, AppIndicator, DBus, X11/Wayland headers) and runs the Rust
+and frontend jobs against SQLite. Runner image and package names can drift;
+update the workflow when a clean runner fails to resolve them.
 
 ## Build cache
 

@@ -1,0 +1,928 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use laravel::container::Inject;
+use laravel::db;
+use laravel::model::create;
+use laravel::prelude::*;
+use laravel::task;
+use laravel::time::ToSpan;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tokio::sync::Notify;
+
+use crate::models::{Operation, OperationEvent};
+use crate::services::library::{generate_key, sha256_hex};
+
+pub const KIND_INSTALL: &str = "install";
+pub const KIND_REMOVE: &str = "remove";
+
+pub const STATE_QUEUED_PLAN: &str = "queued_plan";
+pub const STATE_PLANNING: &str = "planning";
+pub const STATE_AWAITING_CHOICE: &str = "awaiting_choice";
+pub const STATE_AWAITING_REVIEW: &str = "awaiting_review";
+pub const STATE_QUEUED_APPLY: &str = "queued_apply";
+pub const STATE_APPLYING: &str = "applying";
+pub const STATE_VERIFYING: &str = "verifying";
+pub const STATE_PUBLISHING: &str = "publishing";
+pub const STATE_NEEDS_REPAIR: &str = "needs_repair";
+pub const STATE_QUEUED_RECONCILE: &str = "queued_reconcile";
+pub const STATE_RECONCILING: &str = "reconciling";
+pub const STATE_SUCCEEDED: &str = "succeeded";
+pub const STATE_FAILED: &str = "failed";
+pub const STATE_CANCELLED: &str = "cancelled";
+
+#[derive(Debug, thiserror::Error)]
+pub enum OperationError {
+    #[error("{0}")]
+    Conflict(String),
+    #[error("{0}")]
+    Invalid(String),
+    #[error("database error: {0}")]
+    Database(String),
+    #[error(transparent)]
+    Json(#[from] serde_json::Error),
+}
+
+impl From<laravel::Error> for OperationError {
+    fn from(error: laravel::Error) -> Self {
+        Self::Database(error.to_string())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Intent {
+    pub marker: String,
+    #[serde(default)]
+    pub choices: Vec<String>,
+    #[serde(default)]
+    pub choice: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Plan {
+    pub operation_key: String,
+    pub kind: String,
+    pub marker: String,
+    #[serde(default)]
+    pub choices: Vec<String>,
+    #[serde(default)]
+    pub choice: Option<String>,
+    #[serde(default)]
+    pub required_acknowledgements: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Observation {
+    Absent,
+    Exact,
+    Different,
+    Unknown,
+}
+
+impl Observation {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Absent => "absent",
+            Self::Exact => "exact",
+            Self::Different => "different",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum Failure {
+    Known(String),
+    Unknown(String),
+}
+
+#[allow(async_fn_in_trait)]
+pub trait OperationProvider {
+    async fn apply(&self, plan: &Plan) -> Result<Observation, Failure>;
+    async fn observe(&self, plan: &Plan) -> Observation;
+}
+
+/// Used by the desktop shell until a real package provider lands.
+pub struct UnavailableProvider;
+
+impl OperationProvider for UnavailableProvider {
+    async fn apply(&self, _plan: &Plan) -> Result<Observation, Failure> {
+        Err(Failure::Known("provider_unavailable".to_owned()))
+    }
+
+    async fn observe(&self, _plan: &Plan) -> Observation {
+        Observation::Unknown
+    }
+}
+
+/// Per-application executor state and the wake/shutdown channel.
+pub struct OperationsState {
+    ready: AtomicBool,
+    repair: AtomicBool,
+    stopping: AtomicBool,
+    wake: Notify,
+}
+
+impl Default for OperationsState {
+    fn default() -> Self {
+        Self {
+            ready: AtomicBool::new(true),
+            repair: AtomicBool::new(false),
+            stopping: AtomicBool::new(false),
+            wake: Notify::new(),
+        }
+    }
+}
+
+impl OperationsState {
+    pub fn readiness(&self) -> &'static str {
+        if self.repair.load(Ordering::Acquire) {
+            "repair"
+        } else if self.ready.load(Ordering::Acquire) {
+            "ready"
+        } else {
+            "initializing"
+        }
+    }
+
+    pub fn begin(&self) {
+        self.ready.store(false, Ordering::Release);
+    }
+
+    pub fn finish(&self, ok: bool) {
+        self.repair.store(!ok, Ordering::Release);
+        self.ready.store(true, Ordering::Release);
+    }
+
+    pub fn stop(&self) {
+        self.stopping.store(true, Ordering::Release);
+        self.wake.notify_waiters();
+    }
+
+    pub fn is_stopping(&self) -> bool {
+        self.stopping.load(Ordering::Acquire)
+    }
+
+    pub fn wake(&self) {
+        self.wake.notify_one();
+    }
+
+    pub async fn wait(&self) {
+        self.wake.notified().await;
+    }
+}
+
+pub async fn submit(request_key: &str, kind: &str, label: &str, intent: Intent) -> Result<Operation, OperationError> {
+    validate_key("requestKey", request_key)?;
+    if !matches!(kind, KIND_INSTALL | KIND_REMOVE) {
+        return Err(OperationError::Invalid("unsupported operation kind".to_owned()));
+    }
+    validate_label(label)?;
+    validate_marker(&intent.marker)?;
+
+    let intent_json = serde_json::to_string(&intent)?;
+    let request_digest = sha256_hex(intent_json.as_bytes());
+
+    if let Some(existing) = Operation::query()
+        .filter(Operation::request_key.eq(request_key))
+        .first()
+        .await?
+    {
+        if existing.request_digest == request_digest {
+            return Ok(existing);
+        }
+        return Err(OperationError::Conflict(
+            "this request key belongs to a different operation".to_owned(),
+        ));
+    }
+
+    let operation = create!(Operation {
+        public_key: generate_key(),
+        request_key: request_key.to_owned(),
+        request_digest: request_digest.clone(),
+        kind: kind.to_owned(),
+        state: STATE_QUEUED_PLAN.to_owned(),
+        revision: 1,
+        phase: None,
+        cancel_requested: false,
+        installation_key: None,
+        source_key: None,
+        display_label: label.to_owned(),
+        intent_json,
+        plan_json: None,
+        plan_digest: None,
+        expires_at: None,
+        confirmed_at: None,
+        checkpoint_json: None,
+        progress_permille: None,
+        error_code: None,
+        error_detail_json: None,
+        started_at: None,
+        finished_at: None,
+    })
+    .await?;
+
+    append_event(
+        operation.id,
+        "accepted",
+        STATE_QUEUED_PLAN,
+        None,
+        json!({ "kind": kind }),
+    )
+    .await?;
+    wake_executor().await;
+    Ok(operation)
+}
+
+pub async fn confirm(
+    public_key: &str,
+    revision: i64,
+    plan_digest: &str,
+    acknowledgements: &[String],
+) -> Result<Operation, OperationError> {
+    let operation = load(public_key).await?;
+    if operation.state != STATE_AWAITING_REVIEW {
+        return Err(OperationError::Conflict(
+            "this operation is not awaiting review".to_owned(),
+        ));
+    }
+    if operation.revision != revision {
+        return Err(OperationError::Conflict("the operation changed; reload it".to_owned()));
+    }
+    if operation.plan_digest.as_deref() != Some(plan_digest) {
+        return Err(OperationError::Conflict(
+            "the reviewed plan changed; review it again".to_owned(),
+        ));
+    }
+    if operation
+        .expires_at
+        .is_some_and(|expires| expires < laravel::now().timestamp())
+    {
+        return Err(OperationError::Conflict("this plan expired; plan it again".to_owned()));
+    }
+    let plan = plan_for(&operation)?;
+    let required: std::collections::BTreeSet<&str> =
+        plan.required_acknowledgements.iter().map(String::as_str).collect();
+    let provided: std::collections::BTreeSet<&str> = acknowledgements.iter().map(String::as_str).collect();
+    if required != provided {
+        return Err(OperationError::Invalid(
+            "review and acknowledge the required plan items".to_owned(),
+        ));
+    }
+
+    let updated = db::transaction(async |_| {
+        let updated = db::query!(
+            "UPDATE operations SET state = 'queued_apply', confirmed_at = CURRENT_TIMESTAMP, revision = revision + 1, updated_at = CURRENT_TIMESTAMP \
+             WHERE public_key = {public_key} AND state = 'awaiting_review' AND revision = {revision}"
+        )
+        .update()
+        .await?;
+        if updated > 0 {
+            append_event(operation.id, "confirmed", STATE_QUEUED_APPLY, None, json!({})).await?;
+        }
+        Ok::<u64, laravel::Error>(updated)
+    })
+    .await?;
+    if updated == 0 {
+        return Err(OperationError::Conflict("the operation changed; reload it".to_owned()));
+    }
+    wake_executor().await;
+    load(public_key).await
+}
+
+pub async fn choose(public_key: &str, revision: i64, choice_id: &str) -> Result<Operation, OperationError> {
+    let operation = load(public_key).await?;
+    if operation.state != STATE_AWAITING_CHOICE {
+        return Err(OperationError::Conflict(
+            "this operation is not awaiting a choice".to_owned(),
+        ));
+    }
+    if operation.revision != revision {
+        return Err(OperationError::Conflict("the operation changed; reload it".to_owned()));
+    }
+    let plan: Plan = serde_json::from_str(
+        operation
+            .plan_json
+            .as_deref()
+            .ok_or_else(|| OperationError::Invalid("the operation has no choices".to_owned()))?,
+    )?;
+    if !plan.choices.iter().any(|choice| choice == choice_id) {
+        return Err(OperationError::Invalid("unknown choice".to_owned()));
+    }
+
+    let checkpoint = serde_json::to_string(&json!({ "choice": choice_id }))?;
+    let updated = db::query!(
+        "UPDATE operations SET state = 'queued_plan', plan_json = NULL, plan_digest = NULL, expires_at = NULL, checkpoint_json = {checkpoint}, revision = revision + 1, updated_at = CURRENT_TIMESTAMP \
+         WHERE public_key = {public_key} AND state = 'awaiting_choice' AND revision = {revision}"
+    )
+    .update()
+    .await?;
+    if updated == 0 {
+        return Err(OperationError::Conflict("the operation changed; reload it".to_owned()));
+    }
+    append_event(
+        operation.id,
+        "choice_selected",
+        STATE_QUEUED_PLAN,
+        None,
+        json!({ "choice": choice_id }),
+    )
+    .await?;
+    wake_executor().await;
+    load(public_key).await
+}
+
+pub async fn cancel(public_key: &str, revision: i64) -> Result<Operation, OperationError> {
+    let operation = load(public_key).await?;
+    if is_terminal(&operation.state) {
+        return Err(OperationError::Conflict("this operation already finished".to_owned()));
+    }
+    if operation.revision != revision {
+        return Err(OperationError::Conflict("the operation changed; reload it".to_owned()));
+    }
+
+    if matches!(
+        operation.state.as_str(),
+        STATE_APPLYING | STATE_VERIFYING | STATE_PUBLISHING | STATE_RECONCILING
+    ) {
+        db::query!("UPDATE operations SET cancel_requested = TRUE, revision = revision + 1, updated_at = CURRENT_TIMESTAMP WHERE public_key = {public_key}")
+            .update()
+            .await?;
+        append_event(
+            operation.id,
+            "cancel_requested",
+            &operation.state,
+            operation.phase.as_deref(),
+            json!({}),
+        )
+        .await?;
+        return load(public_key).await;
+    }
+
+    let updated = db::transaction(async |_| {
+        let updated = db::query!(
+            "UPDATE operations SET state = 'cancelled', phase = NULL, finished_at = CURRENT_TIMESTAMP, revision = revision + 1, updated_at = CURRENT_TIMESTAMP \
+             WHERE public_key = {public_key} AND revision = {revision} AND state NOT IN ('succeeded','failed','cancelled')"
+        )
+        .update()
+        .await?;
+        if updated > 0 {
+            append_event(operation.id, "cancelled", STATE_CANCELLED, None, json!({})).await?;
+        }
+        Ok::<u64, laravel::Error>(updated)
+    })
+    .await?;
+    if updated == 0 {
+        return Err(OperationError::Conflict("the operation changed; reload it".to_owned()));
+    }
+    wake_executor().await;
+    load(public_key).await
+}
+
+pub async fn reconcile(public_key: &str, revision: i64) -> Result<Operation, OperationError> {
+    let operation = load(public_key).await?;
+    if operation.state != STATE_NEEDS_REPAIR {
+        return Err(OperationError::Conflict(
+            "this operation does not need a check".to_owned(),
+        ));
+    }
+    if operation.revision != revision {
+        return Err(OperationError::Conflict("the operation changed; reload it".to_owned()));
+    }
+
+    let updated = db::query!(
+        "UPDATE operations SET state = 'queued_reconcile', revision = revision + 1, updated_at = CURRENT_TIMESTAMP \
+         WHERE public_key = {public_key} AND state = 'needs_repair' AND revision = {revision}"
+    )
+    .update()
+    .await?;
+    if updated == 0 {
+        return Err(OperationError::Conflict("the operation changed; reload it".to_owned()));
+    }
+    append_event(
+        operation.id,
+        "reconcile_requested",
+        STATE_QUEUED_RECONCILE,
+        Some("reconcile"),
+        json!({}),
+    )
+    .await?;
+    wake_executor().await;
+    load(public_key).await
+}
+
+pub async fn run_until_idle<P: OperationProvider>(provider: &P, max_steps: usize) -> Result<bool, OperationError> {
+    let mut worked = false;
+    for _ in 0..max_steps {
+        if !run_once(provider).await? {
+            break;
+        }
+        worked = true;
+    }
+    Ok(worked)
+}
+
+pub async fn run_once<P: OperationProvider>(provider: &P) -> Result<bool, OperationError> {
+    if let Some(operation) = first_in_state(STATE_QUEUED_APPLY).await? {
+        apply_operation(operation, provider).await?;
+        return Ok(true);
+    }
+    if let Some(operation) = first_in_state(STATE_QUEUED_RECONCILE).await? {
+        reconcile_operation(operation, provider).await?;
+        return Ok(true);
+    }
+    if let Some(operation) = first_in_state(STATE_QUEUED_PLAN).await? {
+        plan_operation(operation).await?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+pub fn spawn(state: Inject<OperationsState>) -> laravel::Result<()> {
+    task::background(async move {
+        loop {
+            if state.is_stopping() {
+                break;
+            }
+            let notified = state.wake.notified();
+            tokio::pin!(notified);
+            let worked = run_until_idle(&UnavailableProvider, 16).await.unwrap_or(false);
+            if !worked {
+                notified.await;
+            }
+        }
+        Ok(())
+    })
+}
+
+pub async fn recover_pending() -> Result<(), OperationError> {
+    for operation in Operation::query()
+        .filter(Operation::state.eq(STATE_PLANNING))
+        .get()
+        .await?
+    {
+        transition(
+            &operation,
+            STATE_PLANNING,
+            STATE_QUEUED_PLAN,
+            None,
+            "recovered_before_effect",
+            json!({}),
+        )
+        .await?;
+    }
+
+    for operation in Operation::query()
+        .filter(Operation::state.eq(STATE_QUEUED_APPLY))
+        .get()
+        .await?
+    {
+        let public_key = operation.public_key.clone();
+        let updated = db::query!(
+            "UPDATE operations SET state = 'queued_plan', plan_json = NULL, plan_digest = NULL, expires_at = NULL, confirmed_at = NULL, phase = NULL, revision = revision + 1, updated_at = CURRENT_TIMESTAMP \
+             WHERE public_key = {public_key} AND state = 'queued_apply'"
+        )
+        .update()
+        .await?;
+        if updated > 0 {
+            append_event(
+                operation.id,
+                "approval_cleared",
+                STATE_QUEUED_PLAN,
+                None,
+                json!({ "reason": "restart" }),
+            )
+            .await?;
+        }
+    }
+
+    for state in [STATE_APPLYING, STATE_VERIFYING, STATE_PUBLISHING, STATE_RECONCILING] {
+        for operation in Operation::query().filter(Operation::state.eq(state)).get().await? {
+            transition(
+                &operation,
+                state,
+                STATE_NEEDS_REPAIR,
+                Some("reconcile"),
+                "recovered_uncertain",
+                json!({ "from": state }),
+            )
+            .await?;
+        }
+    }
+
+    Ok(())
+}
+
+async fn plan_operation(operation: Operation) -> Result<(), OperationError> {
+    if !transition(
+        &operation,
+        STATE_QUEUED_PLAN,
+        STATE_PLANNING,
+        Some("inspect"),
+        "planning",
+        json!({}),
+    )
+    .await?
+    {
+        return Ok(());
+    }
+    let operation = load(&operation.public_key).await?;
+    let intent: Intent = serde_json::from_str(&operation.intent_json)?;
+    let selected = operation
+        .checkpoint_json
+        .as_deref()
+        .and_then(|checkpoint| serde_json::from_str::<Value>(checkpoint).ok())
+        .and_then(|checkpoint| {
+            checkpoint
+                .get("choice")
+                .and_then(|choice| choice.as_str())
+                .map(str::to_owned)
+        });
+
+    if !intent.choices.is_empty() && selected.is_none() {
+        let plan = Plan {
+            operation_key: operation.public_key.clone(),
+            kind: operation.kind.clone(),
+            marker: intent.marker,
+            choices: intent.choices,
+            choice: None,
+            required_acknowledgements: Vec::new(),
+        };
+        let plan_json = serde_json::to_string(&plan)?;
+        let public_key = operation.public_key.clone();
+        let updated = db::query!(
+            "UPDATE operations SET state = 'awaiting_choice', plan_json = {plan_json}, plan_digest = NULL, expires_at = NULL, revision = revision + 1, updated_at = CURRENT_TIMESTAMP \
+             WHERE public_key = {public_key} AND state = 'planning'"
+        )
+        .update()
+        .await?;
+        if updated > 0 {
+            append_event(
+                operation.id,
+                "choice_required",
+                STATE_AWAITING_CHOICE,
+                Some("inspect"),
+                json!({}),
+            )
+            .await?;
+        }
+        return Ok(());
+    }
+
+    let plan = Plan {
+        operation_key: operation.public_key.clone(),
+        kind: operation.kind.clone(),
+        marker: intent.marker,
+        choices: intent.choices,
+        choice: selected,
+        required_acknowledgements: Vec::new(),
+    };
+    let plan_json = serde_json::to_string(&plan)?;
+    let digest = sha256_hex(plan_json.as_bytes());
+    let expires = laravel::now().plus(15.minutes()).timestamp();
+    let public_key = operation.public_key.clone();
+    let updated = db::query!(
+        "UPDATE operations SET state = 'awaiting_review', plan_json = {plan_json}, plan_digest = {digest}, expires_at = {expires}, phase = NULL, revision = revision + 1, updated_at = CURRENT_TIMESTAMP \
+         WHERE public_key = {public_key} AND state = 'planning'"
+    )
+    .update()
+    .await?;
+    if updated > 0 {
+        append_event(
+            operation.id,
+            "planned",
+            STATE_AWAITING_REVIEW,
+            None,
+            json!({ "digest": digest }),
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+async fn apply_operation<P: OperationProvider>(operation: Operation, provider: &P) -> Result<(), OperationError> {
+    if !transition(
+        &operation,
+        STATE_QUEUED_APPLY,
+        STATE_APPLYING,
+        Some("provider"),
+        "applying",
+        json!({}),
+    )
+    .await?
+    {
+        return Ok(());
+    }
+    let operation = load(&operation.public_key).await?;
+    if operation.cancel_requested {
+        finish(
+            &operation,
+            STATE_CANCELLED,
+            None,
+            None,
+            json!({ "reason": "cancelled_before_effect" }),
+        )
+        .await?;
+        return Ok(());
+    }
+    let plan = plan_for(&operation)?;
+
+    match provider.apply(&plan).await {
+        Ok(observation) => {
+            if !transition(
+                &operation,
+                STATE_APPLYING,
+                STATE_VERIFYING,
+                Some("verify"),
+                "provider_returned",
+                json!({ "observation": observation.as_str() }),
+            )
+            .await?
+            {
+                return Ok(());
+            }
+            let operation = load(&operation.public_key).await?;
+            let observed = provider.observe(&plan).await;
+            if agrees(&operation.kind, observation) && agrees(&operation.kind, observed) {
+                transition(
+                    &operation,
+                    STATE_VERIFYING,
+                    STATE_PUBLISHING,
+                    Some("publish"),
+                    "verified",
+                    json!({ "observation": observed.as_str() }),
+                )
+                .await?;
+                let operation = load(&operation.public_key).await?;
+                finish(
+                    &operation,
+                    STATE_SUCCEEDED,
+                    None,
+                    Some(1000),
+                    json!({ "observation": observed.as_str() }),
+                )
+                .await?;
+            } else {
+                transition(
+                    &operation,
+                    STATE_VERIFYING,
+                    STATE_NEEDS_REPAIR,
+                    Some("reconcile"),
+                    "observation_mismatch",
+                    json!({ "observation": observed.as_str() }),
+                )
+                .await?;
+            }
+        }
+        Err(Failure::Known(code)) => {
+            finish(&operation, STATE_FAILED, Some(&code), None, json!({ "failure": code })).await?;
+        }
+        Err(Failure::Unknown(reason)) => {
+            transition(
+                &operation,
+                STATE_APPLYING,
+                STATE_NEEDS_REPAIR,
+                Some("reconcile"),
+                "provider_uncertain",
+                json!({ "reason": reason }),
+            )
+            .await?;
+        }
+    }
+    Ok(())
+}
+
+async fn reconcile_operation<P: OperationProvider>(operation: Operation, provider: &P) -> Result<(), OperationError> {
+    if !transition(
+        &operation,
+        STATE_QUEUED_RECONCILE,
+        STATE_RECONCILING,
+        Some("reconcile"),
+        "reconciling",
+        json!({}),
+    )
+    .await?
+    {
+        return Ok(());
+    }
+    let operation = load(&operation.public_key).await?;
+    let plan = plan_for(&operation)?;
+    let observed = provider.observe(&plan).await;
+    if agrees(&operation.kind, observed) {
+        finish(
+            &operation,
+            STATE_SUCCEEDED,
+            None,
+            Some(1000),
+            json!({ "observation": observed.as_str(), "reconciled": true }),
+        )
+        .await?;
+    } else if observed == Observation::Absent && operation.kind == KIND_INSTALL {
+        finish(
+            &operation,
+            STATE_FAILED,
+            Some("provider_reported_absent"),
+            None,
+            json!({ "observation": observed.as_str() }),
+        )
+        .await?;
+    } else {
+        transition(
+            &operation,
+            STATE_RECONCILING,
+            STATE_NEEDS_REPAIR,
+            Some("reconcile"),
+            "reconcile_unresolved",
+            json!({ "observation": observed.as_str() }),
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+fn agrees(kind: &str, observation: Observation) -> bool {
+    match kind {
+        KIND_INSTALL => observation == Observation::Exact,
+        KIND_REMOVE => observation == Observation::Absent,
+        _ => false,
+    }
+}
+
+async fn finish(
+    operation: &Operation,
+    state: &str,
+    error: Option<&str>,
+    progress: Option<i64>,
+    checkpoint: Value,
+) -> Result<(), OperationError> {
+    let public_key = operation.public_key.clone();
+    let checkpoint = serde_json::to_string(&checkpoint)?;
+    db::transaction(async |_| {
+        db::query!(
+            "UPDATE operations SET state = {state}, phase = NULL, error_code = {error}, progress_permille = {progress}, checkpoint_json = {checkpoint}, finished_at = CURRENT_TIMESTAMP, revision = revision + 1, updated_at = CURRENT_TIMESTAMP \
+             WHERE public_key = {public_key}"
+        )
+        .update()
+        .await?;
+        append_event(operation.id, state, state, None, json!({})).await?;
+        Ok::<(), laravel::Error>(())
+    })
+    .await?;
+    Ok(())
+}
+
+async fn transition(
+    operation: &Operation,
+    from: &str,
+    to: &str,
+    phase: Option<&str>,
+    event: &str,
+    data: Value,
+) -> Result<bool, OperationError> {
+    let public_key = operation.public_key.clone();
+    let revision = operation.revision;
+    let phase = phase.map(str::to_owned);
+    let updated = db::transaction(async |_| {
+        let updated = db::query!(
+            "UPDATE operations SET state = {to}, phase = {phase}, revision = revision + 1, updated_at = CURRENT_TIMESTAMP \
+             WHERE public_key = {public_key} AND state = {from} AND revision = {revision}"
+        )
+        .update()
+        .await?;
+        if updated > 0 {
+            append_event(operation.id, event, to, phase.as_deref(), data).await?;
+        }
+        Ok::<u64, laravel::Error>(updated)
+    })
+    .await?;
+    Ok(updated > 0)
+}
+
+async fn append_event(
+    operation_id: u64,
+    event: &str,
+    state: &str,
+    phase: Option<&str>,
+    data: Value,
+) -> Result<(), OperationError> {
+    let seq = OperationEvent::query()
+        .filter(OperationEvent::operation_id.eq(operation_id))
+        .count()
+        .await? as i64
+        + 1;
+    let data_json = serde_json::to_string(&data)?;
+    let phase = phase.map(str::to_owned);
+    create!(OperationEvent {
+        operation_id,
+        seq,
+        event: event.to_owned(),
+        state: state.to_owned(),
+        phase,
+        data_json: Some(data_json),
+        recorded_at: laravel::now(),
+    })
+    .await?;
+    Ok(())
+}
+
+async fn first_in_state(state: &str) -> Result<Option<Operation>, OperationError> {
+    Ok(Operation::query()
+        .filter(Operation::state.eq(state))
+        .order_by(Operation::created_at.asc())
+        .order_by(Operation::id.asc())
+        .first()
+        .await?)
+}
+
+async fn load(public_key: &str) -> Result<Operation, OperationError> {
+    Operation::query()
+        .filter(Operation::public_key.eq(public_key))
+        .first()
+        .await?
+        .ok_or_else(|| OperationError::Invalid("unknown operation".to_owned()))
+}
+
+fn plan_for(operation: &Operation) -> Result<Plan, OperationError> {
+    let plan_json = operation
+        .plan_json
+        .as_deref()
+        .ok_or_else(|| OperationError::Invalid("the operation has no plan".to_owned()))?;
+    Ok(serde_json::from_str(plan_json)?)
+}
+
+fn is_terminal(state: &str) -> bool {
+    matches!(state, STATE_SUCCEEDED | STATE_FAILED | STATE_CANCELLED)
+}
+
+fn validate_key(name: &str, value: &str) -> Result<(), OperationError> {
+    if value.len() != 32
+        || !value
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+    {
+        return Err(OperationError::Invalid(format!(
+            "{name} must be a 32-character lowercase key"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_label(value: &str) -> Result<(), OperationError> {
+    if value.trim().is_empty() || value.chars().count() > 96 || value.chars().any(char::is_control) {
+        return Err(OperationError::Invalid(
+            "the operation label is empty or too long".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_marker(value: &str) -> Result<(), OperationError> {
+    if value.is_empty()
+        || value.len() > 64
+        || !value
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.'))
+    {
+        return Err(OperationError::Invalid(
+            "the marker must be a simple file name".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+async fn wake_executor() {
+    if let Ok(state) = laravel::resolve::<OperationsState>().await {
+        state.wake();
+    }
+}
+
+pub async fn visible_counts() -> Result<(u64, u64), OperationError> {
+    let active = Operation::query()
+        .filter(
+            Operation::state.is_in(
+                [
+                    STATE_QUEUED_PLAN,
+                    STATE_PLANNING,
+                    STATE_AWAITING_CHOICE,
+                    STATE_AWAITING_REVIEW,
+                    STATE_QUEUED_APPLY,
+                    STATE_APPLYING,
+                    STATE_VERIFYING,
+                    STATE_PUBLISHING,
+                    STATE_QUEUED_RECONCILE,
+                    STATE_RECONCILING,
+                ]
+                .map(str::to_owned)
+                .to_vec(),
+            ),
+        )
+        .count()
+        .await?;
+    let attention = Operation::query()
+        .filter(Operation::state.eq(STATE_NEEDS_REPAIR))
+        .count()
+        .await?;
+    Ok((active, attention))
+}
