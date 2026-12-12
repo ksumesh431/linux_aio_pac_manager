@@ -1,0 +1,17 @@
+# Vendored: laravel-rust-tauri
+
+Upstream: https://github.com/n7olkachev/laravel-rust-tauri (crate `laravel-rust-tauri` 0.1.1, MIT).
+
+Why it is vendored instead of pulled from crates.io:
+
+- The published crate declares `laravel-rust = "0.1.4"`, which resolves to `0.1.x`.
+  This application uses `laravel-rust = "0.3"`, and two different `laravel-rust`
+  versions in one binary are incompatible (different `ServiceProvider`, `Inject`,
+  `Router` traits/types).
+- The only change from the published crate is the `laravel-rust` requirement in
+  `Cargo.toml` (`[dependencies]` and `[dev-dependencies]`): `0.1.4` -> `0.3.0`.
+- The crate compiles unmodified against `laravel-rust` 0.3.0 (`cargo check --lib`
+  and the desktop binary both build), so no source patches were needed.
+
+When upstream publishes a release that depends on `laravel-rust` 0.3, switch
+`Cargo.toml` back to `laravel-rust-tauri = "0.1"` and delete this directory.

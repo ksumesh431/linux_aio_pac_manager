@@ -1,0 +1,18 @@
+{
+    "$schema": "https://schema.tauri.app/config/2",
+    "productName": "AIO PAC Manager",
+    "version": "0.1.0",
+    "identifier": "com.kp.aiopacmanager",
+    "build": {},
+    "app": {
+        "windows": [],
+        "security": {
+            "csp": null
+        }
+    },
+    "bundle": {
+        "active": true,
+        "targets": "all",
+        "icon": ["icons/icon.png", "icons/icon.ico"]
+    }
+}

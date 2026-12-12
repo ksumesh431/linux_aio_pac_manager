@@ -4,23 +4,28 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.99"
 publish = false
+default-run = "linux_aio_pac_manager"
 
 # Keep `app` as the library name when renaming the package.
 [lib]
 name = "app"
 
+[workspace]
+members = ["crates/laravel-rust-tauri"]
+
 [dependencies]
-laravel-rust = { version = "0.3", default-features = false, features = [
-    "database-sqlite",
-    "inertia",
-    "minijinja",
-] }
+laravel-rust = { version = "0.3", default-features = false, features = ["database-sqlite", "inertia", "minijinja"] }
+laravel-rust-tauri = { path = "crates/laravel-rust-tauri", features = ["database-sqlite"] }
 mimalloc = "0.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+tauri = "2"
 thiserror = "2"
 tokio = { version = "1", features = ["fs", "io-util", "macros"] }
 tracing = "0.1"
+
+[build-dependencies]
+tauri-build = "2"
 
 # Line tables keep panic and backtrace locations while making builds faster and binaries smaller.
 [profile.dev]

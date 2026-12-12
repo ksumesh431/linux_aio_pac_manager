@@ -15,16 +15,38 @@ This is a full-stack Laravel for Rust application with an Inertia + React + Type
 - `database/migrations/` — SQL migrations.
 - `resources/js/pages/` — Inertia React page components.
 - `tests/` — Feature and direct component tests (`#[laravel::test]`).
+- `src/bin/desktop.rs` — Tauri v2 desktop entry point; `tauri.conf.json`, `capabilities/`, and `icons/` configure the native shell.
+- `crates/laravel-rust-tauri` — vendored `laravel-rust-tauri` crate (see its `VENDORED.md`); it makes the same handlers run inside a native window.
+
+## Desktop (Tauri)
+
+The app is one codebase with two entry points: `src/main.rs` runs a normal web
+server, `src/bin/desktop.rs` runs the same routes in a native Tauri v2 window
+(OS WebView, SQLite in the app-data directory, tray + menu bar). Native features
+are injected with `Inject<Tauri>` in handlers and covered in tests with
+`TauriFake`. Run `cargo run --bin desktop` for the native app and
+`laravel dev` for the browser workflow.
 
 ## Commands
 
 - Run tests: `cargo test` (filter by name, e.g. `cargo test posts`)
 - Run app commands: `laravel <command>` (e.g. `laravel route:list`, `laravel list`, `laravel migrate`), or `cargo run -- <command>` if the `laravel` CLI is not installed
+- Run the native desktop app: `cargo run --bin desktop` (or `npm run desktop`)
 - Lint Rust: `cargo clippy --all-targets`
 - Format Rust: `cargo fmt`
 - Typecheck frontend: `npm run types:check`
 - Lint/format frontend: `npm run check` / `npm run check:fix`
-- Build frontend assets: `npm run build` (or `npm run build:ssr` for SSR)
+- Build frontend assets: `npm run build` (or `npm run build:ssr` for SSR). The desktop binary serves the built `public/build` assets, so rebuild them after frontend changes.
+
+Non-interactive shells (agents, scripts) do not read `~/.bashrc`. If `cargo`, `node`, or
+`laravel` is not found, export the toolchain first:
+
+```sh
+export PATH="$HOME/.cargo/bin:$HOME/.laravel/bin:$HOME/.local/opt/node/bin:$PATH"
+```
+
+Framework docs for the pinned `laravel-rust` version:
+`node .agents/skills/writing-laravel-rust-apps/scripts/docs-path.mjs` (needs `rustc`/`cargo` on `PATH`).
 
 ## Conventions
 
