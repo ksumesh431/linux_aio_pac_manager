@@ -578,3 +578,16 @@ Output: `killed while state=applying`, `recover 1: STATE=succeeded`, `recover 2:
 **Recovery code.** Pending Flatpak installs are now observed through the reviewed plan commit, not only a receipt. Completion writes the receipt only when that exact commit is observed. If recovery proves absence, the pending reservation is closed before the operation fails. A different commit remains a visible repair.
 
 **Hosted CI.** Run `49014189289` failed in the default Rust job because the existing AppImage test expects `desktop-file-validate`; the hosted image did not have it. Frontend passed and the Flatpak feature steps were skipped after the failure. The workflow now installs `desktop-file-utils`; a rerun is required before the hosted-CI claim is made.
+
+### S10-07 · Hosted CI green and S10 closure
+
+2026-12-13 · actor: builder agent + owner authorization · status: **S10 gate closed for S11** · card: S10 · R06, R14–R17 · E10, X01–X05, X07, X08.
+
+**Hosted CI.** Pushed `edc1cab` and run `49016655215` completed **success**. Both jobs passed:
+
+- Rust — including the Flatpak feature clippy, parser test and feature-enabled desktop build;
+- Frontend — typecheck, lint/format and production asset build.
+
+The earlier failure was the missing `desktop-file-validate` binary in the default AppImage test; the workflow now installs `desktop-file-utils`.
+
+**Closure.** All S10-specific E10 cells now have real evidence: M1/M2/M3/M4 journeys, real Nautilus/Dolphin drops of `.flatpak`/`.flatpakref`/`.flatpakrepo`, user/system inventories, shared runtime, bad signature, changed commit, external ref, branch coexistence, offline offer cache, root system copy and mid-apply kill/receipt recovery. Human X07 usability is owner-waived for this pass (machine AT-SPI evidence recorded, not claimed passed). X05 remains deferred to S23 by D15. S11 is unblocked.

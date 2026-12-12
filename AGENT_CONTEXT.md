@@ -1,6 +1,6 @@
 # AIO PAC Manager — current handoff
 
-**Last updated:** 2026-12-13 · **Phase:** S00–S09 implemented; S10 E10 journeys, native drops, root system copy, X07 waiver and mid-apply recovery pass · **Next planned:** hosted CI rerun, then S11.
+**Last updated:** 2026-12-13 · **Phase:** S00–S10 verified; hosted CI green · **Next planned:** S11.
 **Repository state:** checkpoint tag **`s00-s04`**; S05–S10 changes are in the working tree (no new commit/tag yet). This checkout has **no git remote**. Inspect `git status` for the S05–S09 diff.
 
 ## Read in this order
@@ -27,7 +27,7 @@
 | S07.a | implemented; routing/F09/guards automated · native picker/drop cell open (owner authorized proceeding) | `.tgz`/`.txz` aliases, XBPS/Slackware rejection, stale/direct request guard |
 | S08 | implemented; offline drafts, CRUD, signed fixture verification and native add/retire pass | Typed portable source, canonical endpoint, Ed25519 index, reviewed source changes, repositories editor |
 | S09 | implemented; signed sync/swap, offline browse and exact AppImage/tar installs pass · icons/drag open | Catalog state/offers, generation swap, Discover exact install, source provenance |
-| S10 | E10 M1/M2/M3/M4 journeys, native drops, root system copy, X07 waiver and mid-apply recovery pass · hosted CI/X05 open | feature lifecycle, source/catalog/intake, bundle+ref, negatives, native UI, VM matrix |
+| S10 | verified | E10 M1–M4 journeys, native drops, root system copy, negatives, mid-apply recovery and hosted CI pass; X07 owner-waived |
 
 **Current checks (last run):** `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked` (**104 passed; the AppImage/tar lab cells are ignored**), `npm run types:check`, `npm run check`, `npm run build`, `npm run test:desktop`, the S06/S07 lifecycles, the S08 source UI check and both ignored lab tests pass; S09 has automated catalog coverage. Feature gate: `cargo clippy --features flatpak --all-targets -- -D warnings`, the parser test and **13 real Flatpak lab tests** pass under `/tmp/aio-s10` (source/offers, remote lifecycle, bundle, cancellation, native intake, GTK window/menu, bad signature, changed commit, external ref, branches, system lookalike, `.flatpakref`/`.flatpakrepo` routes, offline offer cache). Feature-enabled native UI journey passes with screenshots `flatpak-catalog/review/installed/library/removal-review/removed.png` and `flatpak-gtk-window.png`. Native screenshots: `target/e2e/desktop-shell.png`, `desktop-installed.png`, `desktop-activity.png`, `recovery-activity.png`, `native-drop-preview.png`, `appimage-installed.png`, `appimage-check-review.png`, `appimage-check-complete.png`, `appimage-removal-review.png`, `appimage-removed.png`, `appimage-activity-history.png`, `appimage-menu-launch.png`, `tar-menu-launch.png`, `tar-installed.png`, `tar-check-review.png`, `tar-check-complete.png`, `tar-removal-review.png`, `tar-removed.png`, `tar-activity-history.png`, `desktop-repositories.png`, `source-review.png`, `source-updated.png`, `source-repositories.png`, `source-retired.png`.
 
@@ -48,7 +48,7 @@
 - **S07.a open cell:** F09 routing, aliases, preview projection and stale/direct-request guards are automated; the real native picker dialog and file-manager drop were not re-exercised for these fixtures. Do not mark those E07.a cells passed. The owner authorized proceeding to S08 with this cell open; X01/X07 and hosted CI remain open.
 - **S08 open cells:** signed-index validation used `client::fake`, not a real HTTPS fixture/native enable; the new sources migration ran on fresh databases, not a pre-S08 upgrade (X06); X03 source stop-boundaries, X04 and X07 accessibility are not signed.
 - **S09 open cells:** in-app drag-to-install and native Discover interaction are not exercised; icon ingestion/`GET /icons` and malformed-icon fallback are missing; ETag/304, search/pagination and large-generation memory are deferred; mid-generation process-stop and X03/X06 upgrade/X07 are open.
-- **S10 implemented; only CI rerun/X05 remain:** QEMU/KVM guests provide M1 GNOME/Mutter Wayland, M3 GNOME Xorg and M4 Plasma/KWin Xorg; the feature-enabled catalog → review → install → launch → removal journey passes in all three, with M2 on the host. Real Nautilus and Dolphin drops of `.flatpak`, `.flatpakref` and `.flatpakrepo` reach the correct bundle/remote/source review. A root-owned system Flatpak copy remained unchanged while the manager installed and removed its user copy. Offline offers, bad signature, changed commit, branches, external ref, GTK window/menu and simulated/real system copies pass. **Owner waiver:** human X07 Orca/usability sign-off was explicitly waived for this S10 pass on 2026-12-13; machine AT-SPI evidence only, never report accessibility as passed. Mid-apply recovery is now implemented and passes: the manager was killed after Flatpak deployed the ref but before the receipt; restart recovery completed the exact receipt once and the second restart made no change (`MID_APPLY_STOP_PASS`). **Still open:** the deferred X05 fresh-session memory series and a green hosted-CI run. The first CI run failed on a missing `desktop-file-validate`; the workflow now installs `desktop-file-utils` and must be rerun.
+- **S10 verified:** QEMU/KVM guests provide M1 GNOME/Mutter Wayland, M3 GNOME Xorg and M4 Plasma/KWin Xorg; the feature-enabled catalog → review → install → launch → removal journey passes in all three, with M2 on the host. Real Nautilus and Dolphin drops of `.flatpak`, `.flatpakref` and `.flatpakrepo` reach the correct bundle/remote/source review. A root-owned system Flatpak copy remained unchanged while the manager installed and removed its user copy. Offline offers, bad signature, changed commit, branches, external ref, GTK window/menu and simulated/real system copies pass. **Owner waiver:** human X07 Orca/usability sign-off was explicitly waived for this S10 pass on 2026-12-13; machine AT-SPI evidence only, never report accessibility as passed. Mid-apply recovery is now implemented and passes: the manager was killed after Flatpak deployed the ref but before the receipt; restart recovery completed the exact receipt once and the second restart made no change (`MID_APPLY_STOP_PASS`). **Closure:** hosted CI run `49016655215` on `edc1cab` passed Rust (including Flatpak feature clippy/parser/build) and Frontend. X05 remains deferred to S23 by D15; X07 is owner-waived and must never be reported as passed. S11 is unblocked.
 - **S10 environment caveat:** the binding build needs `PKG_CONFIG_PATH=/tmp/aio-s10/pc`, `RUSTFLAGS=-L /tmp/aio-s10/root/usr/lib/x86_64-linux-gnu`, `LIBRARY_PATH`/`LD_LIBRARY_PATH` to the same root, and isolated `XDG_DATA_HOME`/`XDG_CONFIG_HOME` for the fixture. `/tmp` may be cleared; recreate via the S10-01 recipe or install `libflatpak-dev` system-wide.
 - **D14/D15 open:** the 220 MiB aim is not met. D14 proposes 232/248 MiB; D15 records the same-session S04→S05 A/B and requires a fresh-session S23 series before choosing a ceiling.
 - The executor now uses the real portable provider for AppImage and tar; install/removal routes create durable operations. Other formats still fall back to preview/unavailable until their cards.
@@ -67,17 +67,9 @@
 - **S10 VM matrix in progress:** QEMU 11 is extracted under `/tmp/aio-s10/qemu`; the Ubuntu 24.04 cloud base is at `~/.cache/aio-s10/noble-server-cloudimg-amd64.img`. GNOME and Plasma overlays are at `~/.cache/aio-s10/vm-gnome` and `vm-plasma` (SSH ports 2221/2222, QEMU monitor sockets in each directory). Desktop package installs and the guest Rust build were still running when this note was written. No M1/M3/M4 result exists yet; do not record one until a real session and UI run pass.
 - Known quirk: the server logs `GET 499` for static assets even when they load; direct curl and screenshots prove delivery. Do not “fix” working assets from that log alone. Activity pages do not auto-refresh; reload to see a plan reach review.
 
-## Next exact action: hosted CI rerun, then S11
+## Next exact action: start S11
 
-The KVM matrix closed M1/M3/M4, native drops, the root system copy and the mid-apply recovery; see [S10-05](docs/plan/evidence.md#s10-05--kvm-desktop-matrix-native-drops-and-root-system-copy) and [S10-06](docs/plan/evidence.md#s10-06--mid-apply-kill-exact-recovery-and-ci-prerequisite). Human X07 usability is owner-waived for this pass; machine AT-SPI evidence only.
-
-Remaining:
-
-- The first hosted CI run (`49014189289`) failed in the default Rust job because `desktop-file-validate` was missing. The workflow now installs `desktop-file-utils`; commit and push this fix, then require a green run.
-- X05 fresh-session memory remains deferred to S23 by D15.
-- Do not report the waived X07 cell as passed.
-
-Once the pushed CI run is green, S10 is unblocked and S11 can start.
+S10 is verified and hosted CI is green; see [S10-07](docs/plan/evidence.md#s10-07--hosted-ci-green-and-s10-closure). Read the S11 card in [docs/plan/work/03-distros.md](docs/plan/work/03-distros.md), its linked sections and E11 scenarios, then implement the next card. Keep X05 deferred to S23 and never report the X07 owner waiver as a pass.
 
 ## New-chat resume prompt
 
@@ -86,9 +78,8 @@ Read AGENTS.md, AGENT_CONTEXT.md, project_requirements.md, S10-05 and S10 in
 docs/plan/work/02-library.md. E10 passes on M1 GNOME Wayland, M2 KDE Wayland,
 M3 GNOME Xorg and M4 Plasma Xorg, including real Nautilus/Dolphin .flatpak/
 .flatpakref/.flatpakrepo drops, a root-owned system copy and mid-apply kill/
-receipt recovery. Human X07 is owner-waived; X05 is deferred to S23. Push the
-workflow fix (`desktop-file-utils`) and require a green hosted CI run before
-starting S11. Do not claim the waived X07 cell as passed.
+receipt recovery. Hosted CI run 49016655215 is green. X07 is owner-waived and
+X05 is deferred to S23. Start S11; do not claim the waived X07 cell as passed.
 ```
 
 ## Update protocol
