@@ -1,6 +1,6 @@
 # AIO PAC Manager — current handoff
 
-**Last updated:** 2026-12-14 · **Phase:** S00–S16 implemented and verified locally; hosted CI pending · **Next planned:** commit S16, then S17 Alpine.
+**Last updated:** 2026-12-14 · **Phase:** S00–S16 verified · **Next planned:** S17 Alpine.
 **Repository state:** `main` at **`8442f73`** (S15 closed) plus the S16 working tree. Remote `git@github.com:ksumesh431/linux_aio_pac_manager.git`; no VM, container or manager-owned image is running.
 
 ## Read in this order
@@ -33,7 +33,7 @@
 | S13 | verified | Ubuntu noble profile/image/keys, revision-bound targets, two-source isolation, target choice, native M1/M2/M3 source/offer journey; hosted CI `49107935463` and `49108972806` |
 | S14 | verified | Fedora 43 RPM parser, DNF5 source/query/stored transaction, package-signed trust, exact local/offer lifecycle, GTK+Qt native windows, noarch and negative cases; hosted CI `49143755297` |
 | S15 | verified | Arch rolling pacman profile, `.PKGINFO` parser, signed snapshot/database, exact transaction, GTK/Qt/any lifecycle, conflict/snapshot/AUR negatives; hosted CI `49160892204` |
-| S16 | implemented and verified locally; hosted CI pending | AUR recipe source, split-output review, `reviewed_recipe` ack, disposable unprivileged builder, output validation, recipe provenance, cancel/interrupt/failed-build negatives |
+| S16 | verified | AUR recipe source, split-output review, `reviewed_recipe` ack, disposable unprivileged builder, output validation, recipe provenance, cancel/interrupt/failed-build negatives; hosted CI `49172929504` |
 
 **Current checks (last run):** `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked` (**137 passed; the real lab cells are ignored**), `npm run types:check`, `npm run check`, `npm run build`, `npm run test:desktop`, the S06/S07 lifecycles, the S08 source UI check and both ignored lab tests pass; S09 has automated catalog coverage. S15 adds **8 Arch labs** and the Arch manager HTTP test; S16 adds **7 AUR labs** and the AUR manager HTTP test. S12–S15 regressions (7 `dnf`, 7 `apt_lab`, 4 `deb_ubuntu`, 2 `deb_lifecycle`, 1 `deb_offer`, 2 `guest_runtime`, 8 `pacman`) pass. Feature gate: `cargo clippy --features flatpak --all-targets -- -D warnings`, the parser test and **13 real Flatpak lab tests** pass under `/tmp/aio-s10` (source/offers, remote lifecycle, bundle, cancellation, native intake, GTK window/menu, bad signature, changed commit, external ref, branches, system lookalike, `.flatpakref`/`.flatpakrepo` routes, offline offer cache). Feature-enabled native UI journey passes with screenshots `flatpak-catalog/review/installed/library/removal-review/removed.png` and `flatpak-gtk-window.png`. Native screenshots: `target/e2e/desktop-shell.png`, `desktop-installed.png`, `desktop-activity.png`, `recovery-activity.png`, `native-drop-preview.png`, `appimage-installed.png`, `appimage-check-review.png`, `appimage-check-complete.png`, `appimage-removal-review.png`, `appimage-removed.png`, `appimage-activity-history.png`, `appimage-menu-launch.png`, `tar-menu-launch.png`, `tar-installed.png`, `tar-check-review.png`, `tar-check-complete.png`, `tar-removal-review.png`, `tar-removed.png`, `tar-activity-history.png`, `desktop-repositories.png`, `source-review.png`, `source-updated.png`, `source-repositories.png`, `source-retired.png`.
 
@@ -89,11 +89,11 @@
 - **AUR fixture lab:** signed metadata/snapshots are produced by `tests/fixtures/aur/build-fixture.sh` under `/tmp/aio-s16/out`; the HTTPS fixture is the `aur-fixture-v3` branch at `a9b8214`. The builder image is built by `tests/fixtures/arch/Dockerfile.builder` and pinned in `aur::BUILDER_IMAGE_DIGEST`.
 - Known quirk: the server logs `GET 499` for static assets even when they load; direct curl and screenshots prove delivery. Do not “fix” working assets from that log alone. Activity pages do not auto-refresh; reload to see a plan reach review.
 
-## Next exact action: commit S16, wait for hosted CI, then start S17 Alpine
+## Next exact action: start S17 (Alpine apk)
 
-S16 is implemented and verified locally: [S16-01](docs/plan/evidence.md#s16-01--aur-recipe-source-acknowledged-disposable-build-and-arch-install). Recipe metadata sync never builds; the review shows every file and requires a split-output choice and `reviewed_recipe`; the pinned disposable builder has no desktop/home/engine access; outputs are re-inspected and installed only through the S15 Arch path. Cancellation, interruption, failed builds, changed bytes, extra inputs, cycles, invalid checksums and pacman-slot collisions are rejected. Native M2 ran the full AUR journey; M1/M3 ran the AUR source form.
+S16 is closed: [S16-01](docs/plan/evidence.md#s16-01--aur-recipe-source-acknowledged-disposable-build-and-arch-install). Read the S17 card, [Alpine](docs/plan/08-subsystems.md#alpine), [E17](docs/plan/13-scenarios.md#e17) and the adapter checklist before changing code. S17 adds `packages/apk.rs`, an Alpine profile and `tests/apk.rs`: pin apk-tools and branch, parse the native package format and signed index, reject Android archives/malformed Alpine payloads/wrong ABI, launch a musl GTK/Qt fixture on a glibc host, verify the profile's `apk` database and remove only that image. Do not add a parallel router or dependency solver.
 
-Commit and push this working tree, wait for hosted CI, then record the run and audit the S16 gate before starting S17. S17 adds Alpine apk parsing, a signed catalog, a musl GTK/Qt fixture on a glibc host and exact installed-database verification, without adding a parallel router or dependency solver. Do not claim X05 or accessibility; D15 defers X05 to S23 and the X07 waiver remains.
+Do not claim X05 or accessibility; D15 defers X05 to S23 and the X07 waiver remains.
 
 ## Update protocol
 
