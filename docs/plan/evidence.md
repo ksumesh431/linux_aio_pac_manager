@@ -643,3 +643,5 @@ Session evidence remains in `target/e2e/vm-m1/session.txt`, `vm-m3/session-and-s
 **X05.** S11 adds no default runtime dependency, engine process or background daemon. Podman is optional and only invoked by the lab/typed substrate; the manager remains idle without a container. The full fresh-session memory series and 220 MiB aim remain deferred by D15 to S23 and are not claimed.
 
 **X07/X08.** No manager screen or gesture changed in S11. The earlier owner X07 waiver remains in force; no accessibility pass is claimed. The handoff/context and this ledger were updated for the next session.
+
+**Hosted CI (2026-12-13).** Commit `e29147b` run `49074200326` passed Rust and Frontend, including the new guest runner/validation tests.
