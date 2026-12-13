@@ -188,53 +188,70 @@ pub async fn capability() -> GuestCapability {
     .await;
     let base_present = image_exists(&profile().base_reference).await;
     let test_image_present = image_exists(&profile().test_image_reference).await;
-    let mut capability = GuestCapability {
-        available: false,
-        reason_code: None,
-        engine_version: None,
-        rootless: false,
-        storage_driver: None,
-        arch: None,
-        base_present,
-        test_image_present,
-    };
-    let Ok(version) = version else {
-        capability.reason_code = Some("provider_unavailable");
-        return capability;
-    };
-    let Ok(info) = info else {
-        capability.reason_code = Some("provider_unavailable");
-        return capability;
+    let (Ok(version), Ok(info)) = (version, info) else {
+        return GuestCapability {
+            available: false,
+            reason_code: Some("provider_unavailable"),
+            engine_version: None,
+            rootless: false,
+            storage_driver: None,
+            arch: None,
+            base_present,
+            test_image_present,
+        };
     };
     if version.code != Some(0) || info.code != Some(0) {
-        capability.reason_code = Some("provider_unavailable");
-        return capability;
+        return GuestCapability {
+            available: false,
+            reason_code: Some("provider_unavailable"),
+            engine_version: None,
+            rootless: false,
+            storage_driver: None,
+            arch: None,
+            base_present,
+            test_image_present,
+        };
     }
-    capability.engine_version = Some(version.stdout.trim().to_owned());
-    let info: serde_json::Value = serde_json::from_str(&info.stdout).unwrap_or_default();
-    capability.rootless = info.pointer("/host/security/rootless").and_then(|v| v.as_bool()) == Some(true);
-    capability.storage_driver = info
+    let gui = std::env::var_os("WAYLAND_DISPLAY").is_some() || std::env::var_os("DISPLAY").is_some();
+    let mut capability = capability_from(version.stdout.trim(), &info.stdout, gui);
+    capability.base_present = base_present;
+    capability.test_image_present = test_image_present;
+    capability
+}
+
+fn capability_from(version: &str, info: &str, gui: bool) -> GuestCapability {
+    let info: serde_json::Value = serde_json::from_str(info).unwrap_or_default();
+    let rootless = info.pointer("/host/security/rootless").and_then(|v| v.as_bool()) == Some(true);
+    let storage_driver = info
         .pointer("/store/graphDriverName")
         .and_then(|v| v.as_str())
         .map(str::to_owned);
-    capability.arch = info.pointer("/host/arch").and_then(|v| v.as_str()).map(str::to_owned);
-    let gui = std::env::var_os("WAYLAND_DISPLAY").is_some() || std::env::var_os("DISPLAY").is_some();
-    capability.available = capability.rootless
-        && matches!(capability.storage_driver.as_deref(), Some("overlay" | "fuse-overlayfs"))
-        && capability.arch.as_deref() == Some("amd64")
+    let arch = info.pointer("/host/arch").and_then(|v| v.as_str()).map(str::to_owned);
+    let available = rootless
+        && matches!(storage_driver.as_deref(), Some("overlay" | "fuse-overlayfs"))
+        && arch.as_deref() == Some("amd64")
         && gui;
-    capability.reason_code = if !capability.rootless {
+    let reason_code = if !rootless {
         Some("rootless_required")
-    } else if !matches!(capability.storage_driver.as_deref(), Some("overlay" | "fuse-overlayfs")) {
+    } else if !matches!(storage_driver.as_deref(), Some("overlay" | "fuse-overlayfs")) {
         Some("unsupported_storage")
-    } else if capability.arch.as_deref() != Some("amd64") {
+    } else if arch.as_deref() != Some("amd64") {
         Some("wrong_arch")
     } else if !gui {
         Some("gui_unavailable")
     } else {
         None
     };
-    capability
+    GuestCapability {
+        available,
+        reason_code,
+        engine_version: Some(version.to_owned()),
+        rootless,
+        storage_driver,
+        arch,
+        base_present: false,
+        test_image_present: false,
+    }
 }
 
 pub async fn image_exists(reference: &str) -> bool {
@@ -558,6 +575,90 @@ pub fn verify_image_sync(
     })
 }
 
+pub async fn owned_containers(operation_key: &str) -> Result<Vec<GuestInstance>, GuestError> {
+    let output = podman(
+        RunnerAction::Query,
+        [
+            "ps".to_owned(),
+            "-a".to_owned(),
+            "--filter".to_owned(),
+            format!("label={}={}", label_key("operation"), operation_key),
+            "--format".to_owned(),
+            "{{.ID}}|{{.Names}}|{{.Image}}".to_owned(),
+        ],
+    )
+    .await?;
+    let output = checked(output, "observe_failed")?;
+    Ok(output
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.split('|');
+            Some(GuestInstance {
+                container_id: parts.next()?.to_owned(),
+                name: parts.next()?.to_owned(),
+                image_id: parts.next()?.to_owned(),
+            })
+        })
+        .collect())
+}
+
+pub async fn owned_images(operation_key: &str) -> Result<Vec<GuestImage>, GuestError> {
+    let output = podman(
+        RunnerAction::Query,
+        [
+            "images".to_owned(),
+            "--filter".to_owned(),
+            format!("label={}={}", label_key("operation"), operation_key),
+            "--format".to_owned(),
+            "{{.ID}}".to_owned(),
+        ],
+    )
+    .await?;
+    let output = checked(output, "observe_failed")?;
+    let mut images = Vec::new();
+    for id in output.lines().filter(|line| !line.trim().is_empty()) {
+        let image = inspect_image(id.trim()).await?;
+        if image.labels.get(&label_key("operation")) != Some(&operation_key.to_owned()) {
+            return Err(GuestError::new("label_mismatch", "an owned image label does not match"));
+        }
+        images.push(image);
+    }
+    Ok(images)
+}
+
+/// Recover only containers/images carrying one exact operation label.
+pub async fn remove_owned(operation_key: &str) -> Result<(usize, usize), GuestError> {
+    let containers = owned_containers(operation_key).await?;
+    for container in &containers {
+        let output = podman(
+            RunnerAction::RemoveOwned,
+            ["rm".to_owned(), container.container_id.clone()],
+        )
+        .await?;
+        if output.code != Some(0) {
+            return Err(GuestError::new(
+                "remove_failed",
+                "an owned container could not be removed",
+            ));
+        }
+    }
+    let images = owned_images(operation_key).await?;
+    for image in &images {
+        let output = podman(
+            RunnerAction::RemoveOwned,
+            ["image".to_owned(), "rm".to_owned(), image.id.clone()],
+        )
+        .await?;
+        if output.code != Some(0) {
+            return Err(GuestError::new("remove_failed", "an owned image could not be removed"));
+        }
+    }
+    if !owned_containers(operation_key).await?.is_empty() || !owned_images(operation_key).await?.is_empty() {
+        return Err(GuestError::new("remove_failed", "owned guest state is still present"));
+    }
+    Ok((containers.len(), images.len()))
+}
+
 #[derive(Debug, Clone)]
 pub struct LaunchSpec {
     pub image_id: String,
@@ -686,6 +787,29 @@ mod tests {
             image_tag(&"b".repeat(32), 1)
                 .unwrap()
                 .starts_with("localhost/aio-guest-")
+        );
+    }
+
+    #[test]
+    fn capability_reasons_are_specific() {
+        let good = r#"{"host":{"security":{"rootless":true},"arch":"amd64"},"store":{"graphDriverName":"overlay"}}"#;
+        assert!(capability_from("5.8.6", good, true).available);
+        let rootful =
+            r#"{"host":{"security":{"rootless":false},"arch":"amd64"},"store":{"graphDriverName":"overlay"}}"#;
+        assert_eq!(
+            capability_from("5.8.6", rootful, true).reason_code,
+            Some("rootless_required")
+        );
+        let storage = r#"{"host":{"security":{"rootless":true},"arch":"amd64"},"store":{"graphDriverName":"vfs"}}"#;
+        assert_eq!(
+            capability_from("5.8.6", storage, true).reason_code,
+            Some("unsupported_storage")
+        );
+        let arch = r#"{"host":{"security":{"rootless":true},"arch":"arm64"},"store":{"graphDriverName":"overlay"}}"#;
+        assert_eq!(capability_from("5.8.6", arch, true).reason_code, Some("wrong_arch"));
+        assert_eq!(
+            capability_from("5.8.6", good, false).reason_code,
+            Some("gui_unavailable")
         );
     }
 

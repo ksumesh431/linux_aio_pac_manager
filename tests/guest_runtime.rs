@@ -78,6 +78,14 @@ fn an_unavailable_engine_and_wrong_image_are_distinct_failures() {
         ))
         .unwrap_err();
     assert_eq!(error.code, "image_identity");
+    let error = runtime
+        .block_on(guest::verify_image(
+            "fixture",
+            &format!("sha256:{}", "1".repeat(64)),
+            &[("io.aiopac.manager".to_owned(), "foreign".to_owned())],
+        ))
+        .unwrap_err();
+    assert_eq!(error.code, "image_identity");
     unsafe { std::env::set_var("AIO_GUEST_PODMAN", root.join("missing")) };
     let capability = runtime.block_on(guest::capability());
     assert!(!capability.available);
@@ -308,4 +316,63 @@ fi
     let _ = std::fs::remove_dir_all(root);
     let _ = std::fs::remove_dir_all(temp);
     let _ = std::fs::remove_file(args_file);
+}
+
+#[ignore = "lab: needs rootless Podman and the pinned GUI test image"]
+#[test]
+fn an_interrupted_guest_operation_is_recovered_only_by_its_labels() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let capability = runtime.block_on(guest::capability());
+    assert!(
+        capability.available,
+        "guest engine unavailable: {:?}",
+        capability.reason_code
+    );
+    let image = runtime
+        .block_on(guest::inspect_image(&guest::profile().test_image_reference))
+        .unwrap();
+    let operation_a = "a".repeat(32);
+    let operation_b = "b".repeat(32);
+    let installation_a = "c".repeat(32);
+    let installation_b = "d".repeat(32);
+    let first = runtime
+        .block_on(guest::create_transient(&image.id, &operation_a, &installation_a))
+        .unwrap();
+    let second = runtime
+        .block_on(guest::create_transient(&image.id, &operation_b, &installation_b))
+        .unwrap();
+    runtime
+        .block_on(guest::commit_image(&first, &operation_a, &installation_a, 1))
+        .unwrap();
+    runtime
+        .block_on(guest::commit_image(&second, &operation_b, &installation_b, 1))
+        .unwrap();
+    // Simulate a process death without cleanup, then recover one operation only.
+    let (containers, images) = runtime.block_on(guest::remove_owned(&operation_a)).unwrap();
+    assert_eq!((containers, images), (1, 1));
+    assert!(
+        runtime
+            .block_on(guest::owned_containers(&operation_a))
+            .unwrap()
+            .is_empty()
+    );
+    assert!(runtime.block_on(guest::owned_images(&operation_a)).unwrap().is_empty());
+    assert_eq!(
+        runtime.block_on(guest::owned_containers(&operation_b)).unwrap().len(),
+        1
+    );
+    let (containers, images) = runtime.block_on(guest::remove_owned(&operation_b)).unwrap();
+    assert_eq!((containers, images), (1, 1));
+    assert!(
+        runtime
+            .block_on(guest::owned_containers(&operation_b))
+            .unwrap()
+            .is_empty()
+    );
+    assert!(runtime.block_on(guest::owned_images(&operation_b)).unwrap().is_empty());
+    let _ = installation_a;
+    let _ = installation_b;
 }

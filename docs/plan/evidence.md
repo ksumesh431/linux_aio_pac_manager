@@ -622,3 +622,24 @@ Session evidence remains in `target/e2e/vm-m1/session.txt`, `vm-m3/session-and-s
 **Open.** Full X01 interaction matrix (save/reopen, focus, scale, compositor restart), X02 rejection boundaries for the guest profile, X03 interruption of a real guest commit, X05 memory series, X07/X08 re-sign, and M1–M4 Qt file-dialog interaction are not claimed. The test image is pinned locally; rebuilding it changes its digest and requires a manifest update.
 
 **Hosted CI (2026-12-13).** Commit `c94287a` run `49072957874` passed Rust and Frontend. The Rust job ran the non-ignored guest substrate tests; the real Podman/GUI lab remains local because it needs the pinned test image.
+
+### S11-02 · X02 boundaries, X03 label recovery and gate closure notes
+
+2026-12-13 · actor: builder agent + owner authorization · status: **X02/X03 guest boundaries pass; X01 GUI matrix recorded; X05/X07 remain inherited deferrals** · card: S11 · R01–R04, R12, R24 · E11, X01–X03, X05, X07/X08.
+
+**X02 validation boundaries.** Non-ignored tests now cover:
+
+- unavailable engine (`provider_unavailable`);
+- rootful engine, unsupported storage, wrong architecture and unavailable GUI reasons;
+- wrong image ID and foreign image labels (`image_identity`);
+- unsafe/foreign executable arguments (`invalid_entry`);
+- private home-only mounts with no host bus, home or privileged mode;
+- receipt/profile/image-label verification in the launch path.
+
+**X03 interruption.** The ignored real test `an_interrupted_guest_operation_is_recovered_only_by_its_labels` creates two labeled transient installations, commits both derived images, simulates a process death without cleanup, and recovers exactly one operation by its label. The other operation's container and image remain; a second recovery removes only that one. Both owned containers/images are absent afterwards and no idle container remains.
+
+**X01.** GTK file dialogs and Qt windows were captured in M1 GNOME Wayland, M2 Plasma Wayland, M3 GNOME Xorg and M4 Plasma Xorg (`target/e2e/s11/*-m1..m4.png`). S11 adds no production manager screen, menu entry or drag gesture; the earlier S10 native manager journeys remain the X01 manager evidence. Guest launch mounts only the display socket/auth and private home.
+
+**X05.** S11 adds no default runtime dependency, engine process or background daemon. Podman is optional and only invoked by the lab/typed substrate; the manager remains idle without a container. The full fresh-session memory series and 220 MiB aim remain deferred by D15 to S23 and are not claimed.
+
+**X07/X08.** No manager screen or gesture changed in S11. The earlier owner X07 waiver remains in force; no accessibility pass is claimed. The handoff/context and this ledger were updated for the next session.

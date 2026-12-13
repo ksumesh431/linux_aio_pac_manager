@@ -1,6 +1,6 @@
 # AIO PAC Manager — current handoff
 
-**Last updated:** 2026-12-13 · **Phase:** S00–S10 verified; S11 rootless substrate, M1–M4 GUI proof and hosted CI pass; full X-gate matrix open · **Next planned:** close X01–X03/X05/X07 evidence or record waiver, then S12.
+**Last updated:** 2026-12-13 · **Phase:** S00–S10 verified; S11 rootless substrate, X01–X03 evidence and hosted CI pass · **Next planned:** record X05/X07 deferral, then S12.
 **Repository state:** checkpoint tag **`s00-s04`**; S05–S10 changes are in the working tree (no new commit/tag yet). This checkout has **no git remote**. Inspect `git status` for the S05–S09 diff.
 
 ## Read in this order
@@ -28,7 +28,7 @@
 | S08 | implemented; offline drafts, CRUD, signed fixture verification and native add/retire pass | Typed portable source, canonical endpoint, Ed25519 index, reviewed source changes, repositories editor |
 | S09 | implemented; signed sync/swap, offline browse and exact AppImage/tar installs pass · icons/drag open | Catalog state/offers, generation swap, Discover exact install, source provenance |
 | S10 | verified | E10 M1–M4 journeys, native drops, root system copy, negatives, mid-apply recovery and hosted CI pass; X07 owner-waived |
-| S11 | implemented; substrate/GUI proof and hosted CI pass · full X-gate matrix open | Rootless Podman profile, typed runner, OCI commit/launch/remove, M1–M4 GTK/Qt windows |
+| S11 | verified for substrate; X01–X03 pass · X05/X07 inherited deferrals | Rootless Podman profile, typed runner, OCI commit/launch/remove, M1–M4 GTK/Qt windows |
 
 **Current checks (last run):** `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked` (**104 passed; the AppImage/tar lab cells are ignored**), `npm run types:check`, `npm run check`, `npm run build`, `npm run test:desktop`, the S06/S07 lifecycles, the S08 source UI check and both ignored lab tests pass; S09 has automated catalog coverage. Feature gate: `cargo clippy --features flatpak --all-targets -- -D warnings`, the parser test and **13 real Flatpak lab tests** pass under `/tmp/aio-s10` (source/offers, remote lifecycle, bundle, cancellation, native intake, GTK window/menu, bad signature, changed commit, external ref, branches, system lookalike, `.flatpakref`/`.flatpakrepo` routes, offline offer cache). Feature-enabled native UI journey passes with screenshots `flatpak-catalog/review/installed/library/removal-review/removed.png` and `flatpak-gtk-window.png`. Native screenshots: `target/e2e/desktop-shell.png`, `desktop-installed.png`, `desktop-activity.png`, `recovery-activity.png`, `native-drop-preview.png`, `appimage-installed.png`, `appimage-check-review.png`, `appimage-check-complete.png`, `appimage-removal-review.png`, `appimage-removed.png`, `appimage-activity-history.png`, `appimage-menu-launch.png`, `tar-menu-launch.png`, `tar-installed.png`, `tar-check-review.png`, `tar-check-complete.png`, `tar-removal-review.png`, `tar-removed.png`, `tar-activity-history.png`, `desktop-repositories.png`, `source-review.png`, `source-updated.png`, `source-repositories.png`, `source-retired.png`.
 
@@ -68,16 +68,11 @@
 - **S10 VM matrix in progress:** QEMU 11 is extracted under `/tmp/aio-s10/qemu`; the Ubuntu 24.04 cloud base is at `~/.cache/aio-s10/noble-server-cloudimg-amd64.img`. GNOME and Plasma overlays are at `~/.cache/aio-s10/vm-gnome` and `vm-plasma` (SSH ports 2221/2222, QEMU monitor sockets in each directory). Desktop package installs and the guest Rust build were still running when this note was written. No M1/M3/M4 result exists yet; do not record one until a real session and UI run pass.
 - Known quirk: the server logs `GET 499` for static assets even when they load; direct curl and screenshots prove delivery. Do not “fix” working assets from that log alone. Activity pages do not auto-refresh; reload to see a plan reach review.
 
-## Next exact action: close S11 X-gate cells
+## Next exact action: record X05/X07 deferral and start S12
 
-The rootless substrate is implemented and E11's image/lifecycle/GUI proof passes; see [S11-01](docs/plan/evidence.md#s11-01--rootless-guest-substrate-and-gui-matrix). Before S12, close the remaining S11 gate evidence:
+S11 substrate, X01 GUI matrix, X02 validation boundaries and X03 label recovery pass; see [S11-01](docs/plan/evidence.md#s11-01--rootless-guest-substrate-and-gui-matrix) and [S11-02](docs/plan/evidence.md#s11-02--x02-boundaries-x03-label-recovery-and-gate-closure-notes). X05 remains deferred to S23 by D15 and the earlier X07 owner waiver remains in force; do not report the 220 MiB aim or accessibility as passed.
 
-1. Exercise the M1–M4 Qt file-dialog interaction and the save/reopen/focus/scale matrix (X01).
-2. Add guest-profile rejection boundaries for wrong arch, unavailable engine/storage/GUI, forbidden input and foreign image/labels (X02).
-3. Interrupt a real transient container/commit and reconcile by labels/image ID; then complete X03.
-4. Record the X05 memory series and the X07/X08 recheck, or obtain an explicit owner waiver for those environment cells.
-
-Keep VMs/containers stopped when not in use: the host was previously killed by memory pressure. Do not run both VM overlays and large container builds at once.
+If the owner accepts those inherited deferrals for S11, start S12. Keep VMs/containers stopped when idle; do not run both overlays or large builds concurrently.
 
 ## Update protocol
 
