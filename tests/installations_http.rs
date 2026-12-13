@@ -5,6 +5,7 @@ use std::fs;
 use app::models::{Installation, Operation};
 use app::services::installations::AppImageProvider;
 use app::services::library::generate_key;
+use app::services::operations::{OperationProvider, Plan};
 use laravel::testing::prelude::*;
 use laravel_rust_tauri::testing::TauriFake;
 use tempfile::tempdir;
@@ -461,5 +462,39 @@ async fn a_deb_target_choice_renders_and_persists_through_the_review_pages(app: 
     let installation = Installation::query().first().await?.unwrap();
     assert_eq!(installation.profile, "ubuntu-noble-apt-test");
     assert_eq!(installation.channel, "ubuntu:noble:amd64");
+    let receipt: serde_json::Value = serde_json::from_str(installation.receipt_json.as_deref().unwrap())?;
+    let image_id = receipt["locator"]["imageId"].as_str().unwrap().to_owned();
+    let remove = app::services::installations::plan_remove(
+        &app::services::installations::paths_for(&data),
+        &applications,
+        &installation.public_key,
+        &generate_key(),
+        installation.revision,
+        "remove",
+    )
+    .await
+    .expect("the removal plan builds");
+    let remove_key = remove.operation_key.clone();
+    let removed = provider
+        .apply(&Plan {
+            operation_key: remove_key,
+            kind: "remove".to_owned(),
+            marker: installation.display_name,
+            choices: Vec::new(),
+            choice: None,
+            required_acknowledgements: Vec::new(),
+            install: None,
+            tar: None,
+            removal: Some(remove),
+            check: None,
+            source: None,
+            catalog: None,
+            flatpak: None,
+            deb: None,
+        })
+        .await
+        .expect("the Ubuntu installation removes");
+    assert_eq!(removed, app::services::operations::Observation::Absent);
+    assert!(!app::services::packages::guest::image_exists(&image_id).await);
     Ok(())
 }
