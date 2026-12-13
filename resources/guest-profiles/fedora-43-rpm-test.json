@@ -1,0 +1,23 @@
+{
+    "schema": 1,
+    "id": "fedora-43-rpm-test",
+    "release": "43",
+    "aptSuite": null,
+    "hostArch": "x86_64",
+    "guestArch": "x86_64",
+    "family": "fedora",
+    "managerVersionRange": ">=3.0,<4",
+    "baseReference": "docker.io/library/fedora@sha256:3a515a26e06ffe17847b46f2f71a45140180ba2e39206d9c83fde648f0767cad",
+    "baseSha256": "3a515a26e06ffe17847b46f2f71a45140180ba2e39206d9c83fde648f0767cad",
+    "publisherPolicyId": "fedora-official",
+    "baseDownloadBytes": 80000000,
+    "expectedOsId": "fedora",
+    "supportedRepoKinds": ["dnf"],
+    "defaultSources": [],
+    "nativeKeyIds": ["fedora-43-primary"],
+    "nativeKeyFingerprints": ["C6E7F081CF80E13146676E88829B606631645531"],
+    "resolverProtocolVersion": 1,
+    "guiFeatures": ["gtk3", "qt6", "wayland", "x11"],
+    "testImageReference": "localhost/aio-fedora-test:dev",
+    "verifiedTestImageDigest": "sha256:76b28d5fa46b2774c4f187f1e3cb2c70c61292e9a25659399584ca683ff4fad3"
+}

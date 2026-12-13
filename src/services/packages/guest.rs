@@ -19,8 +19,10 @@ pub const GUEST_HOME: &str = "/home/ubuntu";
 const PROFILE_JSON: &str = include_str!("../../../resources/guest-profiles/ubuntu-24.04-gui-test.json");
 const DEBIAN_PROFILE_JSON: &str = include_str!("../../../resources/guest-profiles/debian-trixie-apt-test.json");
 const UBUNTU_APT_PROFILE_JSON: &str = include_str!("../../../resources/guest-profiles/ubuntu-noble-apt-test.json");
+const FEDORA_PROFILE_JSON: &str = include_str!("../../../resources/guest-profiles/fedora-43-rpm-test.json");
 pub const PROFILE_DEBIAN: &str = "debian-trixie-apt-test";
 pub const PROFILE_UBUNTU_APT: &str = "ubuntu-noble-apt-test";
+pub const PROFILE_FEDORA: &str = "fedora-43-rpm-test";
 const LABEL_PREFIX: &str = "io.aiopac";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -58,6 +60,8 @@ static DEBIAN_PROFILE: LazyLock<GuestProfile> =
 static UBUNTU_APT_PROFILE: LazyLock<GuestProfile> = LazyLock::new(|| {
     serde_json::from_str(UBUNTU_APT_PROFILE_JSON).expect("the pinned Ubuntu guest profile is valid JSON")
 });
+static FEDORA_PROFILE: LazyLock<GuestProfile> =
+    LazyLock::new(|| serde_json::from_str(FEDORA_PROFILE_JSON).expect("the pinned Fedora guest profile is valid JSON"));
 
 pub fn profile() -> &'static GuestProfile {
     &UBUNTU_PROFILE
@@ -65,6 +69,11 @@ pub fn profile() -> &'static GuestProfile {
 
 pub fn debian_profile() -> &'static GuestProfile {
     &DEBIAN_PROFILE
+}
+
+#[must_use]
+pub fn fedora_profile() -> &'static GuestProfile {
+    &FEDORA_PROFILE
 }
 
 /// The two profiles that publish an APT package database, in stable order.
@@ -81,16 +90,26 @@ pub fn apt_profile(family: &str) -> Option<&'static GuestProfile> {
 
 #[must_use]
 pub fn profile_by_id(id: &str) -> Option<&'static GuestProfile> {
-    [&*UBUNTU_PROFILE, &*DEBIAN_PROFILE, &*UBUNTU_APT_PROFILE]
-        .into_iter()
-        .find(|profile| profile.id == id)
+    [
+        &*UBUNTU_PROFILE,
+        &*DEBIAN_PROFILE,
+        &*UBUNTU_APT_PROFILE,
+        &*FEDORA_PROFILE,
+    ]
+    .into_iter()
+    .find(|profile| profile.id == id)
 }
 
 #[must_use]
 pub fn profile_by_digest(digest: &str) -> Option<&'static GuestProfile> {
-    [&*UBUNTU_PROFILE, &*DEBIAN_PROFILE, &*UBUNTU_APT_PROFILE]
-        .into_iter()
-        .find(|profile| profile_digest_for(profile) == digest)
+    [
+        &*UBUNTU_PROFILE,
+        &*DEBIAN_PROFILE,
+        &*UBUNTU_APT_PROFILE,
+        &*FEDORA_PROFILE,
+    ]
+    .into_iter()
+    .find(|profile| profile_digest_for(profile) == digest)
 }
 
 #[must_use]
@@ -99,6 +118,8 @@ pub fn profile_manifest(profile: &GuestProfile) -> &'static str {
         DEBIAN_PROFILE_JSON
     } else if profile.id == UBUNTU_APT_PROFILE.id {
         UBUNTU_APT_PROFILE_JSON
+    } else if profile.id == FEDORA_PROFILE.id {
+        FEDORA_PROFILE_JSON
     } else {
         PROFILE_JSON
     }
@@ -692,6 +713,23 @@ pub async fn commit_image_for(
     .await
 }
 
+async fn stopped_instances(installation_key: &str) -> Result<Vec<String>, GuestError> {
+    let output = podman(
+        RunnerAction::Query,
+        [
+            "ps".to_owned(),
+            "-a".to_owned(),
+            "--filter".to_owned(),
+            format!("label={}={}", label_key("installation"), installation_key),
+            "--format".to_owned(),
+            "{{.Names}}".to_owned(),
+        ],
+    )
+    .await?;
+    let output = checked(output, "observe_failed")?;
+    Ok(output.lines().map(str::to_owned).collect())
+}
+
 pub async fn running_instances(installation_key: &str) -> Result<Vec<GuestInstance>, GuestError> {
     let output = podman(
         RunnerAction::Query,
@@ -741,6 +779,15 @@ pub async fn remove_image(image_id: &str, installation_key: &str) -> Result<(), 
     }
     if !running_instances(installation_key).await?.is_empty() {
         return Err(GuestError::new("in_use", "a guest instance is still running"));
+    }
+    for name in stopped_instances(installation_key).await? {
+        let output = podman(RunnerAction::RemoveOwned, ["rm".to_owned(), "-f".to_owned(), name]).await?;
+        if output.code != Some(0) {
+            return Err(GuestError::new(
+                "remove_failed",
+                "a stopped guest container could not be removed",
+            ));
+        }
     }
     let output = podman(
         RunnerAction::RemoveOwned,

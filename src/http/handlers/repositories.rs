@@ -48,6 +48,10 @@ pub struct SourceInput {
     pub scheme: Option<String>,
     #[validate(max_length(64))]
     pub suite: Option<String>,
+    #[validate(max_length(16))]
+    pub release: Option<String>,
+    #[validate(max_length(64))]
+    pub repo_id: Option<String>,
     #[validate(max_length(512))]
     pub components: Option<String>,
     #[validate(max_length(128))]
@@ -71,7 +75,7 @@ impl SourceInput {
             enabled: matches!(self.enabled.as_deref(), Some("on" | "1" | "true")),
             base_url: self.base_url.clone(),
             verification: VerificationInput {
-                scheme: if self.kind == "apt" {
+                scheme: if self.kind == "apt" || self.kind == "dnf" {
                     match self.scheme.as_deref() {
                         Some("pinned") => "pinned",
                         _ => "profile",
@@ -86,6 +90,8 @@ impl SourceInput {
             options: PortableOptions {
                 index_path: self.index_path.as_deref().unwrap_or_default().trim().to_owned(),
                 suite: self.suite.as_deref().unwrap_or_default().trim().to_owned(),
+                release: self.release.as_deref().unwrap_or_default().trim().to_owned(),
+                repo_id: self.repo_id.as_deref().unwrap_or_default().trim().to_owned(),
                 components: self
                     .components
                     .as_deref()

@@ -139,6 +139,7 @@ async fn apply(
             catalog: None,
             flatpak: None,
             deb: Some(plan.clone()),
+            dnf: None,
         })
         .await
         .expect("the Debian operation applies")
@@ -305,6 +306,8 @@ fn apt_definition(profile: &str, label: &str, base: &str, suite: &str, key: Stri
             suite: suite.to_owned(),
             components: vec!["main".to_owned()],
             architectures: vec!["amd64".to_owned()],
+            release: String::new(),
+            repo_id: String::new(),
         },
     }
 }

@@ -32,6 +32,8 @@ async fn a_signed_debian_source_syncs_and_installs_an_exact_offer(_app: Applicat
             suite: "trixie".to_owned(),
             components: vec!["main".to_owned()],
             architectures: vec!["amd64".to_owned()],
+            release: String::new(),
+            repo_id: String::new(),
         },
     };
     let add = Intent {
@@ -127,6 +129,7 @@ async fn a_signed_debian_source_syncs_and_installs_an_exact_offer(_app: Applicat
         catalog: None,
         flatpak: None,
         deb: Some(plan.clone()),
+        dnf: None,
     };
     let provider = AppImageProvider::new(data.path(), applications.path());
     assert_eq!(
@@ -170,6 +173,7 @@ async fn a_signed_debian_source_syncs_and_installs_an_exact_offer(_app: Applicat
         catalog: None,
         flatpak: None,
         deb: None,
+        dnf: None,
     };
     assert_eq!(
         provider.apply(&removal).await.expect("the removal applies"),

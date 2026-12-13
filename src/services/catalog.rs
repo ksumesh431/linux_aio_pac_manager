@@ -148,6 +148,12 @@ pub async fn plan_sync(intent: &crate::services::operations::Intent) -> Result<C
             "Publish the Debian offers as a complete invisible generation, then swap it atomically".to_owned(),
             "Keep the previous visible generation if verification fails".to_owned(),
         ]
+    } else if source.kind == sources::KIND_DNF {
+        vec![
+            "Fetch the Fedora repository metadata with the pinned DNF5 query".to_owned(),
+            "Record package-signed trust and transport-only metadata trust for every offer".to_owned(),
+            "Publish the offers as a complete invisible generation, then swap it atomically".to_owned(),
+        ]
     } else {
         vec![
             "Fetch and verify the signed portable index".to_owned(),
@@ -178,6 +184,9 @@ pub async fn apply_sync(plan: &CatalogSyncPlan) -> Result<(), Failure> {
         .map_err(|error| Failure::Known(error.code.to_owned()))?;
     if source.kind == sources::KIND_APT {
         return apply_apt_sync(&source, plan).await;
+    }
+    if source.kind == sources::KIND_DNF {
+        return apply_dnf_sync(&source, plan).await;
     }
     let verified = match sources::validate_remote(&definition).await {
         Ok(verified) => verified,
@@ -280,6 +289,121 @@ pub async fn apply_sync(plan: &CatalogSyncPlan) -> Result<(), Failure> {
             "UPDATE sources SET active_generation = {generation_for_update}, last_attempt_at = CURRENT_TIMESTAMP, \
              last_success_at = CURRENT_TIMESTAMP, last_error_code = NULL, verification_json = {verification_json}, \
              updated_at = CURRENT_TIMESTAMP \
+             WHERE public_key = {source_key} AND revision = {revision} AND enabled = TRUE AND retired_at IS NULL"
+        )
+        .update()
+        .await?;
+        if updated > 0 {
+            db::query!("UPDATE catalog_state SET revision = revision + 1, updated_at = CURRENT_TIMESTAMP WHERE id = 1")
+                .update()
+                .await?;
+            let generation = generation.clone();
+            db::query!("DELETE FROM offers WHERE source_id = {source_id} AND generation <> {generation}")
+                .update()
+                .await?;
+        }
+        Ok::<u64, laravel::Error>(updated)
+    })
+    .await
+    .map_err(|error| Failure::Known(format!("database:{error}")))?;
+    if swapped == 0 {
+        let _ = delete_generation(source_id, &generation).await;
+        record_error(&plan.source_key, "stale").await;
+        return Err(Failure::Known("stale".to_owned()));
+    }
+    Ok(())
+}
+
+async fn apply_dnf_sync(source: &Source, plan: &CatalogSyncPlan) -> Result<(), Failure> {
+    use crate::services::packages::dnf;
+    let definition = sources::normalize(&sources::definition_from_row(source))
+        .map_err(|error| Failure::Known(error.code.to_owned()))?;
+    let native = sources::dnf_definition(&definition);
+    let offers = match dnf::sync_offers(&native, &plan.source_key, &plan.source_key).await {
+        Ok(offers) => offers,
+        Err(error) => {
+            record_error(&plan.source_key, error.code).await;
+            return Err(Failure::Known(error.code.to_owned()));
+        }
+    };
+    let offers: Vec<dnf::DnfOffer> = offers
+        .into_iter()
+        .filter(|offer| !matches!(offer.arch.as_str(), "src" | "nosrc"))
+        .collect();
+    let target = dnf::target(&native);
+    let generation = generate_key();
+    let source_id = source.id;
+    for entry in &offers {
+        let metadata = json!({
+            "location": entry.location,
+            "arch": entry.arch,
+            "target_id": target.id,
+            "target_revision": target.revision(),
+            "profile_digest": target.profile_digest,
+            "release": definition.release,
+            "repo_id": definition.repo_id,
+            "trust": dnf::TRUST_PACKAGE_SIGNED,
+            "metadata_trust": dnf::TRUST_METADATA_TRANSPORT,
+            "source_revision": plan.source_revision,
+        })
+        .to_string();
+        let app_key = tuple_hash(&[
+            "single-v1",
+            &plan.source_key,
+            "fedora",
+            &entry.name,
+            &entry.arch,
+            &target.id,
+        ]);
+        let offer_key = tuple_hash(&[
+            "offer-v1",
+            &plan.source_key,
+            "fedora",
+            &entry.name,
+            &entry.full_version(),
+            &entry.arch,
+            &target.id,
+            &entry.location,
+        ]);
+        if let Err(error) = create!(Offer {
+            source_id,
+            generation: generation.clone(),
+            offer_key,
+            app_key,
+            provider: "dnf".to_owned(),
+            profile: "fedora".to_owned(),
+            native_id: entry.name.clone(),
+            version: entry.full_version(),
+            arch: entry.arch.clone(),
+            channel: target.id.clone(),
+            display_name: entry.name.clone(),
+            summary: if entry.summary.is_empty() {
+                None
+            } else {
+                Some(entry.summary.clone())
+            },
+            aliases_json: "[]".to_owned(),
+            icon_digest: None,
+            artifact_pin: String::new(),
+            download_bytes: Some(entry.size),
+            installed_bytes: None,
+            metadata_json: metadata,
+            created_at: laravel::now(),
+        })
+        .await
+        {
+            let _ = delete_generation(source_id, &generation).await;
+            record_error(&plan.source_key, "offer_insert_failed").await;
+            return Err(Failure::Known(format!("database:{error}")));
+        }
+    }
+    let source_key = plan.source_key.clone();
+    let generation_for_update = generation.clone();
+    let revision = plan.source_revision;
+    let swapped = db::transaction(async |_| {
+        let updated = db::query!(
+            "UPDATE sources SET active_generation = {generation_for_update}, last_attempt_at = CURRENT_TIMESTAMP, \
+             last_success_at = CURRENT_TIMESTAMP, last_error_code = NULL, updated_at = CURRENT_TIMESTAMP \
              WHERE public_key = {source_key} AND revision = {revision} AND enabled = TRUE AND retired_at IS NULL"
         )
         .update()
@@ -472,7 +596,7 @@ pub async fn prepare_offer(
         .as_deref()
         .ok_or_else(|| SourceFailure::new("unknown_offer", "the generation is missing"))?;
     let rows = db::query!(
-        "SELECT o.offer_key, o.provider, o.display_name, o.artifact_pin, o.metadata_json,          o.generation, o.profile, s.public_key AS source_key, s.label AS source_label, s.revision AS source_revision,          s.active_generation, s.enabled, s.retired_at, s.config_json          FROM offers o JOIN sources s ON s.id = o.source_id WHERE o.offer_key = {offer_key} LIMIT 1"
+        "SELECT o.offer_key, o.provider, o.display_name, o.native_id, o.version, o.arch, o.artifact_pin, o.metadata_json,          o.generation, o.profile, s.public_key AS source_key, s.label AS source_label, s.revision AS source_revision,          s.active_generation, s.enabled, s.retired_at, s.config_json          FROM offers o JOIN sources s ON s.id = o.source_id WHERE o.offer_key = {offer_key} LIMIT 1"
     )
     .select()
     .await
@@ -496,6 +620,9 @@ pub async fn prepare_offer(
     let provider: String = row.try_get("provider").map_err(db_failure)?;
     let profile: String = row.try_get("profile").map_err(db_failure)?;
     let name: String = row.try_get("display_name").map_err(db_failure)?;
+    let native_id: String = row.try_get("native_id").map_err(db_failure)?;
+    let version: String = row.try_get("version").map_err(db_failure)?;
+    let arch: String = row.try_get("arch").map_err(db_failure)?;
     let pin: String = row.try_get("artifact_pin").map_err(db_failure)?;
     let metadata_json: String = row.try_get("metadata_json").map_err(db_failure)?;
     let config_json: String = row.try_get("config_json").map_err(db_failure)?;
@@ -504,6 +631,7 @@ pub async fn prepare_offer(
         .map_err(|_| SourceFailure::new("invalid_offer", "the offer metadata is malformed"))?;
     let artifact_path = metadata
         .get("artifact_path")
+        .or_else(|| metadata.get("location"))
         .and_then(|value| value.as_str())
         .ok_or_else(|| SourceFailure::new("invalid_offer", "the artifact path is missing"))?;
     let config: Value = serde_json::from_str(&config_json)
@@ -517,6 +645,12 @@ pub async fn prepare_offer(
     let url = base
         .join(artifact_path)
         .map_err(|_| SourceFailure::new("invalid_offer", "the artifact path is invalid"))?;
+    if url.scheme() != "https" || url.host_str() != base.host_str() || !url.path().starts_with(base.path()) {
+        return Err(SourceFailure::new(
+            "invalid_offer",
+            "the artifact is outside the pinned repository origin",
+        ));
+    }
     let response = client::get(url.as_str()).timeout(60.seconds()).await.map_err(|error| {
         SourceFailure::new("download_failed", format!("the artifact could not be fetched: {error}"))
     })?;
@@ -531,7 +665,7 @@ pub async fn prepare_offer(
         return Err(SourceFailure::new("artifact_too_large", "the artifact is too large"));
     }
     let digest = sha256_hex(bytes);
-    if digest != pin {
+    if !pin.is_empty() && digest != pin {
         return Err(SourceFailure::new(
             "artifact_changed",
             "the artifact digest does not match the signed offer",
@@ -600,6 +734,30 @@ pub async fn prepare_offer(
                 return Err(SourceFailure::new(
                     "artifact_changed",
                     "the staged package digest changed",
+                ));
+            }
+        }
+        "dnf" => {
+            let target_revision = metadata
+                .get("target_revision")
+                .and_then(|value| value.as_str())
+                .unwrap_or_default();
+            if target_revision != crate::services::packages::dnf::target_revision() {
+                return Err(SourceFailure::new(
+                    "wrong_target",
+                    "the offer was published for a different Fedora target",
+                ));
+            }
+            let inspected = crate::services::packages::dnf::inspect(&staged)
+                .map_err(|error| SourceFailure::new(error.code, error.message))?;
+            if inspected.sha256 != digest
+                || inspected.name != native_id
+                || inspected.full_version() != version
+                || inspected.arch != arch
+            {
+                return Err(SourceFailure::new(
+                    "artifact_changed",
+                    "the downloaded RPM identity does not match the reviewed offer",
                 ));
             }
         }

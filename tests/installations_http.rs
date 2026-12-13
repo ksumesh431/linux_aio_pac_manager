@@ -491,10 +491,117 @@ async fn a_deb_target_choice_renders_and_persists_through_the_review_pages(app: 
             catalog: None,
             flatpak: None,
             deb: None,
+            dnf: None,
         })
         .await
         .expect("the Ubuntu installation removes");
     assert_eq!(removed, app::services::operations::Observation::Absent);
+    assert!(!app::services::packages::guest::image_exists(&image_id).await);
+    Ok(())
+}
+
+#[ignore = "lab: needs rootless Podman and the Fedora RPM test image"]
+#[laravel::test]
+async fn a_local_rpm_reaches_review_and_installs_through_the_queue(app: Application) -> laravel::Result<()> {
+    let temp = tempdir().unwrap();
+    let data = temp.path().join("data");
+    let applications = temp.path().join("applications");
+    let fake = TauriFake::new().with_data_dir(&data);
+    let _tauri = app.swap(fake.handle());
+    let rpm = std::env::var("AIO_S14_RPM")
+        .unwrap_or_else(|_| "/tmp/aio-s14/out/repo/desk-clock-2.0.0-1.fc43.x86_64.rpm".to_owned());
+    fake.script_open_files(Some(vec![std::path::PathBuf::from(rpm)]));
+
+    let response = app.post("/file-selections").await;
+    response.assert_redirect();
+    let location = response.header("location").expect("redirect location").to_owned();
+    let batch_key = location.trim_start_matches("/intake/").to_owned();
+    let page = app.get(&location).await;
+    page.assert_ok()
+        .assert_inertia()
+        .component("Intake/Preview")
+        .equals("batch.items.0.family", "rpm")
+        .equals("batch.items.0.providerAvailable", true);
+    let intake_key = page
+        .assert_inertia()
+        .prop("batch.items.0.intakeKey")
+        .and_then(|value| value.as_str())
+        .expect("intake key")
+        .to_owned();
+    let message = page
+        .assert_inertia()
+        .prop("batch.items.0.message")
+        .and_then(|value| value.as_str())
+        .expect("intake message")
+        .to_owned();
+    assert!(message.contains("fedora:43:x86_64"), "{message}");
+
+    let response = app
+        .post(format!("/intake/{batch_key}/installations"))
+        .form([("request_key", generate_key()), ("intake_key", intake_key)])
+        .await;
+    response.assert_redirect();
+    let operation_key = response
+        .header("location")
+        .expect("activity location")
+        .trim_start_matches("/activity/")
+        .to_owned();
+    let provider = AppImageProvider::new(&data, &applications);
+    app::services::operations::run_until_idle(&provider, 8).await.unwrap();
+    let planned = find_operation(&operation_key).await;
+    assert_eq!(planned.state, "awaiting_review");
+    let page = app.get(format!("/activity/{operation_key}")).await;
+    page.assert_ok()
+        .assert_inertia()
+        .component("Activity/Show")
+        .equals("operation.review.dnf.targetId", "fedora:43:x86_64")
+        .equals("operation.review.dnf.profile", "fedora-43-rpm-test")
+        .equals("operation.review.dnf.version", "2:2.0.0-1.fc43");
+    app.post(format!("/activity/{operation_key}/confirmations"))
+        .form([
+            ("revision", planned.revision.to_string()),
+            ("plan_digest", planned.plan_digest.clone().unwrap()),
+        ])
+        .await
+        .assert_redirect();
+    app::services::operations::run_until_idle(&provider, 8).await.unwrap();
+    assert_eq!(find_operation(&operation_key).await.state, "succeeded");
+    let installation = Installation::query().first().await?.unwrap();
+    assert_eq!(installation.profile, "fedora-43-rpm-test");
+    assert_eq!(installation.channel, "fedora:43:x86_64");
+    let receipt: serde_json::Value = serde_json::from_str(installation.receipt_json.as_deref().unwrap())?;
+    let image_id = receipt["locator"]["imageId"].as_str().unwrap().to_owned();
+    let remove = app::services::installations::plan_remove(
+        &app::services::installations::paths_for(&data),
+        &applications,
+        &installation.public_key,
+        &generate_key(),
+        installation.revision,
+        "remove",
+    )
+    .await
+    .expect("the Fedora removal plan builds");
+    let remove_key = remove.operation_key.clone();
+    provider
+        .apply(&Plan {
+            operation_key: remove_key,
+            kind: "remove".to_owned(),
+            marker: installation.display_name,
+            choices: Vec::new(),
+            choice: None,
+            required_acknowledgements: Vec::new(),
+            install: None,
+            tar: None,
+            removal: Some(remove),
+            check: None,
+            source: None,
+            catalog: None,
+            flatpak: None,
+            deb: None,
+            dnf: None,
+        })
+        .await
+        .expect("the Fedora removal applies");
     assert!(!app::services::packages::guest::image_exists(&image_id).await);
     Ok(())
 }

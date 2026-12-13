@@ -146,6 +146,39 @@ export interface DebPlan {
     warnings: string[];
 }
 
+export interface RpmPlan {
+    installationKey: string;
+    operationKey: string;
+    intakeKey: string;
+    provider: string;
+    profile: string;
+    targetId: string;
+    targetRevision: string;
+    nativeId: string;
+    version: string;
+    arch: string;
+    nevra: string;
+    channel: string;
+    displayName: string;
+    sourceLabel: string;
+    sourceSha256: string;
+    sourceSize: number;
+    trust: string;
+    sourceKey: string | null;
+    sourceRevision: number | null;
+    offerKey: string | null;
+    declaredDependencies: string[];
+    resolved: string[];
+    installedBytes: number;
+    entryId: string;
+    executable: string[];
+    runtimeReference: string;
+    runtimeDigest: string;
+    locationLabel: string;
+    effects: string[];
+    warnings: string[];
+}
+
 export interface CheckPlan {
     installationKey: string;
     revision: number;
@@ -218,6 +251,7 @@ export interface OperationReview {
     tar: TarPlan | null;
     flatpak: FlatpakPlan | null;
     deb: DebPlan | null;
+    dnf: RpmPlan | null;
     removal: RemovePlan | null;
     check: CheckPlan | null;
     source: SourceChangePlan | null;
@@ -244,6 +278,7 @@ export interface OperationDetail extends OperationRow {
     tar: TarPlan | null;
     flatpak: FlatpakPlan | null;
     deb: DebPlan | null;
+    dnf: RpmPlan | null;
     removal: RemovePlan | null;
     check: CheckPlan | null;
     source: SourceChangePlan | null;

@@ -120,6 +120,8 @@ pub struct Plan {
     pub flatpak: Option<crate::services::installations::FlatpakInstallPlan>,
     #[serde(default)]
     pub deb: Option<crate::services::installations::DebInstallPlan>,
+    #[serde(default)]
+    pub dnf: Option<crate::services::installations::RpmInstallPlan>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -671,6 +673,38 @@ async fn plan_deb_branch(
     }
 }
 
+async fn plan_rpm_branch(
+    operation: &Operation,
+    plan: &mut Plan,
+    workspace: &std::path::Path,
+    intent: &Intent,
+) -> Result<bool, OperationError> {
+    let outcome = crate::services::installations::plan_rpm_install(
+        &crate::services::installations::paths_for(workspace),
+        &operation.public_key,
+        intent,
+    )
+    .await;
+    match outcome {
+        Ok(rpm) => {
+            plan.marker = rpm.display_name.clone();
+            plan.dnf = Some(rpm);
+            Ok(false)
+        }
+        Err(failure) => {
+            finish(
+                operation,
+                STATE_FAILED,
+                Some(failure.code),
+                None,
+                json!({ "reason": failure.message }),
+            )
+            .await?;
+            Ok(true)
+        }
+    }
+}
+
 async fn plan_operation(
     operation: Operation,
     workspace: Option<&std::path::Path>,
@@ -717,6 +751,7 @@ async fn plan_operation(
             catalog: None,
             flatpak: None,
             deb: None,
+            dnf: None,
         };
         finish_choice(&operation, &plan).await?;
         return Ok(());
@@ -737,6 +772,7 @@ async fn plan_operation(
         catalog: None,
         flatpak: None,
         deb: None,
+        dnf: None,
     };
 
     if operation.kind == KIND_INSTALL
@@ -794,6 +830,7 @@ async fn plan_operation(
             Ok(prepared) => {
                 let is_tar = prepared.provider == "tar";
                 let is_apt = prepared.provider == "apt";
+                let is_dnf = prepared.provider == "dnf";
                 let mut inner = intent.clone();
                 inner.intake_key = Some(prepared.intake_key);
                 inner.source_name = Some(prepared.source_name);
@@ -805,6 +842,11 @@ async fn plan_operation(
                 inner.target = prepared.target.clone();
                 let result = if is_apt {
                     if plan_deb_branch(&operation, &mut plan, workspace, &inner, selected.as_deref()).await? {
+                        return Ok(());
+                    }
+                    Ok(())
+                } else if is_dnf {
+                    if plan_rpm_branch(&operation, &mut plan, workspace, &inner).await? {
                         return Ok(());
                     }
                     Ok(())
@@ -875,6 +917,11 @@ async fn plan_operation(
         };
         let result = if intent.provider.as_deref() == Some("deb") {
             if plan_deb_branch(&operation, &mut plan, workspace, &intent, selected.as_deref()).await? {
+                return Ok(());
+            }
+            Ok(())
+        } else if intent.provider.as_deref() == Some("dnf") {
+            if plan_rpm_branch(&operation, &mut plan, workspace, &intent).await? {
                 return Ok(());
             }
             Ok(())

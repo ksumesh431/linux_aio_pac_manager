@@ -58,6 +58,10 @@ pub struct PortableOptions {
     pub components: Vec<String>,
     #[serde(default)]
     pub architectures: Vec<String>,
+    #[serde(default)]
+    pub release: String,
+    #[serde(default)]
+    pub repo_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -90,6 +94,12 @@ pub struct NormalizedSource {
     pub key_path: String,
     #[serde(default)]
     pub scheme: String,
+    #[serde(default)]
+    pub release: String,
+    #[serde(default)]
+    pub repo_id: String,
+    #[serde(default)]
+    pub repo_file: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -194,6 +204,9 @@ pub struct VerifiedIndex {
 
 pub const KIND_FLATPAK: &str = "flatpak";
 pub const KIND_APT: &str = "apt";
+pub const KIND_DNF: &str = "dnf";
+pub const PROFILE_FEDORA: &str = "fedora";
+pub const TRUST_PACKAGE_SIGNED: &str = "package_signed";
 pub const PROFILE_DEBIAN: &str = "debian";
 pub const TRUST_SIGNED_SUITE: &str = "signed_suite";
 pub const PROFILE_FLATPAK: &str = "user-remote";
@@ -269,6 +282,9 @@ fn normalize_flatpak(definition: &SourceDefinition) -> Result<NormalizedSource, 
         deb822: String::new(),
         key_path: String::new(),
         scheme: String::new(),
+        release: String::new(),
+        repo_id: String::new(),
+        repo_file: String::new(),
     })
 }
 
@@ -420,11 +436,69 @@ fn normalize_apt(definition: &SourceDefinition) -> Result<NormalizedSource, Sour
         deb822: normalized.deb822.clone(),
         key_path: normalized.key_path.clone(),
         scheme: normalized.scheme.clone(),
+        release: String::new(),
+        repo_id: String::new(),
+        repo_file: String::new(),
+    })
+}
+
+fn normalize_dnf(definition: &SourceDefinition) -> Result<NormalizedSource, SourceFailure> {
+    use crate::services::packages::dnf;
+    let dnf_definition = dnf::DnfSource {
+        kind: definition.kind.clone(),
+        profile: definition.profile.clone(),
+        label: definition.label.clone(),
+        enabled: definition.enabled,
+        base_url: definition.base_url.clone(),
+        verification: dnf::DnfVerification {
+            scheme: definition.verification.scheme.clone(),
+            key_id: definition.verification.key_id.clone(),
+            public_key: definition.verification.public_key.clone(),
+        },
+        options: dnf::DnfOptions {
+            release: definition.options.release.clone(),
+            repo_id: definition.options.repo_id.clone(),
+            architectures: definition.options.architectures.clone(),
+        },
+    };
+    let normalized = dnf::normalize(&dnf_definition).map_err(|error| SourceFailure::new(error.code, error.message))?;
+    Ok(NormalizedSource {
+        kind: KIND_DNF.to_owned(),
+        profile: PROFILE_FEDORA.to_owned(),
+        label: normalized.label.clone(),
+        base_url: normalized.base_url.clone(),
+        index_path: String::new(),
+        key_id: normalized.key_id.clone(),
+        public_key: normalized.public_key.clone(),
+        fingerprint: normalized.fingerprint.clone(),
+        endpoint_key: normalized.endpoint_key.clone(),
+        cache_key: normalized.cache_key.clone(),
+        config_json: normalized.config_json.clone(),
+        verification_json: normalized.verification_json.clone(),
+        trust: normalized.trust.clone(),
+        enabled: normalized.enabled,
+        suite: normalized.release.clone(),
+        components: Vec::new(),
+        architectures: normalized.architectures.clone(),
+        deb822: String::new(),
+        key_path: normalized.key_path.clone(),
+        scheme: definition.verification.scheme.clone(),
+        release: normalized.release.clone(),
+        repo_id: normalized.repo_id.clone(),
+        repo_file: normalized.repo_file.clone(),
     })
 }
 
 fn endpoint_label_for(definition: &SourceDefinition) -> String {
-    if definition.kind == KIND_APT {
+    if definition.kind == KIND_DNF {
+        format!(
+            "{}/{} {} [{}]",
+            definition.base_url.trim_end_matches('/'),
+            definition.options.release,
+            definition.options.repo_id,
+            definition.options.architectures.join(" ")
+        )
+    } else if definition.kind == KIND_APT {
         format!(
             "{}/{} {} [{}]",
             definition.base_url.trim_end_matches('/'),
@@ -438,7 +512,15 @@ fn endpoint_label_for(definition: &SourceDefinition) -> String {
 }
 
 fn normalized_endpoint_label(definition: &NormalizedSource) -> String {
-    if definition.kind == KIND_APT {
+    if definition.kind == KIND_DNF {
+        format!(
+            "{}/{} {} [{}]",
+            definition.base_url.trim_end_matches('/'),
+            definition.release,
+            definition.repo_id,
+            definition.architectures.join(" ")
+        )
+    } else if definition.kind == KIND_APT {
         format!(
             "{}/{} {} [{}]",
             definition.base_url.trim_end_matches('/'),
@@ -448,6 +530,29 @@ fn normalized_endpoint_label(definition: &NormalizedSource) -> String {
         )
     } else {
         format!("{}{}", definition.base_url, definition.index_path)
+    }
+}
+
+/// Rebuild the native DNF view of a normalized source row.
+pub fn dnf_definition(definition: &NormalizedSource) -> crate::services::packages::dnf::NormalizedDnfSource {
+    crate::services::packages::dnf::NormalizedDnfSource {
+        profile: definition.profile.clone(),
+        label: definition.label.clone(),
+        enabled: definition.enabled,
+        base_url: definition.base_url.clone(),
+        release: definition.release.clone(),
+        repo_id: definition.repo_id.clone(),
+        architectures: definition.architectures.clone(),
+        key_id: definition.key_id.clone(),
+        public_key: definition.public_key.clone(),
+        fingerprint: definition.fingerprint.clone(),
+        endpoint_key: definition.endpoint_key.clone(),
+        cache_key: definition.cache_key.clone(),
+        config_json: definition.config_json.clone(),
+        verification_json: definition.verification_json.clone(),
+        repo_file: definition.repo_file.clone(),
+        key_path: definition.key_path.clone(),
+        trust: definition.trust.clone(),
     }
 }
 
@@ -468,6 +573,9 @@ pub fn normalize(definition: &SourceDefinition) -> Result<NormalizedSource, Sour
     }
     if definition.kind == KIND_APT {
         return normalize_apt(definition);
+    }
+    if definition.kind == KIND_DNF {
+        return normalize_dnf(definition);
     }
     if definition.kind != KIND_PORTABLE || definition.profile != PROFILE_PORTABLE {
         return Err(SourceFailure::new(
@@ -523,6 +631,9 @@ pub fn normalize(definition: &SourceDefinition) -> Result<NormalizedSource, Sour
         deb822: String::new(),
         key_path: String::new(),
         scheme: String::new(),
+        release: String::new(),
+        repo_id: String::new(),
+        repo_file: String::new(),
     })
 }
 
@@ -567,6 +678,18 @@ pub fn definition_from_row(source: &Source) -> SourceDefinition {
             suite: config
                 .get("options")
                 .and_then(|value| value.get("suite"))
+                .and_then(|value| value.as_str())
+                .unwrap_or_default()
+                .to_owned(),
+            release: config
+                .get("options")
+                .and_then(|value| value.get("release"))
+                .and_then(|value| value.as_str())
+                .unwrap_or_default()
+                .to_owned(),
+            repo_id: config
+                .get("options")
+                .and_then(|value| value.get("repo_id"))
                 .and_then(|value| value.as_str())
                 .unwrap_or_default()
                 .to_owned(),
@@ -651,7 +774,16 @@ pub async fn plan_change(intent: &Intent) -> Result<SourceChangePlan, SourceFail
                 current: None,
                 definition: Some(normalized),
                 effects: source_effects(action, definition.enabled, &effect_kind, &effect_profile),
-                warnings: source_warnings(definition.enabled),
+                warnings: {
+                    let mut warnings = source_warnings(definition.enabled);
+                    if definition.kind == KIND_DNF {
+                        warnings.push(
+                            "Repository metadata is not GPG-signed; only RPM package signatures are trusted."
+                                .to_owned(),
+                        );
+                    }
+                    warnings
+                },
             })
         }
         "edit" => {
@@ -692,7 +824,16 @@ pub async fn plan_change(intent: &Intent) -> Result<SourceChangePlan, SourceFail
                 current: Some(summary_from_row(&current)),
                 definition: Some(normalized),
                 effects: source_effects(action, definition.enabled, &effect_kind, &effect_profile),
-                warnings: source_warnings(definition.enabled),
+                warnings: {
+                    let mut warnings = source_warnings(definition.enabled);
+                    if definition.kind == KIND_DNF {
+                        warnings.push(
+                            "Repository metadata is not GPG-signed; only RPM package signatures are trusted."
+                                .to_owned(),
+                        );
+                    }
+                    warnings
+                },
             })
         }
         "disable" | "retire" => {
@@ -748,6 +889,13 @@ pub async fn apply_change(plan: &SourceChangePlan) -> Result<(), Failure> {
                 .ok_or_else(|| Failure::Known("invalid_source".to_owned()))?;
             let validation = if definition.kind == KIND_FLATPAK {
                 apply_flatpak_source(definition)?;
+                None
+            } else if definition.kind == KIND_DNF {
+                if definition.enabled {
+                    crate::services::packages::dnf::verify_source(&dnf_definition(definition))
+                        .await
+                        .map_err(|error| Failure::Known(error.code.to_owned()))?;
+                }
                 None
             } else if definition.kind == KIND_APT {
                 if definition.enabled {
@@ -830,6 +978,13 @@ pub async fn apply_change(plan: &SourceChangePlan) -> Result<(), Failure> {
                 return Err(Failure::Known("identity_changed".to_owned()));
             }
             let validation = if definition.kind == KIND_FLATPAK {
+                None
+            } else if definition.kind == KIND_DNF {
+                if definition.enabled {
+                    crate::services::packages::dnf::verify_source(&dnf_definition(definition))
+                        .await
+                        .map_err(|error| Failure::Known(error.code.to_owned()))?;
+                }
                 None
             } else if definition.kind == KIND_APT {
                 if definition.enabled {
@@ -1179,11 +1334,14 @@ fn source_effects(action: &str, enabled: bool, kind: &str, profile: &str) -> Vec
     let apt = kind == KIND_APT;
     let family = match profile {
         "ubuntu" => "Ubuntu",
+        "fedora" => "Fedora",
         _ => "Debian",
     };
     let mut effects = vec![
         if action == "add" {
-            if apt {
+            if kind == KIND_DNF {
+                "Create a Fedora DNF source definition".to_owned()
+            } else if apt {
                 format!(
                     "Create {} {family} APT source definition",
                     if family == "Ubuntu" { "an" } else { "a" }
@@ -1191,6 +1349,8 @@ fn source_effects(action: &str, enabled: bool, kind: &str, profile: &str) -> Vec
             } else {
                 "Create a portable source definition".to_owned()
             }
+        } else if kind == KIND_DNF {
+            "Update the Fedora DNF source definition".to_owned()
         } else if apt {
             format!("Update the {family} APT source definition")
         } else {
@@ -1199,7 +1359,10 @@ fn source_effects(action: &str, enabled: bool, kind: &str, profile: &str) -> Vec
         "Keep installed applications and their receipts unchanged".to_owned(),
     ];
     if enabled {
-        effects.push(if apt {
+        effects.push(if kind == KIND_DNF {
+            "Fetch the repository metadata with DNF5; package signatures are enforced when an RPM is installed"
+                .to_owned()
+        } else if apt {
             "Fetch and verify the signed InRelease and suite scope before enabling".to_owned()
         } else {
             "Fetch and verify the signed portable index before enabling".to_owned()

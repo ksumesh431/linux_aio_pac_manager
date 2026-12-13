@@ -63,7 +63,10 @@ function IntakePreview({ batch }: Props) {
                     {batch.items.map((item) => {
                         const recognized = item.family !== 'unknown';
                         const canInstall =
-                            (item.family === 'appimage' || item.family === 'tar' || item.family === 'deb') &&
+                            (item.family === 'appimage' ||
+                                item.family === 'tar' ||
+                                item.family === 'deb' ||
+                                item.family === 'rpm') &&
                             item.providerAvailable;
                         const canReviewFlatpak =
                             (item.family === 'flatpak' ||

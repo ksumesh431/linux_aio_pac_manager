@@ -11,7 +11,14 @@ interface SourceDefinition {
     enabled: boolean;
     base_url: string;
     verification: { scheme: string; key_id: string; public_key: string };
-    options: { index_path: string; suite: string; components: string[]; architectures: string[] };
+    options: {
+        index_path: string;
+        suite: string;
+        components: string[];
+        architectures: string[];
+        release: string;
+        repo_id: string;
+    };
 }
 
 interface SourceRow {
@@ -40,6 +47,7 @@ function SourceFields({ definition }: { definition?: SourceDefinition }) {
     const [kind, setKind] = useState(definition?.kind ?? 'portable');
     const [aptProfile, setAptProfile] = useState(definition?.kind === 'apt' ? definition.profile : 'debian');
     const isApt = kind === 'apt';
+    const isDnf = kind === 'dnf';
     const isUbuntu = aptProfile === 'ubuntu';
     return (
         <div className="grid gap-3 sm:grid-cols-2">
@@ -53,6 +61,7 @@ function SourceFields({ definition }: { definition?: SourceDefinition }) {
                 >
                     <option value="portable">Portable source</option>
                     <option value="apt">APT source (Debian or Ubuntu)</option>
+                    <option value="dnf">Fedora DNF repository</option>
                 </select>
             </label>
             <label className="text-sm">
@@ -66,7 +75,13 @@ function SourceFields({ definition }: { definition?: SourceDefinition }) {
                 />
             </label>
             <label className="text-sm sm:col-span-2">
-                {isApt ? (isUbuntu ? 'HTTPS Ubuntu archive' : 'HTTPS Debian mirror') : 'Base URL'}
+                {isApt
+                    ? isUbuntu
+                        ? 'HTTPS Ubuntu archive'
+                        : 'HTTPS Debian mirror'
+                    : isDnf
+                      ? 'HTTPS Fedora repository'
+                      : 'Base URL'}
                 <input
                     name="base_url"
                     type="url"
@@ -77,12 +92,79 @@ function SourceFields({ definition }: { definition?: SourceDefinition }) {
                             ? isUbuntu
                                 ? 'https://archive.ubuntu.com/ubuntu/'
                                 : 'https://deb.debian.org/debian/'
-                            : 'https://example.com/portable/'
+                            : isDnf
+                              ? 'https://mirror.example/fedora/43/'
+                              : 'https://example.com/portable/'
                     }
                     className={fieldClass}
                 />
             </label>
-            {isApt ? (
+            {isDnf ? (
+                <>
+                    <input type="hidden" name="profile" value="fedora" />
+                    <label className="text-sm">
+                        Release
+                        <input
+                            name="release"
+                            defaultValue={definition?.kind === 'dnf' ? definition.options.release : '43'}
+                            required
+                            maxLength={16}
+                            className={fieldClass}
+                        />
+                    </label>
+                    <label className="text-sm">
+                        Repository ID
+                        <input
+                            name="repo_id"
+                            defaultValue={definition?.kind === 'dnf' ? definition.options.repo_id : 'fedora'}
+                            required
+                            maxLength={64}
+                            className={fieldClass}
+                        />
+                    </label>
+                    <label className="text-sm">
+                        Key trust
+                        <select
+                            name="scheme"
+                            defaultValue={definition?.verification.scheme === 'profile' ? 'profile' : 'pinned'}
+                            className={fieldClass}
+                        >
+                            <option value="pinned">Explicitly pinned RPM key</option>
+                            <option value="profile">Fedora profile key</option>
+                        </select>
+                    </label>
+                    <label className="text-sm">
+                        Key ID
+                        <input
+                            name="key_id"
+                            defaultValue={definition?.verification.key_id ?? 'fedora'}
+                            required
+                            maxLength={64}
+                            className={fieldClass}
+                        />
+                    </label>
+                    <label className="text-sm">
+                        Architectures
+                        <input
+                            name="architectures"
+                            defaultValue={definition?.options.architectures.join(' ') ?? 'x86_64'}
+                            required
+                            maxLength={128}
+                            className={fieldClass}
+                        />
+                    </label>
+                    <label className="text-sm sm:col-span-2">
+                        RPM signing key (armored)
+                        <textarea
+                            name="public_key"
+                            defaultValue={definition?.verification.public_key ?? ''}
+                            required
+                            rows={5}
+                            className={`${fieldClass} font-mono`}
+                        />
+                    </label>
+                </>
+            ) : isApt ? (
                 <>
                     <label className="text-sm">
                         APT profile

@@ -255,6 +255,53 @@ fn stage_one(root: &Path, path: &Path) -> Preview {
             ),
             Err(error) => (false, Some(error.code), error.message),
         }
+    } else if family == Family::Rpm {
+        match crate::services::packages::dnf::inspect(&target) {
+            Ok(package) => {
+                let target_id = crate::services::packages::dnf::target_id();
+                let entry = package.entry_command.is_some()
+                    || package
+                        .files
+                        .iter()
+                        .any(|path| path == &format!("/usr/bin/{}", package.name));
+                if package.is_source() {
+                    (
+                        false,
+                        Some("source_rpm"),
+                        "A source RPM cannot be installed as a binary package.".to_owned(),
+                    )
+                } else if !package.compatible_with(&crate::services::packages::guest::fedora_profile().guest_arch) {
+                    (
+                        false,
+                        Some("incompatible_arch"),
+                        format!(
+                            "{} {} is built for {}, not the {target_id} target.",
+                            package.name,
+                            package.full_version(),
+                            package.arch
+                        ),
+                    )
+                } else if !entry {
+                    (
+                        false,
+                        Some("no_entrypoint"),
+                        "The RPM has no desktop entry or package executable.".to_owned(),
+                    )
+                } else {
+                    (
+                        true,
+                        None,
+                        format!(
+                            "Fedora {} {} ({}) is ready to review for {target_id}. Nothing has run yet.",
+                            package.name,
+                            package.full_version(),
+                            package.arch
+                        ),
+                    )
+                }
+            }
+            Err(error) => (false, Some(error.code), error.message),
+        }
     } else if family == Family::Deb {
         match crate::services::packages::apt::inspect(&target).and_then(|package| {
             crate::services::packages::apt::inspect_payload(&target).map(|payload| (package, payload))

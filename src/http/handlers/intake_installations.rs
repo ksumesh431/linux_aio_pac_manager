@@ -29,6 +29,7 @@ pub async fn store(
         "appimage" => "appimage",
         "tar" => "tar",
         "deb" => "deb",
+        "rpm" => "dnf",
         _ => return Ok(Redirect::back().with("status", "This file has no available installer.")),
     };
     if item.sha256.is_empty() {

@@ -365,6 +365,8 @@ fn apt_sources_accept_a_pinned_key_or_the_debian_profile_only() {
         suite: "trixie".to_owned(),
         components: vec!["main".to_owned()],
         architectures: vec!["amd64".to_owned()],
+        release: String::new(),
+        repo_id: String::new(),
     };
     let definition = SourceDefinition {
         kind: "apt".to_owned(),
@@ -420,6 +422,8 @@ fn apt_sources_accept_a_pinned_key_or_the_debian_profile_only() {
             suite: "noble".to_owned(),
             components: vec!["main".to_owned()],
             architectures: vec!["amd64".to_owned()],
+            release: String::new(),
+            repo_id: String::new(),
         },
     };
     let normalized = sources::normalize(&ubuntu).unwrap();
