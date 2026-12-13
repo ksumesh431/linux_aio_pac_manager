@@ -1,0 +1,37 @@
+-----BEGIN PGP SIGNED MESSAGE-----
+Hash: SHA512
+
+Architectures: amd64
+Codename: trixie
+Components: main
+Date: Sun, 13 Dec 2026 06:31:17 +0000
+Label: Fixture
+Origin: Fixture
+Suite: trixie
+MD5Sum:
+ 359312d217999f3fe88650bec391390c              138 Release
+ b1a112e75f2dcd1e9cd244c80c1e7605             1513 main/binary-amd64/Packages
+ 042f8a8f77e2c521c961eb18fa67fd95              655 main/binary-amd64/Packages.gz
+SHA1:
+ d66d44e9f5889b88e2a5f4518575556d302344a4              138 Release
+ dfb47d5e45e661aa368a387d7ade9252dcb88401             1513 main/binary-amd64/Packages
+ a94a7612be4ecd5ccecfeb1cce03ea58e5c305ba              655 main/binary-amd64/Packages.gz
+SHA256:
+ 0b770872eca7730577e4b03fe56bea8c8297697426a1cb7565abd438825fddc5              138 Release
+ 026023b94e5e50cc47c66033cb7a9e675fdec48981db890351145c34ae28be5d             1513 main/binary-amd64/Packages
+ 9e46e71c44989f50a5f5bf189609a4eacbd52269521052dcd49283420d211cad              655 main/binary-amd64/Packages.gz
+SHA512:
+ 02aed481cf2b92ba6c1c7fe65648286ce5adde6454630dd467e0abb3e180ac27b1c856344f3dc23b796f3ce5ae7fc49fd3caba863ffe93abb1fe5a2ecebe7cb2              138 Release
+ 58dba00b8c18d0d7d1053c57d3226e1b4944dba76a8fcf8cede3dab933e1fbbe1e403b9a6ffe31b9db22e727e154066528df1cfd783ef32bc4fd831234b6192b             1513 main/binary-amd64/Packages
+ 341f9f29b4bd142d9a54ad6f8a9f8468769ab4be9726e9cc0bcf91c1e8bb464c0b67aa146d91afc748f520213a93693205179ee9b06427e4777a05aba0d91afa              655 main/binary-amd64/Packages.gz
+-----BEGIN PGP SIGNATURE-----
+
+iQEzBAEBCgAdFiEED9L9bdgq7CJQG9X/bumIqtYT6lMFAmseO7UACgkQbumIqtYT
+6lPKvAgArHCMFkVlyjpdavE6IX/cVmfAqQQXIXu3N7JudGuKah1N43S3Ru/1QF1+
+ZtM375qyiSton8RQ5J7IjkL+PE/diBLwECljXYxRAXWD2nhko8e6j2J4GMAmwyfF
+4/2c/Vc8nSjQX1AbBlzDRrKHQKGG0Uzt7KmgR1Y0puAOFMr6UFgzEP3pRwsvS8cq
+QSRAF8r/SlDYY1L60/7m1nET7x8ZGkfuTkYiqrCOnf6qRvPgsgwa4scb8SsOqLBp
+i6qkRaBsTeY9rj9ZfEs1w1mwPXhrKgk5/8P13J325aNjCk+DW4UM+43cCHw9U9ZD
+D5jbX7uuUb0MD56cXCE9uEq9xqxeew==
+=/D1W
+-----END PGP SIGNATURE-----

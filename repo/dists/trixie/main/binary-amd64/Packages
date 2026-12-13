@@ -1,0 +1,48 @@
+Package: desk-clock
+Version: 1:1.2.3-1
+Architecture: amd64
+Maintainer: Fixture <fixture@example.invalid>
+Installed-Size: 4
+Depends: zenity
+Filename: pool/main/d/desk-clock/desk-clock_1.2.3-1_amd64.deb
+Size: 1076
+MD5sum: bcaefae7fc90cd8de3c81a7a511ac3aa
+SHA1: 017f111d99f4ccb9c751f00f35c61888c31c1cd0
+SHA256: 3281afed7ffd7a259d241270f9dbd7b3b0c389cb31f49c882702b51fcd1c7c71
+Section: utils
+Priority: optional
+Description: desk-clock fixture
+ A bounded APT fixture used by the local lab.
+
+Package: desk-clock-all
+Version: 2.0-1
+Architecture: all
+Maintainer: Fixture <fixture@example.invalid>
+Installed-Size: 4
+Depends: libmissing-fixture (>= 1)
+Filename: pool/main/d/desk-clock-all/desk-clock-all_2.0-1_all.deb
+Size: 1088
+MD5sum: 90d1fceed8c9ba93f720d177a837997d
+SHA1: 10d0671c8e91c2601120241f5028333f5424239e
+SHA256: ed1649c5e41ca8bb3609db5b51171a1979ba2a08ed1b240262d8b0decc2cbb0a
+Section: utils
+Priority: optional
+Description: desk-clock-all fixture
+ A bounded APT fixture used by the local lab.
+
+Package: desk-clock-conflict
+Version: 9.9-1
+Architecture: amd64
+Maintainer: Fixture <fixture@example.invalid>
+Installed-Size: 4
+Conflicts: dpkg
+Filename: pool/main/d/desk-clock-conflict/desk-clock-conflict_9.9-1_amd64.deb
+Size: 1088
+MD5sum: 8293cbe4d97cf9c37b0740f73d0fc9fe
+SHA1: 64ddefe16628d8c676123fc017e88d889bb42d68
+SHA256: f4a3c35640d3c7bfb13a3565e25e2541e3e6653461eca691d7d80b63720537c2
+Section: utils
+Priority: optional
+Description: desk-clock-conflict fixture
+ A bounded APT fixture used by the local lab.
+
