@@ -1,6 +1,6 @@
 # AIO PAC Manager — current handoff
 
-**Last updated:** 2026-12-13 · **Phase:** S00–S14 implemented and verified; hosted CI pending · **Next planned:** commit S14, then S15 Arch.
+**Last updated:** 2026-12-13 · **Phase:** S00–S14 verified · **Next planned:** S15 Arch.
 **Repository state:** checkpoint tag **`s00-s04`**; S05–S10 changes are in the working tree (no new commit/tag yet). This checkout has **no git remote**. Inspect `git status` for the S05–S09 diff.
 
 ## Read in this order
@@ -31,7 +31,7 @@
 | S11 | verified for substrate; X02/X03 and CI pass · X01 guest matrix recorded, X05/X07 inherited deferrals | Rootless Podman profile, typed runner, OCI commit/launch/remove, M1–M4 GTK/Qt windows |
 | S12 | verified; X01 M4 owner-waived (current Plasma is Wayland-only); X05/X07 inherited deferrals | Debian trixie profile/target, signed offers, exact/local install with receipt, dpkg read-back, GTK/Qt launch |
 | S13 | verified | Ubuntu noble profile/image/keys, revision-bound targets, two-source isolation, target choice, native M1/M2/M3 source/offer journey; hosted CI `49107935463` and `49108972806` |
-| S14 | implemented and verified; hosted CI pending | Fedora 43 RPM parser, DNF5 source/query/stored transaction, package-signed trust, exact local/offer lifecycle, GTK+Qt native windows, noarch and negative cases |
+| S14 | verified | Fedora 43 RPM parser, DNF5 source/query/stored transaction, package-signed trust, exact local/offer lifecycle, GTK+Qt native windows, noarch and negative cases; hosted CI `49143755297` |
 
 **Current checks (last run):** `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked` (**130 passed; the real lab cells are ignored**), `npm run types:check`, `npm run check`, `npm run build`, `npm run test:desktop`, the S06/S07 lifecycles, the S08 source UI check and both ignored lab tests pass; S09 has automated catalog coverage. Feature gate: `cargo clippy --features flatpak --all-targets -- -D warnings`, the parser test and **13 real Flatpak lab tests** pass under `/tmp/aio-s10` (source/offers, remote lifecycle, bundle, cancellation, native intake, GTK window/menu, bad signature, changed commit, external ref, branches, system lookalike, `.flatpakref`/`.flatpakrepo` routes, offline offer cache). Feature-enabled native UI journey passes with screenshots `flatpak-catalog/review/installed/library/removal-review/removed.png` and `flatpak-gtk-window.png`. Native screenshots: `target/e2e/desktop-shell.png`, `desktop-installed.png`, `desktop-activity.png`, `recovery-activity.png`, `native-drop-preview.png`, `appimage-installed.png`, `appimage-check-review.png`, `appimage-check-complete.png`, `appimage-removal-review.png`, `appimage-removed.png`, `appimage-activity-history.png`, `appimage-menu-launch.png`, `tar-menu-launch.png`, `tar-installed.png`, `tar-check-review.png`, `tar-check-complete.png`, `tar-removal-review.png`, `tar-removed.png`, `tar-activity-history.png`, `desktop-repositories.png`, `source-review.png`, `source-updated.png`, `source-repositories.png`, `source-retired.png`.
 
@@ -78,11 +78,11 @@
 - **VM matrix:** QEMU 11 binaries are under `/tmp/aio-qemu`; the Ubuntu cloud base is at `~/.cache/aio-s10/noble-server-cloudimg-amd64.img`; GNOME and Plasma overlays are `~/.cache/aio-s10/vm-gnome` and `vm-plasma` (SSH 2221/2222). Boot one at a time with `-device virtio-vga`. The GNOME overlay has the Rust/GTK build toolchain and runs M1 (Wayland) or M3 (Xorg) by switching `/etc/gdm3/custom.conf`; the Plasma overlay lacks the Rust/GTK toolchain. No VM is running now.
 - Known quirk: the server logs `GET 499` for static assets even when they load; direct curl and screenshots prove delivery. Do not “fix” working assets from that log alone. Activity pages do not auto-refresh; reload to see a plan reach review.
 
-## Next exact action: commit S14 and start S15
+## Next exact action: start S15 (Arch pacman)
 
-S14 is implemented and verified locally: [S14-01](docs/plan/evidence.md#s14-01--fedora-rpm-and-dnf5-adapter-offers-and-guest-lifecycle). The RPM parser, DNF5 source/query/stored transaction, package-signed trust, exact local and offer installs, independent RPM read-back, noarch/Qt/GTK and negative cases pass. Native M2 ran GTK and Qt offer journeys; M1/M3 ran the Fedora source form. M4 is skipped only under the owner's Plasma Xorg exception.
+S14 is closed: [S14-01](docs/plan/evidence.md#s14-01--fedora-rpm-and-dnf5-adapter-offers-and-guest-lifecycle). Read the S15 card, [Arch](docs/plan/08-subsystems.md#arch), [E15](docs/plan/13-scenarios.md#e15) and the adapter checklist before changing code. S15 adds `packages/pacman.rs`, an Arch profile and `tests/pacman.rs`; `.PKGINFO` and the package format must be confirmed through native package-file queries, and an invalid signature or incoherent snapshot must be rejected rather than forced.
 
-Commit and push this working tree, wait for hosted CI, then record the CI run and audit the S14 gate before starting S15. S15 must confirm `.PKGINFO`/package format through native pacman, keep Arch snapshots coherent and reject invalid signatures; do not clone Fedora repository state. Do not claim X05 or accessibility; D15 defers X05 to S23 and the X07 waiver remains.
+Do not start S15 before its card is read. Do not clone Fedora or Debian repository state into Arch. Do not claim X05 or accessibility; D15 defers X05 to S23 and the X07 waiver remains.
 
 ## Update protocol
 

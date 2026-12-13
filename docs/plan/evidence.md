@@ -739,7 +739,7 @@ M4 (Plasma Xorg) was not run: current Plasma is Wayland-only and the owner direc
 
 ### S14-01 · Fedora RPM and DNF5 adapter, offers and guest lifecycle
 
-2026-12-13 · revision: working tree on `43e8ba6` plus S14 changes · actor: builder agent · status: **implemented and verified; hosted CI pending at record time** · card: S14
+2026-12-13 · revision: `c918ccb` · actor: builder agent · status: **verified; hosted CI `49143755297` success** · card: S14
 
 **Profile and image.** `resources/guest-profiles/fedora-43-rpm-test.json` pins Fedora 43, `x86_64`, base `docker.io/library/fedora@sha256:3a515a26e06ffe17847b46f2f71a45140180ba2e39206d9c83fde648f0767cad`, and test runtime `localhost/aio-fedora-test:dev` at `sha256:76b28d5fa46b2774c4f187f1e3cb2c70c61292e9a25659399584ca683ff4fad3`. The image records Fedora 43 with `dnf5 5.2.18.0`, `rpm 6.0.2`, `zenity 4.2.0`, `python3-pyqt6 6.9.1` and the Qt Wayland platform plugin; GLES/EGL libraries are present so both fixtures present real windows. The Fedora 43 primary key fingerprint is `C6E7F081CF80E13146676E88829B606631645531`; fixture labs use a separate pinned RPM key, not the profile trust list.
 
@@ -767,3 +767,5 @@ M4 (Plasma Xorg) was not run under the owner's Plasma Xorg exception: current Pl
 **Isolation and host inventory.** The host has no `rpm`/`rpmbuild` and no `desk-clock` package; no host RPM database changed. The fixture repository is the `fedora-fixture` branch at `5c90f3d`, served under `repo/`, with its public key and key id at the branch root. Package signing key fingerprint `E87B923E48538AD35A30E89CBDDC9A725BE93C88`.
 
 **Checks.** Default `cargo test --locked` **130 passed**; `cargo fmt --check`, clippy (default and `--features flatpak`), `npm run types:check`, `npm run check`, `npm run build`, the 7 Fedora labs and the manager HTTP test pass. S12/S13 regressions were re-run: 7 `apt_lab`, 2 `deb_lifecycle`, 1 `deb_offer`, 4 `deb_ubuntu` and 2 `guest_runtime` tests pass. No VM or manager-owned container/image remains.
+
+**Hosted CI and S14 closure (2026-12-13).** Run `49143755297` on `c918ccb` passed Rust (default and Flatpak-feature clippy, Flatpak parser, feature-enabled desktop build) and Frontend. All S14-specific E14 cells and the recurring gate are accounted for: binary/source/noarch/epoch RPM inspection, real local and signed-HTTPS offer installs, exact DNF5 stored transactions, package-signature enforcement with explicit transport-only metadata trust, independent `rpm` NEVRA/file/owner read-back, changed-source-plan rejection, bad key, missing dependency, conflict and source-RPM rejection, paired GTK/Qt windows, noarch, removal of exactly one derived image, post-commit receipt recovery, manager queue/review, X01 M1/M2/M3 with the Plasma Xorg exception, X02/X03 inherited substrate and recovery evidence, X05 deferred by D15, and X07 owner-waived. S15 is unblocked.
