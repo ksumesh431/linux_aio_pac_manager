@@ -497,7 +497,7 @@ impl Receipt {
         }
         if !matches!(
             self.provider.as_str(),
-            "appimage" | "tar" | "flatpak" | "apt" | "dnf" | "pacman" | "aur" | "apk"
+            "appimage" | "tar" | "flatpak" | "guest" | "apt" | "dnf" | "pacman" | "aur" | "apk"
         ) {
             return Err(LibraryError::Receipt(format!("unknown provider {}", self.provider)));
         }

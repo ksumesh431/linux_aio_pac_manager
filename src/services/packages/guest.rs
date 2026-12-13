@@ -1,0 +1,711 @@
+//! Rootless Podman guest profile and OCI image operations.
+//!
+//! S11 deliberately exposes no arbitrary image-running page: this module is a
+//! typed substrate used by the lab harness and later family adapters.
+
+use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+
+use crate::services::library::sha256_hex;
+use crate::services::runner::{self, CommandSpec, Program, RunnerAction};
+
+pub const PROVIDER: &str = "guest";
+pub const PROFILE: &str = "ubuntu-24.04-gui-test";
+pub const GUEST_UID: u32 = 1000;
+pub const GUEST_HOME: &str = "/home/ubuntu";
+const PROFILE_JSON: &str = include_str!("../../../resources/guest-profiles/ubuntu-24.04-gui-test.json");
+const LABEL_PREFIX: &str = "io.aiopac";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GuestProfile {
+    pub schema: u32,
+    pub id: String,
+    pub release: String,
+    pub host_arch: String,
+    pub guest_arch: String,
+    pub family: String,
+    pub manager_version_range: String,
+    pub base_reference: String,
+    pub base_sha256: String,
+    pub publisher_policy_id: String,
+    pub base_download_bytes: u64,
+    pub expected_os_id: String,
+    pub supported_repo_kinds: Vec<String>,
+    pub default_sources: Vec<String>,
+    pub native_key_ids: Vec<String>,
+    pub resolver_protocol_version: u32,
+    pub gui_features: Vec<String>,
+    pub test_image_reference: String,
+    pub verified_test_image_digest: String,
+}
+
+pub fn profile() -> &'static GuestProfile {
+    static PROFILE: LazyLock<GuestProfile> =
+        LazyLock::new(|| serde_json::from_str(PROFILE_JSON).expect("the pinned guest profile is valid JSON"));
+    &PROFILE
+}
+
+#[must_use]
+pub fn profile_digest() -> String {
+    sha256_hex(PROFILE_JSON.as_bytes())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GuestError {
+    pub code: &'static str,
+    pub message: String,
+}
+
+impl GuestError {
+    fn new(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GuestCapability {
+    pub available: bool,
+    pub reason_code: Option<&'static str>,
+    pub engine_version: Option<String>,
+    pub rootless: bool,
+    pub storage_driver: Option<String>,
+    pub arch: Option<String>,
+    pub base_present: bool,
+    pub test_image_present: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GuestImage {
+    pub id: String,
+    pub reference: String,
+    pub size: u64,
+    pub labels: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    pub parent: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GuestInstance {
+    pub container_id: String,
+    pub name: String,
+    pub image_id: String,
+}
+
+pub fn label_key(name: &str) -> String {
+    format!("{LABEL_PREFIX}.{name}")
+}
+
+pub fn labels(operation_key: &str, installation_key: &str, role: &str) -> Vec<(String, String)> {
+    vec![
+        (label_key("manager"), "aio-pac-manager".to_owned()),
+        (label_key("profile"), profile().id.clone()),
+        (label_key("profileDigest"), profile_digest()),
+        (label_key("operation"), operation_key.to_owned()),
+        (label_key("installation"), installation_key.to_owned()),
+        (label_key("role"), role.to_owned()),
+    ]
+}
+
+pub fn container_name(role: &str, operation_key: &str, installation_key: &str) -> Result<String, GuestError> {
+    if !matches!(role, "installer" | "launch") {
+        return Err(GuestError::new("invalid_label", "the guest role is not supported"));
+    }
+    if operation_key.len() != 32
+        || !operation_key.chars().all(|ch| ch.is_ascii_hexdigit())
+        || installation_key.len() != 32
+        || !installation_key.chars().all(|ch| ch.is_ascii_hexdigit())
+    {
+        return Err(GuestError::new(
+            "invalid_label",
+            "the operation or installation key is invalid",
+        ));
+    }
+    Ok(format!("aio-{role}-{}-{}", &installation_key[..8], &operation_key[..8]))
+}
+
+pub fn image_tag(installation_key: &str, generation: u32) -> Result<String, GuestError> {
+    if installation_key.len() != 32 || !installation_key.chars().all(|ch| ch.is_ascii_hexdigit()) {
+        return Err(GuestError::new("invalid_label", "the installation key is invalid"));
+    }
+    Ok(format!("localhost/aio-guest-{installation_key}:g{generation}"))
+}
+
+async fn podman(
+    action: RunnerAction,
+    args: impl IntoIterator<Item = String>,
+) -> Result<runner::RunnerOutput, GuestError> {
+    let mut spec = CommandSpec::new(action, Program::Podman).args(args);
+    spec.timeout = Duration::from_secs(60);
+    spec = spec
+        .env(
+            "PATH",
+            std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".to_owned()),
+        )
+        .env("HOME", std::env::var("HOME").unwrap_or_default());
+    if let Ok(value) = std::env::var("XDG_RUNTIME_DIR") {
+        spec = spec.env("XDG_RUNTIME_DIR", value);
+    }
+    runner::run(&spec).await.map_err(|error| match error {
+        runner::RunnerError::Timeout => GuestError::new("provider_timeout", "the container engine timed out"),
+        runner::RunnerError::Spawn(_) => GuestError::new("provider_unavailable", "the container engine is unavailable"),
+        runner::RunnerError::NoStatus => GuestError::new("provider_failed", "the container engine returned no status"),
+    })
+}
+
+fn checked(output: runner::RunnerOutput, code: &'static str) -> Result<String, GuestError> {
+    if output.code == Some(0) {
+        Ok(output.stdout)
+    } else {
+        let message = output.stderr.lines().last().unwrap_or("the container engine failed");
+        Err(GuestError::new(code, message))
+    }
+}
+
+pub async fn capability() -> GuestCapability {
+    let version = podman(
+        RunnerAction::Capability,
+        [
+            "version".to_owned(),
+            "--format".to_owned(),
+            "{{.Client.Version}}".to_owned(),
+        ],
+    )
+    .await;
+    let info = podman(
+        RunnerAction::Capability,
+        ["info".to_owned(), "--format".to_owned(), "json".to_owned()],
+    )
+    .await;
+    let base_present = image_exists(&profile().base_reference).await;
+    let test_image_present = image_exists(&profile().test_image_reference).await;
+    let mut capability = GuestCapability {
+        available: false,
+        reason_code: None,
+        engine_version: None,
+        rootless: false,
+        storage_driver: None,
+        arch: None,
+        base_present,
+        test_image_present,
+    };
+    let Ok(version) = version else {
+        capability.reason_code = Some("provider_unavailable");
+        return capability;
+    };
+    let Ok(info) = info else {
+        capability.reason_code = Some("provider_unavailable");
+        return capability;
+    };
+    if version.code != Some(0) || info.code != Some(0) {
+        capability.reason_code = Some("provider_unavailable");
+        return capability;
+    }
+    capability.engine_version = Some(version.stdout.trim().to_owned());
+    let info: serde_json::Value = serde_json::from_str(&info.stdout).unwrap_or_default();
+    capability.rootless = info.pointer("/host/security/rootless").and_then(|v| v.as_bool()) == Some(true);
+    capability.storage_driver = info
+        .pointer("/store/graphDriverName")
+        .and_then(|v| v.as_str())
+        .map(str::to_owned);
+    capability.arch = info.pointer("/host/arch").and_then(|v| v.as_str()).map(str::to_owned);
+    let gui = std::env::var_os("WAYLAND_DISPLAY").is_some() || std::env::var_os("DISPLAY").is_some();
+    capability.available = capability.rootless
+        && matches!(capability.storage_driver.as_deref(), Some("overlay" | "fuse-overlayfs"))
+        && capability.arch.as_deref() == Some("amd64")
+        && gui;
+    capability.reason_code = if !capability.rootless {
+        Some("rootless_required")
+    } else if !matches!(capability.storage_driver.as_deref(), Some("overlay" | "fuse-overlayfs")) {
+        Some("unsupported_storage")
+    } else if capability.arch.as_deref() != Some("amd64") {
+        Some("wrong_arch")
+    } else if !gui {
+        Some("gui_unavailable")
+    } else {
+        None
+    };
+    capability
+}
+
+pub async fn image_exists(reference: &str) -> bool {
+    podman(
+        RunnerAction::Inspect,
+        ["image".to_owned(), "exists".to_owned(), reference.to_owned()],
+    )
+    .await
+    .map(|output| output.code == Some(0))
+    .unwrap_or(false)
+}
+
+pub async fn inspect_image(reference: &str) -> Result<GuestImage, GuestError> {
+    let output = podman(
+        RunnerAction::Inspect,
+        [
+            "image".to_owned(),
+            "inspect".to_owned(),
+            "--format".to_owned(),
+            "{{json .}}".to_owned(),
+            reference.to_owned(),
+        ],
+    )
+    .await?;
+    let output = checked(output, "image_missing")?;
+    let value: serde_json::Value = serde_json::from_str(&output)
+        .map_err(|_| GuestError::new("invalid_engine_output", "the image JSON is invalid"))?;
+    let id = value
+        .get("Id")
+        .and_then(|v| v.as_str())
+        .and_then(normalize_image_id)
+        .ok_or_else(|| GuestError::new("invalid_engine_output", "the image id is missing"))?;
+    if !valid_image_id(&id) {
+        return Err(GuestError::new(
+            "invalid_engine_output",
+            "the image id is not a sha256 digest",
+        ));
+    }
+    let labels: std::collections::BTreeMap<String, String> = value
+        .get("Labels")
+        .and_then(|v| v.as_object())
+        .map(|map| {
+            map.iter()
+                .filter_map(|(key, value)| value.as_str().map(|value| (key.clone(), value.to_owned())))
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(GuestImage {
+        id,
+        reference: reference.to_owned(),
+        size: value.get("Size").and_then(|v| v.as_u64()).unwrap_or(0),
+        labels,
+        parent: value.get("Parent").and_then(|v| v.as_str()).map(str::to_owned),
+    })
+}
+
+fn normalize_image_id(value: &str) -> Option<String> {
+    if valid_image_id(value) {
+        return Some(value.to_owned());
+    }
+    if value.len() == 64 && value.chars().all(|ch| ch.is_ascii_hexdigit()) {
+        return Some(format!("sha256:{value}"));
+    }
+    None
+}
+
+pub fn valid_image_id(value: &str) -> bool {
+    value.len() == 71 && value.starts_with("sha256:") && value[7..].chars().all(|ch| ch.is_ascii_hexdigit())
+}
+
+pub async fn verify_image(
+    reference: &str,
+    expected_id: &str,
+    expected: &[(String, String)],
+) -> Result<GuestImage, GuestError> {
+    let image = inspect_image(reference).await?;
+    if image.id != expected_id {
+        return Err(GuestError::new(
+            "image_identity",
+            "the image id does not match the receipt",
+        ));
+    }
+    for (key, value) in expected {
+        if image.labels.get(key) != Some(value) {
+            return Err(GuestError::new("image_identity", "the image labels do not match"));
+        }
+    }
+    Ok(image)
+}
+
+pub async fn prepare_base() -> Result<GuestImage, GuestError> {
+    let profile = profile();
+    if !image_exists(&profile.base_reference).await {
+        let output = podman(
+            RunnerAction::Fetch,
+            ["pull".to_owned(), "--quiet".to_owned(), profile.base_reference.clone()],
+        )
+        .await?;
+        checked(output, "base_fetch_failed")?;
+    }
+    inspect_image(&profile.base_reference).await
+}
+
+pub async fn create_transient(
+    image_id: &str,
+    operation_key: &str,
+    installation_key: &str,
+) -> Result<String, GuestError> {
+    let name = container_name("installer", operation_key, installation_key)?;
+    let mut args = vec![
+        "create".to_owned(),
+        "--name".to_owned(),
+        name.clone(),
+        "--pull=never".to_owned(),
+        "--network=none".to_owned(),
+        "--user".to_owned(),
+        format!("{GUEST_UID}:{GUEST_UID}"),
+        "--workdir".to_owned(),
+        GUEST_HOME.to_owned(),
+    ];
+    for (key, value) in labels(operation_key, installation_key, "installer") {
+        args.push("--label".to_owned());
+        args.push(format!("{key}={value}"));
+    }
+    args.push(image_id.to_owned());
+    args.push("/bin/true".to_owned());
+    let output = podman(RunnerAction::Install, args).await?;
+    checked(output, "installer_create_failed")?;
+    Ok(name)
+}
+
+pub async fn remove_container(name: &str) -> Result<(), GuestError> {
+    if name.is_empty() || name.len() > 128 || name.chars().any(char::is_control) {
+        return Err(GuestError::new("invalid_label", "the container name is invalid"));
+    }
+    let output = podman(RunnerAction::RemoveOwned, ["rm".to_owned(), name.to_owned()]).await?;
+    if output.code == Some(0) || output.stderr.contains("no such container") {
+        Ok(())
+    } else {
+        Err(GuestError::new(
+            "remove_failed",
+            "the transient container could not be removed",
+        ))
+    }
+}
+
+pub async fn stop_instance(name: &str) -> Result<(), GuestError> {
+    let output = podman(RunnerAction::RemoveOwned, ["stop".to_owned(), name.to_owned()]).await?;
+    if output.code == Some(0) || output.stderr.contains("no such container") {
+        Ok(())
+    } else {
+        Err(GuestError::new(
+            "remove_failed",
+            "the guest instance could not be stopped",
+        ))
+    }
+}
+
+pub async fn commit_image(
+    container: &str,
+    operation_key: &str,
+    installation_key: &str,
+    generation: u32,
+) -> Result<GuestImage, GuestError> {
+    let tag = image_tag(installation_key, generation)?;
+    let mut args = vec![
+        "commit".to_owned(),
+        "--pause=false".to_owned(),
+        "--format".to_owned(),
+        "oci".to_owned(),
+    ];
+    for (key, value) in labels(operation_key, installation_key, "installed") {
+        args.push("--change".to_owned());
+        args.push(format!("LABEL {key}={value}"));
+    }
+    args.push(container.to_owned());
+    args.push(tag.clone());
+    let output = podman(RunnerAction::Install, args).await?;
+    let id = checked(output, "image_commit_failed")?;
+    verify_image(
+        &tag,
+        &format!("sha256:{}", id.trim()),
+        &labels(operation_key, installation_key, "installed"),
+    )
+    .await
+}
+
+pub async fn running_instances(installation_key: &str) -> Result<Vec<GuestInstance>, GuestError> {
+    let output = podman(
+        RunnerAction::Query,
+        [
+            "ps".to_owned(),
+            "--filter".to_owned(),
+            format!("label={}={}", label_key("installation"), installation_key),
+            "--format".to_owned(),
+            "{{.ID}}|{{.Names}}|{{.Image}}".to_owned(),
+        ],
+    )
+    .await?;
+    let output = checked(output, "observe_failed")?;
+    Ok(output
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.split('|');
+            Some(GuestInstance {
+                container_id: parts.next()?.to_owned(),
+                name: parts.next()?.to_owned(),
+                image_id: parts.next()?.to_owned(),
+            })
+        })
+        .collect())
+}
+
+pub async fn image_layers(image_id: &str) -> Result<Vec<String>, GuestError> {
+    let output = podman(
+        RunnerAction::Inspect,
+        [
+            "image".to_owned(),
+            "inspect".to_owned(),
+            "--format".to_owned(),
+            "{{json .RootFS.Layers}}".to_owned(),
+            image_id.to_owned(),
+        ],
+    )
+    .await?;
+    let output = checked(output, "image_missing")?;
+    serde_json::from_str::<Vec<String>>(&output)
+        .map_err(|_| GuestError::new("invalid_engine_output", "the image layers are invalid"))
+}
+
+pub async fn remove_image(image_id: &str, installation_key: &str) -> Result<(), GuestError> {
+    if !valid_image_id(image_id) {
+        return Err(GuestError::new("image_identity", "the image id is not a sha256 digest"));
+    }
+    if !running_instances(installation_key).await?.is_empty() {
+        return Err(GuestError::new("in_use", "a guest instance is still running"));
+    }
+    let output = podman(
+        RunnerAction::RemoveOwned,
+        ["image".to_owned(), "rm".to_owned(), image_id.to_owned()],
+    )
+    .await?;
+    if output.code != Some(0) {
+        return Err(GuestError::new(
+            "remove_failed",
+            "the derived image could not be removed",
+        ));
+    }
+    if image_exists(image_id).await {
+        return Err(GuestError::new("remove_failed", "the derived image is still present"));
+    }
+    Ok(())
+}
+
+/// Synchronous receipt-bound image verification for the launch path.
+pub fn verify_image_sync(
+    reference: &str,
+    expected_id: &str,
+    expected: &[(String, String)],
+) -> Result<GuestImage, GuestError> {
+    if !valid_image_id(expected_id) {
+        return Err(GuestError::new("image_identity", "the receipt image id is invalid"));
+    }
+    let mut command = std::process::Command::new(Program::Podman.executable());
+    command
+        .args([
+            "image".to_owned(),
+            "inspect".to_owned(),
+            "--format".to_owned(),
+            "{{json .}}".to_owned(),
+            reference.to_owned(),
+        ])
+        .env_clear()
+        .env(
+            "PATH",
+            std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".to_owned()),
+        )
+        .env("HOME", std::env::var("HOME").unwrap_or_default());
+    if let Ok(value) = std::env::var("XDG_RUNTIME_DIR") {
+        command.env("XDG_RUNTIME_DIR", value);
+    }
+    let output = command
+        .output()
+        .map_err(|error| GuestError::new("provider_unavailable", error.to_string()))?;
+    if !output.status.success() {
+        return Err(GuestError::new("image_missing", "the guest image is missing"));
+    }
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout)
+        .map_err(|_| GuestError::new("invalid_engine_output", "the image JSON is invalid"))?;
+    let id = value
+        .get("Id")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| GuestError::new("invalid_engine_output", "the image id is missing"))?
+        .to_owned();
+    let labels: std::collections::BTreeMap<String, String> = value
+        .get("Labels")
+        .and_then(|v| v.as_object())
+        .map(|map| {
+            map.iter()
+                .filter_map(|(key, value)| value.as_str().map(|value| (key.clone(), value.to_owned())))
+                .collect()
+        })
+        .unwrap_or_default();
+    if id != expected_id {
+        return Err(GuestError::new(
+            "image_identity",
+            "the image id does not match the receipt",
+        ));
+    }
+    for (key, value) in expected {
+        if labels.get(key) != Some(value) {
+            return Err(GuestError::new("image_identity", "the image labels do not match"));
+        }
+    }
+    Ok(GuestImage {
+        id,
+        reference: reference.to_owned(),
+        size: value.get("Size").and_then(|v| v.as_u64()).unwrap_or(0),
+        labels,
+        parent: value.get("Parent").and_then(|v| v.as_str()).map(str::to_owned),
+    })
+}
+
+#[derive(Debug, Clone)]
+pub struct LaunchSpec {
+    pub image_id: String,
+    pub operation_key: String,
+    pub installation_key: String,
+    pub home: PathBuf,
+    pub executable: Vec<String>,
+}
+
+#[derive(Debug)]
+pub struct GuestLaunched {
+    pub child: std::process::Child,
+    pub name: String,
+}
+
+impl GuestLaunched {
+    pub fn wait(mut self) -> std::io::Result<std::process::ExitStatus> {
+        self.child.wait()
+    }
+}
+
+pub fn launch(spec: &LaunchSpec) -> Result<GuestLaunched, GuestError> {
+    if !valid_image_id(&spec.image_id) {
+        return Err(GuestError::new("image_identity", "the image id is not a sha256 digest"));
+    }
+    if spec.executable.is_empty() || spec.executable.iter().any(|part| part.chars().any(char::is_control)) {
+        return Err(GuestError::new("invalid_entry", "the guest executable is invalid"));
+    }
+    std::fs::create_dir_all(&spec.home).map_err(|error| GuestError::new("storage_failed", error.to_string()))?;
+    std::fs::set_permissions(&spec.home, std::os::unix::fs::PermissionsExt::from_mode(0o700))
+        .map_err(|error| GuestError::new("storage_failed", error.to_string()))?;
+    let name = container_name("launch", &spec.operation_key, &spec.installation_key)?;
+    let mut command = std::process::Command::new(Program::Podman.executable());
+    command
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .env_clear()
+        .env(
+            "PATH",
+            std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".to_owned()),
+        )
+        .env("HOME", std::env::var("HOME").unwrap_or_default())
+        .env("XDG_RUNTIME_DIR", std::env::var("XDG_RUNTIME_DIR").unwrap_or_default())
+        .args([
+            "run",
+            "--rm",
+            "--name",
+            &name,
+            "--pull=never",
+            "--network=none",
+            "--user",
+            "1000:1000",
+            "--userns=keep-id:uid=1000,gid=1000",
+            "--security-opt",
+            "no-new-privileges",
+            "--env",
+            "HOME=/home/ubuntu",
+            "--volume",
+            &format!("{}:/home/ubuntu:rw", spec.home.display()),
+        ]);
+    for (key, value) in labels(&spec.operation_key, &spec.installation_key, "launch") {
+        command.arg("--label").arg(format!("{key}={value}"));
+    }
+    if let Some(display) = std::env::var_os("WAYLAND_DISPLAY") {
+        let display = display.to_string_lossy();
+        let socket = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").unwrap_or_default()).join(display.as_ref());
+        if socket.exists() {
+            command
+                .arg("--env")
+                .arg(format!("XDG_RUNTIME_DIR=/run/user/{GUEST_UID}"))
+                .arg("--env")
+                .arg(format!("WAYLAND_DISPLAY={display}"))
+                .arg("--volume")
+                .arg(format!("{}:{}:rw", socket.display(), socket.display()));
+        }
+    } else if let (Some(display), Some(authority)) = (std::env::var_os("DISPLAY"), std::env::var_os("XAUTHORITY")) {
+        let socket = PathBuf::from("/tmp/.X11-unix");
+        if socket.exists() {
+            command
+                .arg("--ipc=host")
+                .arg("--env")
+                .arg(format!("DISPLAY={}", display.to_string_lossy()))
+                .arg("--env")
+                .arg("XAUTHORITY=/tmp/.Xauthority")
+                .arg("--volume")
+                .arg(format!("{}:/tmp/.X11-unix:rw", socket.display()))
+                .arg("--volume")
+                .arg(format!("{}:/tmp/.Xauthority:ro", Path::new(&authority).display()));
+        }
+    }
+    command
+        .arg(&spec.image_id)
+        .args(&spec.executable)
+        .spawn()
+        .map_err(|error| GuestError::new("launch_failed", error.to_string()))
+        .map(|child| GuestLaunched { child, name })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn profile_and_label_contract_is_typed() {
+        assert_eq!(profile().id, PROFILE);
+        assert_eq!(profile().guest_arch, "amd64");
+        assert!(valid_image_id(&profile().verified_test_image_digest));
+        assert_eq!(
+            labels("a".repeat(32).as_str(), "b".repeat(32).as_str(), "launch")
+                .iter()
+                .map(|(key, _)| key.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                "io.aiopac.manager",
+                "io.aiopac.profile",
+                "io.aiopac.profileDigest",
+                "io.aiopac.operation",
+                "io.aiopac.installation",
+                "io.aiopac.role",
+            ]
+        );
+        assert!(container_name("installer", &"a".repeat(32), &"b".repeat(32)).is_ok());
+        assert!(container_name("shell", &"a".repeat(32), &"b".repeat(32)).is_err());
+        assert!(
+            image_tag(&"b".repeat(32), 1)
+                .unwrap()
+                .starts_with("localhost/aio-guest-")
+        );
+    }
+
+    #[test]
+    fn unsafe_executable_and_image_ids_are_rejected() {
+        let spec = LaunchSpec {
+            image_id: "sha256:short".to_owned(),
+            operation_key: "a".repeat(32),
+            installation_key: "b".repeat(32),
+            home: std::env::temp_dir(),
+            executable: vec!["app".to_owned()],
+        };
+        assert_eq!(launch(&spec).unwrap_err().code, "image_identity");
+        let spec = LaunchSpec {
+            image_id: profile().verified_test_image_digest.clone(),
+            operation_key: "a".repeat(32),
+            installation_key: "b".repeat(32),
+            home: std::env::temp_dir(),
+            executable: vec!["bad\ncommand".to_owned()],
+        };
+        assert_eq!(launch(&spec).unwrap_err().code, "invalid_entry");
+    }
+}

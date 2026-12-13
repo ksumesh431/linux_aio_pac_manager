@@ -591,3 +591,32 @@ Output: `killed while state=applying`, `recover 1: STATE=succeeded`, `recover 2:
 The earlier failure was the missing `desktop-file-validate` binary in the default AppImage test; the workflow now installs `desktop-file-utils`.
 
 **Closure.** All S10-specific E10 cells now have real evidence: M1/M2/M3/M4 journeys, real Nautilus/Dolphin drops of `.flatpak`/`.flatpakref`/`.flatpakrepo`, user/system inventories, shared runtime, bad signature, changed commit, external ref, branch coexistence, offline offer cache, root system copy and mid-apply kill/receipt recovery. Human X07 usability is owner-waived for this pass (machine AT-SPI evidence recorded, not claimed passed). X05 remains deferred to S23 by D15. S11 is unblocked.
+
+### S11-01 · Rootless guest substrate and GUI matrix
+
+2026-12-13 · actor: builder agent + owner authorization · status: **rootless Podman substrate, supervised runner, exact image lifecycle and M1–M4 GUI proof pass; full X-gate matrix remains open** · card: S11 · R01–R04, R12, R24 · E11.
+
+**Decision and profile.** [D05](../02-architecture.md#decision-record) uses optional rootless Podman, never an administrator/daemon path. The pinned manifest is `resources/guest-profiles/ubuntu-24.04-gui-test.json`:
+
+- Ubuntu 24.04 OCI base `docker.io/library/ubuntu@sha256:b7521181b30c566b297c6b60a0a59124213353c05552c67c76285ffef2866486`;
+- GUI test image `sha256:89c3d4d35c482b8cfd9f15e13523da2da6dea481aa8bdde3634a6356ce97297e` (`localhost/aio-gui-test:dev`), size **998,157,611 B**;
+- x86_64/amd64, rootless overlay, GTK 3 + Qt 5 + Wayland + X11.
+
+The image recipe is in `tests/fixtures/guest/`. It contains `zenity` and `qmlscene` fixtures; no host home, package database or session is copied.
+
+**Substrate.** `src/services/runner.rs` supervises typed commands with a clean environment, separate arguments, a deadline, concurrent stdout/stderr capture and bounded tails. `src/services/packages/guest.rs` implements capability reasons, image inspection/verification, private transient containers with `--network=none` and no mounts, label-bound commit, exact image launch by ID, private `user-data/<installationKey>/` homes, running-instance queries and exact image removal. `services/launch.rs` now verifies a guest receipt, profile digest, image ID/labels and launches with the private home; no arbitrary-image production page is exposed.
+
+**Real Podman proof (M2 host, Podman 5.8.6).** The ignored `two_guest_instances_share_the_base_and_clean_up_exactly` passed. Two derived images from the same test image had distinct IDs and the same parent; both instances were observed running, one was stopped and removed while the other remained, then the second was stopped/removed. Final state had **0 containers** and 0 volumes. The measured artifacts are in `target/e2e/s11/podman-measure.txt`: derived images **539,441,025/539,441,024 B**, parent `89c3…`, 3 layers each, base/test layers shared. The host `podman system df` after cleanup: images 1.087 GB, containers 0 B, volumes 0 B.
+
+**GUI matrix.** GTK file dialogs and Qt windows were launched from the pinned image under rootless Podman in every desktop:
+
+- M1 GNOME/Mutter Wayland — `target/e2e/s11/gtk-file-dialog-m1.png`, `qt-window-m1.png`;
+- M2 Plasma/KWin Wayland host — `gtk-file-dialog-m2.png`, `qt-window-m2.png`;
+- M3 GNOME/Mutter Xorg — `gtk-file-dialog-m3.png`, `qt-window-m3.png`;
+- M4 Plasma/KWin Xorg — `gtk-file-dialog-m4.png`, `qt-window-m4.png`.
+
+Session evidence remains in `target/e2e/vm-m1/session.txt`, `vm-m3/session-and-system.txt` and `vm-m4/session.txt`. Wayland mounts only the app/display socket; X11 mounts the X socket/auth and the IPC namespace needed by Mesa XShm. No global home or session bus is mounted. The M1/M3/M4 VMs are stopped after evidence to keep memory available.
+
+**Tests.** Default gate: fmt, clippy `-D warnings`, tests, frontend typecheck/check/build. `tests/guest_runtime.rs`: 5 passed, 1 ignored real lab; covers runner argument/timeout, labels/names/image IDs, unavailable engine, wrong image identity, private-home launch args and the guest receipt launch path.
+
+**Open.** Full X01 interaction matrix (save/reopen, focus, scale, compositor restart), X02 rejection boundaries for the guest profile, X03 interruption of a real guest commit, X05 memory series, X07/X08 re-sign, and M1–M4 Qt file-dialog interaction are not claimed. The test image is pinned locally; rebuilding it changes its digest and requires a manifest update.

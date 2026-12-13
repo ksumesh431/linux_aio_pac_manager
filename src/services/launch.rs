@@ -10,6 +10,7 @@ use crate::models::Installation;
 use crate::services::installations;
 use crate::services::library::{AppLock, DesktopPaths, app_lock, desktop_data_dir};
 use crate::services::packages::appimage::{self, FUSE_DEVICE};
+use crate::services::packages::guest;
 
 #[derive(Debug, Clone)]
 pub struct LaunchRecord {
@@ -76,6 +77,44 @@ pub fn launch_with(
     runtime_available: bool,
 ) -> Result<Launched, LaunchError> {
     let receipt = verify_record(paths, applications, record)?;
+    if record.provider == guest::PROVIDER {
+        let crate::services::library::Locator::Guest {
+            image_id,
+            profile_digest,
+            executable,
+            ..
+        } = &receipt.locator
+        else {
+            return Err(LaunchError::new(
+                "invalid_locator",
+                "the recorded entry is not a guest image",
+            ));
+        };
+        if profile_digest != &guest::profile_digest() {
+            return Err(LaunchError::new(
+                "profile_changed",
+                "the guest profile changed since this app was installed",
+            ));
+        }
+        let lock = app_lock(paths, &record.installation_key, false, false).map_err(|error| match error {
+            crate::services::library::LibraryError::InUse => {
+                LaunchError::new("in_use", "this installation is being changed right now")
+            }
+            other => LaunchError::new("lock_failed", other.to_string()),
+        })?;
+        let spec = guest::LaunchSpec {
+            image_id: image_id.clone(),
+            operation_key: receipt.operation_key.clone(),
+            installation_key: record.installation_key.clone(),
+            home: paths.user_data.join(&record.installation_key),
+            executable: executable.clone(),
+        };
+        let launched = guest::launch(&spec).map_err(|error| LaunchError::new(error.code, error.message))?;
+        return Ok(Launched {
+            child: launched.child,
+            _lock: lock,
+        });
+    }
     if record.provider == installations::FLATPAK_PROVIDER {
         #[cfg(feature = "flatpak")]
         {
@@ -169,6 +208,9 @@ fn verify_record(
     applications: &Path,
     record: &LaunchRecord,
 ) -> Result<crate::services::library::Receipt, LaunchError> {
+    if record.provider == guest::PROVIDER {
+        return verify_guest_record(paths, record);
+    }
     if record.provider == installations::FLATPAK_PROVIDER {
         return verify_flatpak_record(paths, record);
     }
@@ -190,6 +232,68 @@ fn verify_record(
         record.receipt_digest.as_deref(),
     )
     .map_err(|code| LaunchError::new(code, launch_message(code)))
+}
+
+fn verify_guest_record(
+    paths: &DesktopPaths,
+    record: &LaunchRecord,
+) -> Result<crate::services::library::Receipt, LaunchError> {
+    if record.state != "installed" {
+        return Err(LaunchError::new("not_installed", launch_message("not_installed")));
+    }
+    let stored = record
+        .receipt_json
+        .as_deref()
+        .ok_or_else(|| LaunchError::new("invalid_receipt", "the installation receipt is missing"))?;
+    let receipt: crate::services::library::Receipt = serde_json::from_str(stored)
+        .map_err(|_| LaunchError::new("invalid_receipt", "the installation receipt is invalid"))?;
+    receipt
+        .validate()
+        .map_err(|_| LaunchError::new("invalid_receipt", "the installation receipt is invalid"))?;
+    if receipt.installation_key != record.installation_key {
+        return Err(LaunchError::new("receipt_mismatch", "the installation receipt changed"));
+    }
+    let expected = record
+        .receipt_digest
+        .as_deref()
+        .ok_or_else(|| LaunchError::new("invalid_receipt", "the installation receipt is missing"))?;
+    if crate::services::library::receipt_digest(&receipt)
+        .map_err(|_| LaunchError::new("invalid_receipt", "the installation receipt is invalid"))?
+        != expected
+    {
+        return Err(LaunchError::new("receipt_changed", "the installation receipt changed"));
+    }
+    let app_dir = paths.app_dir(&record.installation_key);
+    let (bytes, disk_receipt) = crate::services::library::read_receipt_in(&app_dir)
+        .map_err(|_| LaunchError::new("missing_receipt", "the installation receipt is missing"))?;
+    if crate::services::library::sha256_hex(&bytes) != expected {
+        return Err(LaunchError::new("receipt_changed", "the installation receipt changed"));
+    }
+    let crate::services::library::Locator::Guest {
+        image_id,
+        profile_digest,
+        executable,
+        ..
+    } = &disk_receipt.locator
+    else {
+        return Err(LaunchError::new(
+            "invalid_locator",
+            "the recorded entry is not a guest image",
+        ));
+    };
+    if profile_digest != &guest::profile_digest() {
+        return Err(LaunchError::new(
+            "profile_changed",
+            "the guest profile changed since this app was installed",
+        ));
+    }
+    let labels = guest::labels(&disk_receipt.operation_key, &record.installation_key, "installed");
+    guest::verify_image_sync(image_id, image_id, &labels)
+        .map_err(|error| LaunchError::new(error.code, error.message))?;
+    if executable.is_empty() {
+        return Err(LaunchError::new("invalid_locator", "the guest executable is missing"));
+    }
+    Ok(disk_receipt)
 }
 
 fn verify_flatpak_record(

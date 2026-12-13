@@ -1,0 +1,21 @@
+{
+    "schema": 1,
+    "id": "ubuntu-24.04-gui-test",
+    "release": "24.04",
+    "hostArch": "x86_64",
+    "guestArch": "amd64",
+    "family": "debian-test",
+    "managerVersionRange": ">=2.7,<3",
+    "baseReference": "docker.io/library/ubuntu@sha256:b7521181b30c566b297c6b60a0a59124213353c05552c67c76285ffef2866486",
+    "baseSha256": "b7521181b30c566b297c6b60a0a59124213353c05552c67c76285ffef2866486",
+    "publisherPolicyId": "docker-official",
+    "baseDownloadBytes": 169000000,
+    "expectedOsId": "ubuntu",
+    "supportedRepoKinds": [],
+    "defaultSources": [],
+    "nativeKeyIds": [],
+    "resolverProtocolVersion": 1,
+    "guiFeatures": ["gtk3", "qt5", "wayland", "x11"],
+    "testImageReference": "localhost/aio-gui-test:dev",
+    "verifiedTestImageDigest": "sha256:89c3d4d35c482b8cfd9f15e13523da2da6dea481aa8bdde3634a6356ce97297e"
+}

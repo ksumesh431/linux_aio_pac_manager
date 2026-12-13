@@ -1,0 +1,311 @@
+use std::sync::Mutex;
+use std::time::Duration;
+
+use app::services::packages::guest;
+
+static ENV_LOCK: Mutex<()> = Mutex::new(());
+use app::services::runner::{CommandSpec, Program, RunnerAction, RunnerError};
+
+fn script(body: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+    let root = std::env::temp_dir().join(format!("aio-guest-{}", app::services::library::generate_key()));
+    std::fs::create_dir_all(&root).unwrap();
+    let path = root.join("podman");
+    std::fs::write(&path, body).unwrap();
+    std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    (root, path)
+}
+
+#[test]
+fn the_runner_passes_arguments_separately_and_enforces_a_deadline() {
+    let (root, path) = script("#!/bin/sh\nprintf '%s|' \"$@\"\n");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let mut spec =
+        CommandSpec::new(RunnerAction::Query, Program::Podman).args(["one".to_owned(), "two words".to_owned()]);
+    spec.executable = Some(path.clone());
+    let output = runtime.block_on(app::services::runner::run(&spec)).unwrap();
+    assert_eq!(output.stdout, "one|two words|");
+    let slow = script("#!/bin/sh\nsleep 5\n");
+    let mut spec = CommandSpec::new(RunnerAction::Query, Program::Podman);
+    spec.executable = Some(slow.1);
+    spec.timeout = Duration::from_millis(100);
+    assert_eq!(
+        runtime.block_on(app::services::runner::run(&spec)).unwrap_err(),
+        RunnerError::Timeout
+    );
+    let _ = std::fs::remove_dir_all(root);
+    let _ = std::fs::remove_dir_all(slow.0);
+}
+
+#[test]
+fn guest_labels_names_and_image_identity_are_strict() {
+    let operation = "a".repeat(32);
+    let installation = "b".repeat(32);
+    let labels = guest::labels(&operation, &installation, "launch");
+    assert!(
+        labels
+            .iter()
+            .any(|(key, value)| key == "io.aiopac.role" && value == "launch")
+    );
+    assert!(
+        labels
+            .iter()
+            .any(|(key, value)| key == "io.aiopac.profileDigest" && value == &guest::profile_digest())
+    );
+    assert!(guest::container_name("launch", &operation, &installation).is_ok());
+    assert!(guest::container_name("../../shell", &operation, &installation).is_err());
+    assert!(!guest::valid_image_id("sha256:1234"));
+}
+
+#[test]
+fn an_unavailable_engine_and_wrong_image_are_distinct_failures() {
+    let _guard = ENV_LOCK.lock().unwrap();
+    let (root, fake) = script(
+        "#!/bin/sh\ncase \"$1 $2\" in\n  'version --format') echo 5.8.6;;\n  'info --format') echo '{\"host\":{\"security\":{\"rootless\":true},\"arch\":\"amd64\"},\"store\":{\"graphDriverName\":\"overlay\"}}';;\n  'image exists') exit 0;;\n  'image inspect') echo '{\"Id\":\"sha256:1111111111111111111111111111111111111111111111111111111111111111\",\"Size\":1,\"Labels\":{}}';;\n  *) exit 0;;\nesac\n",
+    );
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    unsafe { std::env::set_var("AIO_GUEST_PODMAN", &fake) };
+    let error = runtime
+        .block_on(guest::verify_image(
+            "fixture",
+            &format!("sha256:{}", "2".repeat(64)),
+            &[],
+        ))
+        .unwrap_err();
+    assert_eq!(error.code, "image_identity");
+    unsafe { std::env::set_var("AIO_GUEST_PODMAN", root.join("missing")) };
+    let capability = runtime.block_on(guest::capability());
+    assert!(!capability.available);
+    assert_eq!(capability.reason_code, Some("provider_unavailable"));
+    unsafe { std::env::remove_var("AIO_GUEST_PODMAN") };
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_launch_mounts_only_the_private_home_and_never_privileged_host_state() {
+    let _guard = ENV_LOCK.lock().unwrap();
+    let args_file = std::env::temp_dir().join(format!("aio-launch-args-{}", app::services::library::generate_key()));
+    let (root, fake) = script(&format!("#!/bin/sh\nprintf '%s\n' \"$@\" > {}\n", args_file.display()));
+    unsafe { std::env::set_var("AIO_GUEST_PODMAN", &fake) };
+    let home = std::env::temp_dir().join(format!("aio-private-home-{}", app::services::library::generate_key()));
+    let launched = guest::launch(&guest::LaunchSpec {
+        image_id: format!("sha256:{}", "1".repeat(64)),
+        operation_key: "a".repeat(32),
+        installation_key: "b".repeat(32),
+        home: home.clone(),
+        executable: vec!["zenity".to_owned(), "--info".to_owned()],
+    })
+    .unwrap();
+    let _ = launched.wait();
+    unsafe { std::env::remove_var("AIO_GUEST_PODMAN") };
+    let args = std::fs::read_to_string(&args_file).unwrap();
+    assert!(args.contains(&format!("{}:/home/ubuntu:rw", home.display())));
+    assert!(args.contains("--network=none"));
+    assert!(args.contains("no-new-privileges"));
+    assert!(!args.contains("--privileged"));
+    assert!(!args.contains("/run/user/1000/bus"));
+    assert!(!args.contains(&format!("{}:/home/ubuntu", std::env::var("HOME").unwrap())));
+    let _ = std::fs::remove_dir_all(root);
+    let _ = std::fs::remove_dir_all(home);
+    let _ = std::fs::remove_file(args_file);
+}
+
+#[ignore = "lab: needs rootless Podman and the pinned GUI test image"]
+#[test]
+fn two_guest_instances_share_the_base_and_clean_up_exactly() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let capability = runtime.block_on(guest::capability());
+    assert!(
+        capability.available,
+        "guest engine unavailable: {:?}",
+        capability.reason_code
+    );
+    let image = runtime
+        .block_on(guest::inspect_image(&guest::profile().test_image_reference))
+        .unwrap();
+    assert_eq!(image.id, guest::profile().verified_test_image_digest);
+    let operation_a = "a".repeat(32);
+    let operation_b = "b".repeat(32);
+    let installation_a = "c".repeat(32);
+    let installation_b = "d".repeat(32);
+    let first = runtime
+        .block_on(guest::create_transient(&image.id, &operation_a, &installation_a))
+        .unwrap();
+    let second = runtime
+        .block_on(guest::create_transient(&image.id, &operation_b, &installation_b))
+        .unwrap();
+    let derived_a = runtime
+        .block_on(guest::commit_image(&first, &operation_a, &installation_a, 1))
+        .unwrap();
+    let derived_b = runtime
+        .block_on(guest::commit_image(&second, &operation_b, &installation_b, 1))
+        .unwrap();
+    assert_ne!(derived_a.id, derived_b.id);
+    assert!(runtime.block_on(guest::image_layers(&derived_a.id)).unwrap().len() >= 2);
+    runtime.block_on(guest::remove_container(&first)).unwrap();
+    runtime.block_on(guest::remove_container(&second)).unwrap();
+    let home_a = std::env::temp_dir().join(format!("aio-guest-home-a-{}", app::services::library::generate_key()));
+    let home_b = std::env::temp_dir().join(format!("aio-guest-home-b-{}", app::services::library::generate_key()));
+    let launched_a = guest::launch(&guest::LaunchSpec {
+        image_id: derived_a.id.clone(),
+        operation_key: operation_a.clone(),
+        installation_key: installation_a.clone(),
+        home: home_a.clone(),
+        executable: vec![
+            "zenity".to_owned(),
+            "--info".to_owned(),
+            "--text=AIO guest A".to_owned(),
+        ],
+    })
+    .unwrap();
+    let launched_b = guest::launch(&guest::LaunchSpec {
+        image_id: derived_b.id.clone(),
+        operation_key: operation_b.clone(),
+        installation_key: installation_b.clone(),
+        home: home_b.clone(),
+        executable: vec![
+            "zenity".to_owned(),
+            "--info".to_owned(),
+            "--text=AIO guest B".to_owned(),
+        ],
+    })
+    .unwrap();
+    let mut running_a = Vec::new();
+    let mut running_b = Vec::new();
+    for _ in 0..40 {
+        running_a = runtime.block_on(guest::running_instances(&installation_a)).unwrap();
+        running_b = runtime.block_on(guest::running_instances(&installation_b)).unwrap();
+        if !running_a.is_empty() && !running_b.is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    assert_eq!(running_a.len(), 1);
+    assert_eq!(running_b.len(), 1);
+    assert!(
+        running_a[0]
+            .image_id
+            .contains(derived_a.id.trim_start_matches("sha256:"))
+    );
+    runtime.block_on(guest::stop_instance(&launched_a.name)).unwrap();
+    let _ = launched_a.wait();
+    runtime
+        .block_on(guest::remove_image(&derived_a.id, &installation_a))
+        .unwrap();
+    assert_eq!(
+        runtime
+            .block_on(guest::running_instances(&installation_b))
+            .unwrap()
+            .len(),
+        1
+    );
+    runtime.block_on(guest::stop_instance(&launched_b.name)).unwrap();
+    let _ = launched_b.wait();
+    runtime
+        .block_on(guest::remove_image(&derived_b.id, &installation_b))
+        .unwrap();
+    assert!(
+        runtime
+            .block_on(guest::running_instances(&installation_a))
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        runtime
+            .block_on(guest::running_instances(&installation_b))
+            .unwrap()
+            .is_empty()
+    );
+    let _ = std::fs::remove_dir_all(home_a);
+    let _ = std::fs::remove_dir_all(home_b);
+}
+
+#[test]
+fn the_launch_record_binds_the_guest_image_and_private_home() {
+    let _guard = ENV_LOCK.lock().unwrap();
+    let args_file = std::env::temp_dir().join(format!("aio-guest-launch-{}", app::services::library::generate_key()));
+    let image_id = format!("sha256:{}", "1".repeat(64));
+    let operation = "a".repeat(32);
+    let installation = "b".repeat(32);
+    let labels: std::collections::BTreeMap<_, _> = guest::labels(&operation, &installation, "installed")
+        .into_iter()
+        .collect();
+    let label_json = serde_json::to_string(&labels).unwrap();
+    let body = format!(
+        r#"#!/bin/sh
+if [ "$1" = "image" ] && [ "$2" = "inspect" ]; then
+  echo '{{"Id":"{image_id}","Size":1,"Labels":{label_json}}}'
+elif [ "$1" = "run" ]; then
+  printf '%s\n' "$@" > {args}
+fi
+"#,
+        args = args_file.display()
+    );
+    let (root, fake) = script(&body);
+    unsafe { std::env::set_var("AIO_GUEST_PODMAN", &fake) };
+    let temp = std::env::temp_dir().join(format!("aio-guest-receipt-{}", app::services::library::generate_key()));
+    let paths = app::services::library::DesktopPaths::from_data_dir(&temp);
+    std::fs::create_dir_all(&paths.apps).unwrap();
+    let app_dir = paths.app_dir(&installation);
+    std::fs::create_dir_all(&app_dir).unwrap();
+    let receipt = app::services::library::Receipt {
+        receipt_version: 1,
+        installation_key: installation.clone(),
+        operation_key: operation.clone(),
+        generation: 1,
+        provider: guest::PROVIDER.to_owned(),
+        profile: guest::PROFILE.to_owned(),
+        identity: app::services::library::ReceiptIdentity {
+            native_id: "org.example.GuestClock".to_owned(),
+            version: "1.0.0".to_owned(),
+            arch: "x86_64".to_owned(),
+            channel: "test".to_owned(),
+        },
+        origin: app::services::library::ReceiptOrigin {
+            kind: "source".to_owned(),
+            label: "Guest fixture".to_owned(),
+            source_key: None,
+        },
+        artifact_pin: app::services::library::sha256_hex("artifact"),
+        inventory_digest: None,
+        locator: app::services::library::Locator::Guest {
+            image_id: image_id.clone(),
+            profile_digest: guest::profile_digest(),
+            package_identity: "fixture".to_owned(),
+            entry_id: "e".repeat(32),
+            executable: vec!["zenity".to_owned(), "--info".to_owned()],
+            recipe_digest: None,
+        },
+        exports: Vec::new(),
+    };
+    app::services::library::write_receipt_in(&app_dir, &receipt).unwrap();
+    let digest = app::services::library::receipt_digest(&receipt).unwrap();
+    let record = app::services::launch::LaunchRecord {
+        installation_key: installation.clone(),
+        provider: guest::PROVIDER.to_owned(),
+        state: "installed".to_owned(),
+        receipt_json: Some(serde_json::to_string(&receipt).unwrap()),
+        receipt_digest: Some(digest),
+    };
+    let launched = app::services::launch::launch_with(&paths, &temp, &record, true).unwrap();
+    let _ = launched.wait();
+    unsafe { std::env::remove_var("AIO_GUEST_PODMAN") };
+    let args = std::fs::read_to_string(&args_file).unwrap();
+    assert!(args.contains(&format!(
+        "{}:/home/ubuntu:rw",
+        paths.user_data.join(&installation).display()
+    )));
+    assert!(args.contains("--pull=never"));
+    assert!(!args.contains("--privileged"));
+    let _ = std::fs::remove_dir_all(root);
+    let _ = std::fs::remove_dir_all(temp);
+    let _ = std::fs::remove_file(args_file);
+}
