@@ -620,3 +620,5 @@ Session evidence remains in `target/e2e/vm-m1/session.txt`, `vm-m3/session-and-s
 **Tests.** Default gate: fmt, clippy `-D warnings`, tests, frontend typecheck/check/build. `tests/guest_runtime.rs`: 5 passed, 1 ignored real lab; covers runner argument/timeout, labels/names/image IDs, unavailable engine, wrong image identity, private-home launch args and the guest receipt launch path.
 
 **Open.** Full X01 interaction matrix (save/reopen, focus, scale, compositor restart), X02 rejection boundaries for the guest profile, X03 interruption of a real guest commit, X05 memory series, X07/X08 re-sign, and M1–M4 Qt file-dialog interaction are not claimed. The test image is pinned locally; rebuilding it changes its digest and requires a manifest update.
+
+**Hosted CI (2026-12-13).** Commit `c94287a` run `49072957874` passed Rust and Frontend. The Rust job ran the non-ignored guest substrate tests; the real Podman/GUI lab remains local because it needs the pinned test image.
