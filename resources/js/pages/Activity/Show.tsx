@@ -37,6 +37,7 @@ function ActivityShow({ operation }: Props) {
         review?.flatpak?.effects ??
         review?.deb?.effects ??
         review?.dnf?.effects ??
+        review?.pacman?.effects ??
         review?.removal?.effects ??
         review?.check?.effects ??
         review?.source?.effects ??
@@ -48,6 +49,7 @@ function ActivityShow({ operation }: Props) {
         review?.flatpak?.warnings ??
         review?.deb?.warnings ??
         review?.dnf?.warnings ??
+        review?.pacman?.warnings ??
         review?.removal?.warnings ??
         review?.check?.warnings ??
         review?.source?.warnings ??
@@ -433,6 +435,63 @@ function ActivityShow({ operation }: Props) {
                         {operation.dnf.warnings.length > 0 && (
                             <ul className="mt-3 list-inside list-disc text-xs text-[#7a2e1f] dark:text-[#f0b9a9]">
                                 {operation.dnf.warnings.map((warning) => (
+                                    <li key={warning}>{warning}</li>
+                                ))}
+                            </ul>
+                        )}
+                    </section>
+                )}
+
+                {operation.pacman && (
+                    <section className="mb-6 rounded-xl border border-[#e3e3e0] bg-white p-5 dark:border-[#2a2a27] dark:bg-[#161615]">
+                        <h2 className="text-base font-medium">Arch pacman details</h2>
+                        <dl className="mt-3 grid grid-cols-[9rem_1fr] gap-y-1 text-sm">
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">Package</dt>
+                            <dd className="break-all font-mono text-xs">{operation.pacman.packageName}</dd>
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">Profile</dt>
+                            <dd className="font-mono text-xs">{operation.pacman.profile}</dd>
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">Target</dt>
+                            <dd className="break-all font-mono text-xs">{operation.pacman.targetId}</dd>
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">Pinned revision</dt>
+                            <dd className="break-all font-mono text-xs">{operation.pacman.targetRevision}</dd>
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">Snapshot</dt>
+                            <dd className="break-all font-mono text-xs">
+                                {operation.pacman.snapshot} · {operation.pacman.snapshotDigest.slice(0, 19)}…
+                            </dd>
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">Trust</dt>
+                            <dd>
+                                {operation.pacman.trust === 'official_repository'
+                                    ? 'Official Arch repository with a signed database'
+                                    : operation.pacman.trust === 'custom_signed_repository'
+                                      ? 'Separately signed Arch repository; database signature checked'
+                                      : 'Local input (origin not verified)'}
+                            </dd>
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">Requirements</dt>
+                            <dd className="break-all font-mono text-xs">
+                                {operation.pacman.declaredDependencies.length > 0
+                                    ? operation.pacman.declaredDependencies.join(', ')
+                                    : 'none'}
+                            </dd>
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">Approved transaction</dt>
+                            <dd className="break-all font-mono text-xs">
+                                {operation.pacman.resolved.length > 0
+                                    ? operation.pacman.resolved
+                                          .map((target) => `${target.name}-${target.version}`)
+                                          .join(', ')
+                                    : 'none'}
+                            </dd>
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">Entry</dt>
+                            <dd className="break-all font-mono text-xs">{operation.pacman.executable.join(' ')}</dd>
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">Artifact</dt>
+                            <dd className="break-all font-mono text-xs">{operation.pacman.sourceSha256}</dd>
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">Runtime</dt>
+                            <dd className="break-all font-mono text-xs">
+                                {operation.pacman.runtimeReference} @ {operation.pacman.runtimeDigest.slice(0, 19)}…
+                            </dd>
+                        </dl>
+                        {operation.pacman.warnings.length > 0 && (
+                            <ul className="mt-3 list-inside list-disc text-xs text-[#7a2e1f] dark:text-[#f0b9a9]">
+                                {operation.pacman.warnings.map((warning) => (
                                     <li key={warning}>{warning}</li>
                                 ))}
                             </ul>

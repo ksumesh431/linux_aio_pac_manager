@@ -224,6 +224,7 @@ async fn manager_counts_are_projected_for_the_shell(app: Application) -> laravel
         flatpak: None,
         deb: None,
         dnf: None,
+        pacman: None,
     };
     Operation::factory()
         .needs_repair(&serde_json::to_string(&plan).unwrap())
@@ -257,6 +258,7 @@ async fn confirmations_must_match_required_acknowledgements(_app: Application) -
         flatpak: None,
         deb: None,
         dnf: None,
+        pacman: None,
     };
     let plan_json = serde_json::to_string(&plan).unwrap();
     let digest = sha256_hex(plan_json.as_bytes());

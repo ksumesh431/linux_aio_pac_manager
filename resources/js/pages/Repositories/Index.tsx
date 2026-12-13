@@ -48,6 +48,7 @@ function SourceFields({ definition }: { definition?: SourceDefinition }) {
     const [aptProfile, setAptProfile] = useState(definition?.kind === 'apt' ? definition.profile : 'debian');
     const isApt = kind === 'apt';
     const isDnf = kind === 'dnf';
+    const isPacman = kind === 'pacman';
     const isUbuntu = aptProfile === 'ubuntu';
     return (
         <div className="grid gap-3 sm:grid-cols-2">
@@ -62,6 +63,7 @@ function SourceFields({ definition }: { definition?: SourceDefinition }) {
                     <option value="portable">Portable source</option>
                     <option value="apt">APT source (Debian or Ubuntu)</option>
                     <option value="dnf">Fedora DNF repository</option>
+                    <option value="pacman">Arch pacman repository</option>
                 </select>
             </label>
             <label className="text-sm">
@@ -81,7 +83,9 @@ function SourceFields({ definition }: { definition?: SourceDefinition }) {
                         : 'HTTPS Debian mirror'
                     : isDnf
                       ? 'HTTPS Fedora repository'
-                      : 'Base URL'}
+                      : isPacman
+                        ? 'HTTPS Arch mirror root'
+                        : 'Base URL'}
                 <input
                     name="base_url"
                     type="url"
@@ -155,6 +159,71 @@ function SourceFields({ definition }: { definition?: SourceDefinition }) {
                     </label>
                     <label className="text-sm sm:col-span-2">
                         RPM signing key (armored)
+                        <textarea
+                            name="public_key"
+                            defaultValue={definition?.verification.public_key ?? ''}
+                            required
+                            rows={5}
+                            className={`${fieldClass} font-mono`}
+                        />
+                    </label>
+                </>
+            ) : isPacman ? (
+                <>
+                    <input type="hidden" name="profile" value="arch" />
+                    <label className="text-sm">
+                        Snapshot label
+                        <input
+                            name="release"
+                            defaultValue={definition?.kind === 'pacman' ? definition.options.release : 'rolling'}
+                            required
+                            maxLength={32}
+                            className={fieldClass}
+                        />
+                    </label>
+                    <label className="text-sm">
+                        Repository ID
+                        <input
+                            name="repo_id"
+                            defaultValue={definition?.kind === 'pacman' ? definition.options.repo_id : 'extra'}
+                            required
+                            maxLength={64}
+                            className={fieldClass}
+                        />
+                    </label>
+                    <label className="text-sm">
+                        Key trust
+                        <select
+                            name="scheme"
+                            defaultValue={definition?.verification.scheme === 'profile' ? 'profile' : 'pinned'}
+                            className={fieldClass}
+                        >
+                            <option value="pinned">Explicitly pinned Arch key</option>
+                            <option value="profile">Pinned Arch keyring profile key</option>
+                        </select>
+                    </label>
+                    <label className="text-sm">
+                        Key ID
+                        <input
+                            name="key_id"
+                            defaultValue={definition?.verification.key_id ?? 'arch-fixture'}
+                            required
+                            maxLength={128}
+                            className={fieldClass}
+                        />
+                    </label>
+                    <label className="text-sm">
+                        Architecture
+                        <input
+                            name="architectures"
+                            defaultValue={definition?.options.architectures.join(' ') ?? 'x86_64'}
+                            required
+                            maxLength={32}
+                            className={fieldClass}
+                        />
+                    </label>
+                    <label className="text-sm sm:col-span-2">
+                        Arch signing key (armored)
                         <textarea
                             name="public_key"
                             defaultValue={definition?.verification.public_key ?? ''}
@@ -295,7 +364,9 @@ function SourceFields({ definition }: { definition?: SourceDefinition }) {
                 <input type="checkbox" name="enabled" defaultChecked={definition?.enabled ?? false} />
                 {isApt
                     ? 'Enabled (verifies the signed InRelease now; unchecked saves a draft offline)'
-                    : 'Enabled (verifies the signed index now; unchecked saves a draft offline)'}
+                    : isPacman
+                      ? 'Enabled (verifies the signed Arch sync database now; unchecked saves a draft offline)'
+                      : 'Enabled (verifies the signed index now; unchecked saves a draft offline)'}
             </label>
         </div>
     );
@@ -324,8 +395,8 @@ function Repositories({ sources }: Props) {
                 <header className="mb-8">
                     <h1 className="text-2xl font-semibold tracking-tight">Repositories</h1>
                     <p className="mt-2 text-sm text-[#706f6c] dark:text-[#a1a09a]">
-                        Signed portable and Debian APT sources. Reviews and changes appear in Activity; installed
-                        applications are never removed by a source edit.
+                        Signed portable, Debian/Ubuntu APT, Fedora DNF and Arch pacman sources. Reviews and changes
+                        appear in Activity; installed applications are never removed by a source edit.
                     </p>
                 </header>
 
@@ -352,7 +423,8 @@ function Repositories({ sources }: Props) {
                     <section className="rounded-xl border border-dashed border-[#d8d7d2] px-6 py-12 text-center dark:border-[#33332f]">
                         <h2 className="text-base font-medium">No sources configured</h2>
                         <p className="mx-auto mt-2 max-w-sm text-sm text-[#706f6c] dark:text-[#a1a09a]">
-                            Add a signed portable index or Debian APT mirror to make applications available.
+                            Add a signed portable index, APT mirror, Fedora DNF repository or Arch pacman mirror to make
+                            applications available.
                         </p>
                     </section>
                 ) : (
@@ -474,8 +546,9 @@ function Repositories({ sources }: Props) {
                 )}
 
                 <p className="mt-6 text-sm text-[#706f6c] dark:text-[#a1a09a]">
-                    A disabled draft stays offline and unverified. Enabling fetches and verifies the signed index or
-                    Debian InRelease before the source can supply applications.
+                    A disabled draft stays offline and unverified. Enabling fetches and verifies the signed index,
+                    Debian InRelease, RPM package metadata or Arch sync database before the source can supply
+                    applications.
                 </p>
             </div>
         </>

@@ -117,6 +117,7 @@ async fn a_local_rpm_moves_through_plan_apply_observe_and_remove(_app: laravel::
         flatpak: None,
         deb: None,
         dnf: Some(plan.clone()),
+        pacman: None,
     };
     let provider = AppImageProvider::new(data.path(), applications.path());
     assert_eq!(
@@ -175,6 +176,7 @@ async fn a_local_rpm_moves_through_plan_apply_observe_and_remove(_app: laravel::
         flatpak: None,
         deb: None,
         dnf: None,
+        pacman: None,
     };
     assert_eq!(
         provider.apply(&removal).await.expect("the RPM removal applies"),
@@ -334,6 +336,7 @@ async fn a_signed_fedora_source_syncs_and_installs_exact_rpms(_app: laravel::App
         flatpak: None,
         deb: None,
         dnf: Some(plan.clone()),
+        pacman: None,
     };
     assert_eq!(
         provider.apply(&install_plan).await.expect("the Fedora offer installs"),
@@ -403,6 +406,7 @@ async fn a_signed_fedora_source_syncs_and_installs_exact_rpms(_app: laravel::App
         flatpak: None,
         deb: None,
         dnf: None,
+        pacman: None,
     };
     assert_eq!(
         provider.apply(&removal).await.expect("the Fedora removal applies"),
@@ -546,6 +550,7 @@ async fn install_local_rpm(
         flatpak: None,
         deb: None,
         dnf: Some(plan.clone()),
+        pacman: None,
     };
     assert_eq!(
         provider.apply(&install_plan).await.expect("the RPM install applies"),
@@ -675,6 +680,7 @@ async fn paired_gtk_qt_and_noarch_images_launch_and_remove_independently(
             flatpak: None,
             deb: None,
             dnf: None,
+            pacman: None,
         };
         assert_eq!(provider.apply(&removal).await.unwrap(), Observation::Absent);
     }
@@ -711,6 +717,7 @@ async fn paired_gtk_qt_and_noarch_images_launch_and_remove_independently(
         flatpak: None,
         deb: None,
         dnf: None,
+        pacman: None,
     };
     assert_eq!(provider.apply(&removal).await.unwrap(), Observation::Absent);
     Ok(())

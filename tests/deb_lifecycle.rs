@@ -83,6 +83,7 @@ async fn a_local_deb_moves_through_plan_apply_launch_check_and_remove(_app: Appl
         flatpak: None,
         deb: Some(plan.clone()),
         dnf: None,
+        pacman: None,
     };
     let observed = provider.apply(&install_plan).await.expect("the Debian install applies");
     assert_eq!(observed, Observation::Exact);
@@ -178,6 +179,7 @@ async fn a_local_deb_moves_through_plan_apply_launch_check_and_remove(_app: Appl
         flatpak: None,
         deb: None,
         dnf: None,
+        pacman: None,
     };
     assert_eq!(
         provider.apply(&removal).await.expect("the guest removal applies"),

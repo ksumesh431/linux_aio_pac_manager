@@ -122,6 +122,8 @@ pub struct Plan {
     pub deb: Option<crate::services::installations::DebInstallPlan>,
     #[serde(default)]
     pub dnf: Option<crate::services::installations::RpmInstallPlan>,
+    #[serde(default)]
+    pub pacman: Option<crate::services::installations::PacmanInstallPlan>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -705,6 +707,38 @@ async fn plan_rpm_branch(
     }
 }
 
+async fn plan_pacman_branch(
+    operation: &Operation,
+    plan: &mut Plan,
+    workspace: &std::path::Path,
+    intent: &Intent,
+) -> Result<bool, OperationError> {
+    let outcome = crate::services::installations::plan_pacman_install(
+        &crate::services::installations::paths_for(workspace),
+        &operation.public_key,
+        intent,
+    )
+    .await;
+    match outcome {
+        Ok(arch) => {
+            plan.marker = arch.display_name.clone();
+            plan.pacman = Some(arch);
+            Ok(false)
+        }
+        Err(failure) => {
+            finish(
+                operation,
+                STATE_FAILED,
+                Some(failure.code),
+                None,
+                json!({ "reason": failure.message }),
+            )
+            .await?;
+            Ok(true)
+        }
+    }
+}
+
 async fn plan_operation(
     operation: Operation,
     workspace: Option<&std::path::Path>,
@@ -752,6 +786,7 @@ async fn plan_operation(
             flatpak: None,
             deb: None,
             dnf: None,
+            pacman: None,
         };
         finish_choice(&operation, &plan).await?;
         return Ok(());
@@ -773,6 +808,7 @@ async fn plan_operation(
         flatpak: None,
         deb: None,
         dnf: None,
+        pacman: None,
     };
 
     if operation.kind == KIND_INSTALL
@@ -831,6 +867,7 @@ async fn plan_operation(
                 let is_tar = prepared.provider == "tar";
                 let is_apt = prepared.provider == "apt";
                 let is_dnf = prepared.provider == "dnf";
+                let is_pacman = prepared.provider == "pacman";
                 let mut inner = intent.clone();
                 inner.intake_key = Some(prepared.intake_key);
                 inner.source_name = Some(prepared.source_name);
@@ -847,6 +884,11 @@ async fn plan_operation(
                     Ok(())
                 } else if is_dnf {
                     if plan_rpm_branch(&operation, &mut plan, workspace, &inner).await? {
+                        return Ok(());
+                    }
+                    Ok(())
+                } else if is_pacman {
+                    if plan_pacman_branch(&operation, &mut plan, workspace, &inner).await? {
                         return Ok(());
                     }
                     Ok(())
@@ -922,6 +964,11 @@ async fn plan_operation(
             Ok(())
         } else if intent.provider.as_deref() == Some("dnf") {
             if plan_rpm_branch(&operation, &mut plan, workspace, &intent).await? {
+                return Ok(());
+            }
+            Ok(())
+        } else if intent.provider.as_deref() == Some("pacman") {
+            if plan_pacman_branch(&operation, &mut plan, workspace, &intent).await? {
                 return Ok(());
             }
             Ok(())
@@ -1119,6 +1166,7 @@ async fn plan_operation(
         .or_else(|| plan.tar.as_ref().map(|tar| tar.installation_key.clone()))
         .or_else(|| plan.flatpak.as_ref().map(|flatpak| flatpak.installation_key.clone()))
         .or_else(|| plan.deb.as_ref().map(|deb| deb.installation_key.clone()))
+        .or_else(|| plan.pacman.as_ref().map(|arch| arch.installation_key.clone()))
         .or_else(|| plan.removal.as_ref().map(|removal| removal.installation_key.clone()))
         .or_else(|| plan.check.as_ref().map(|check| check.installation_key.clone()))
         .or_else(|| operation.installation_key.clone());

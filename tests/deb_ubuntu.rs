@@ -140,6 +140,7 @@ async fn apply(
             flatpak: None,
             deb: Some(plan.clone()),
             dnf: None,
+            pacman: None,
         })
         .await
         .expect("the Debian operation applies")

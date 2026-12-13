@@ -20,9 +20,11 @@ const PROFILE_JSON: &str = include_str!("../../../resources/guest-profiles/ubunt
 const DEBIAN_PROFILE_JSON: &str = include_str!("../../../resources/guest-profiles/debian-trixie-apt-test.json");
 const UBUNTU_APT_PROFILE_JSON: &str = include_str!("../../../resources/guest-profiles/ubuntu-noble-apt-test.json");
 const FEDORA_PROFILE_JSON: &str = include_str!("../../../resources/guest-profiles/fedora-43-rpm-test.json");
+const ARCH_PROFILE_JSON: &str = include_str!("../../../resources/guest-profiles/arch-rolling-pacman-test.json");
 pub const PROFILE_DEBIAN: &str = "debian-trixie-apt-test";
 pub const PROFILE_UBUNTU_APT: &str = "ubuntu-noble-apt-test";
 pub const PROFILE_FEDORA: &str = "fedora-43-rpm-test";
+pub const PROFILE_ARCH: &str = "arch-rolling-pacman-test";
 const LABEL_PREFIX: &str = "io.aiopac";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -37,6 +39,10 @@ pub struct GuestProfile {
     pub guest_arch: String,
     pub family: String,
     pub manager_version_range: String,
+    #[serde(default)]
+    pub native_manager_version: Option<String>,
+    #[serde(default)]
+    pub native_package_snapshot: Option<String>,
     pub base_reference: String,
     pub base_sha256: String,
     pub publisher_policy_id: String,
@@ -62,6 +68,8 @@ static UBUNTU_APT_PROFILE: LazyLock<GuestProfile> = LazyLock::new(|| {
 });
 static FEDORA_PROFILE: LazyLock<GuestProfile> =
     LazyLock::new(|| serde_json::from_str(FEDORA_PROFILE_JSON).expect("the pinned Fedora guest profile is valid JSON"));
+static ARCH_PROFILE: LazyLock<GuestProfile> =
+    LazyLock::new(|| serde_json::from_str(ARCH_PROFILE_JSON).expect("the pinned Arch guest profile is valid JSON"));
 
 pub fn profile() -> &'static GuestProfile {
     &UBUNTU_PROFILE
@@ -74,6 +82,11 @@ pub fn debian_profile() -> &'static GuestProfile {
 #[must_use]
 pub fn fedora_profile() -> &'static GuestProfile {
     &FEDORA_PROFILE
+}
+
+#[must_use]
+pub fn arch_profile() -> &'static GuestProfile {
+    &ARCH_PROFILE
 }
 
 /// The two profiles that publish an APT package database, in stable order.
@@ -95,6 +108,7 @@ pub fn profile_by_id(id: &str) -> Option<&'static GuestProfile> {
         &*DEBIAN_PROFILE,
         &*UBUNTU_APT_PROFILE,
         &*FEDORA_PROFILE,
+        &*ARCH_PROFILE,
     ]
     .into_iter()
     .find(|profile| profile.id == id)
@@ -107,6 +121,7 @@ pub fn profile_by_digest(digest: &str) -> Option<&'static GuestProfile> {
         &*DEBIAN_PROFILE,
         &*UBUNTU_APT_PROFILE,
         &*FEDORA_PROFILE,
+        &*ARCH_PROFILE,
     ]
     .into_iter()
     .find(|profile| profile_digest_for(profile) == digest)
@@ -120,6 +135,8 @@ pub fn profile_manifest(profile: &GuestProfile) -> &'static str {
         UBUNTU_APT_PROFILE_JSON
     } else if profile.id == FEDORA_PROFILE.id {
         FEDORA_PROFILE_JSON
+    } else if profile.id == ARCH_PROFILE.id {
+        ARCH_PROFILE_JSON
     } else {
         PROFILE_JSON
     }

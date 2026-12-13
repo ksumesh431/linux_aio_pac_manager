@@ -205,7 +205,9 @@ pub struct VerifiedIndex {
 pub const KIND_FLATPAK: &str = "flatpak";
 pub const KIND_APT: &str = "apt";
 pub const KIND_DNF: &str = "dnf";
+pub const KIND_PACMAN: &str = "pacman";
 pub const PROFILE_FEDORA: &str = "fedora";
+pub const PROFILE_ARCH: &str = "arch";
 pub const TRUST_PACKAGE_SIGNED: &str = "package_signed";
 pub const PROFILE_DEBIAN: &str = "debian";
 pub const TRUST_SIGNED_SUITE: &str = "signed_suite";
@@ -489,8 +491,63 @@ fn normalize_dnf(definition: &SourceDefinition) -> Result<NormalizedSource, Sour
     })
 }
 
+fn normalize_pacman(definition: &SourceDefinition) -> Result<NormalizedSource, SourceFailure> {
+    use crate::services::packages::pacman;
+    let pacman_definition = pacman::PacmanSource {
+        kind: definition.kind.clone(),
+        profile: definition.profile.clone(),
+        label: definition.label.clone(),
+        enabled: definition.enabled,
+        base_url: definition.base_url.clone(),
+        verification: pacman::PacmanVerification {
+            scheme: definition.verification.scheme.clone(),
+            key_id: definition.verification.key_id.clone(),
+            public_key: definition.verification.public_key.clone(),
+        },
+        options: pacman::PacmanOptions {
+            repo_id: definition.options.repo_id.clone(),
+            architectures: definition.options.architectures.clone(),
+            release: definition.options.release.clone(),
+        },
+    };
+    let normalized =
+        pacman::normalize(&pacman_definition).map_err(|error| SourceFailure::new(error.code, error.message))?;
+    Ok(NormalizedSource {
+        kind: KIND_PACMAN.to_owned(),
+        profile: PROFILE_ARCH.to_owned(),
+        label: normalized.label.clone(),
+        base_url: normalized.base_url.clone(),
+        index_path: String::new(),
+        key_id: normalized.key_id.clone(),
+        public_key: normalized.public_key.clone(),
+        fingerprint: normalized.fingerprint.clone(),
+        endpoint_key: normalized.endpoint_key.clone(),
+        cache_key: normalized.cache_key.clone(),
+        config_json: normalized.config_json.clone(),
+        verification_json: normalized.verification_json.clone(),
+        trust: normalized.trust.clone(),
+        enabled: normalized.enabled,
+        suite: String::new(),
+        components: Vec::new(),
+        architectures: normalized.architectures.clone(),
+        deb822: String::new(),
+        key_path: normalized.key_path.clone(),
+        scheme: definition.verification.scheme.clone(),
+        release: normalized.release.clone(),
+        repo_id: normalized.repo_id.clone(),
+        repo_file: normalized.pacman_conf.clone(),
+    })
+}
+
 fn endpoint_label_for(definition: &SourceDefinition) -> String {
-    if definition.kind == KIND_DNF {
+    if definition.kind == KIND_PACMAN {
+        format!(
+            "{}{}/os/{}",
+            definition.base_url.trim_end_matches('/'),
+            definition.options.repo_id,
+            definition.options.architectures.first().cloned().unwrap_or_default()
+        )
+    } else if definition.kind == KIND_DNF {
         format!(
             "{}/{} {} [{}]",
             definition.base_url.trim_end_matches('/'),
@@ -512,7 +569,14 @@ fn endpoint_label_for(definition: &SourceDefinition) -> String {
 }
 
 fn normalized_endpoint_label(definition: &NormalizedSource) -> String {
-    if definition.kind == KIND_DNF {
+    if definition.kind == KIND_PACMAN {
+        format!(
+            "{}{}/os/{}",
+            definition.base_url.trim_end_matches('/'),
+            definition.repo_id,
+            definition.architectures.first().cloned().unwrap_or_default()
+        )
+    } else if definition.kind == KIND_DNF {
         format!(
             "{}/{} {} [{}]",
             definition.base_url.trim_end_matches('/'),
@@ -556,6 +620,30 @@ pub fn dnf_definition(definition: &NormalizedSource) -> crate::services::package
     }
 }
 
+/// Rebuild the native pacman view of a normalized source row.
+pub fn pacman_definition(definition: &NormalizedSource) -> crate::services::packages::pacman::NormalizedPacmanSource {
+    crate::services::packages::pacman::NormalizedPacmanSource {
+        profile: definition.profile.clone(),
+        label: definition.label.clone(),
+        enabled: definition.enabled,
+        base_url: definition.base_url.clone(),
+        repo_id: definition.repo_id.clone(),
+        architectures: definition.architectures.clone(),
+        release: definition.release.clone(),
+        key_id: definition.key_id.clone(),
+        public_key: definition.public_key.clone(),
+        fingerprint: definition.fingerprint.clone(),
+        endpoint_key: definition.endpoint_key.clone(),
+        cache_key: definition.cache_key.clone(),
+        config_json: definition.config_json.clone(),
+        verification_json: definition.verification_json.clone(),
+        pacman_conf: definition.repo_file.clone(),
+        key_path: definition.key_path.clone(),
+        trust: definition.trust.clone(),
+        metadata_trust: crate::services::packages::pacman::METADATA_SIGNED.to_owned(),
+    }
+}
+
 /// Canonicalize and validate one portable source definition.
 pub fn normalize(definition: &SourceDefinition) -> Result<NormalizedSource, SourceFailure> {
     if definition.kind == KIND_FLATPAK {
@@ -576,6 +664,9 @@ pub fn normalize(definition: &SourceDefinition) -> Result<NormalizedSource, Sour
     }
     if definition.kind == KIND_DNF {
         return normalize_dnf(definition);
+    }
+    if definition.kind == KIND_PACMAN {
+        return normalize_pacman(definition);
     }
     if definition.kind != KIND_PORTABLE || definition.profile != PROFILE_PORTABLE {
         return Err(SourceFailure::new(
@@ -781,6 +872,11 @@ pub async fn plan_change(intent: &Intent) -> Result<SourceChangePlan, SourceFail
                             "Repository metadata is not GPG-signed; only RPM package signatures are trusted."
                                 .to_owned(),
                         );
+                    } else if definition.kind == KIND_PACMAN {
+                        warnings.push(
+                            "Arch repositories are rolling; every reviewed package is bound to a signed sync-database snapshot."
+                                .to_owned(),
+                        );
                     }
                     warnings
                 },
@@ -829,6 +925,11 @@ pub async fn plan_change(intent: &Intent) -> Result<SourceChangePlan, SourceFail
                     if definition.kind == KIND_DNF {
                         warnings.push(
                             "Repository metadata is not GPG-signed; only RPM package signatures are trusted."
+                                .to_owned(),
+                        );
+                    } else if definition.kind == KIND_PACMAN {
+                        warnings.push(
+                            "Arch repositories are rolling; every reviewed package is bound to a signed sync-database snapshot."
                                 .to_owned(),
                         );
                     }
@@ -889,6 +990,13 @@ pub async fn apply_change(plan: &SourceChangePlan) -> Result<(), Failure> {
                 .ok_or_else(|| Failure::Known("invalid_source".to_owned()))?;
             let validation = if definition.kind == KIND_FLATPAK {
                 apply_flatpak_source(definition)?;
+                None
+            } else if definition.kind == KIND_PACMAN {
+                if definition.enabled {
+                    crate::services::packages::pacman::verify_source(&pacman_definition(definition))
+                        .await
+                        .map_err(|error| Failure::Known(error.code.to_owned()))?;
+                }
                 None
             } else if definition.kind == KIND_DNF {
                 if definition.enabled {
@@ -978,6 +1086,13 @@ pub async fn apply_change(plan: &SourceChangePlan) -> Result<(), Failure> {
                 return Err(Failure::Known("identity_changed".to_owned()));
             }
             let validation = if definition.kind == KIND_FLATPAK {
+                None
+            } else if definition.kind == KIND_PACMAN {
+                if definition.enabled {
+                    crate::services::packages::pacman::verify_source(&pacman_definition(definition))
+                        .await
+                        .map_err(|error| Failure::Known(error.code.to_owned()))?;
+                }
                 None
             } else if definition.kind == KIND_DNF {
                 if definition.enabled {
@@ -1335,12 +1450,15 @@ fn source_effects(action: &str, enabled: bool, kind: &str, profile: &str) -> Vec
     let family = match profile {
         "ubuntu" => "Ubuntu",
         "fedora" => "Fedora",
+        "arch" => "Arch",
         _ => "Debian",
     };
     let mut effects = vec![
         if action == "add" {
             if kind == KIND_DNF {
                 "Create a Fedora DNF source definition".to_owned()
+            } else if kind == KIND_PACMAN {
+                "Create an Arch pacman source definition".to_owned()
             } else if apt {
                 format!(
                     "Create {} {family} APT source definition",
@@ -1351,6 +1469,8 @@ fn source_effects(action: &str, enabled: bool, kind: &str, profile: &str) -> Vec
             }
         } else if kind == KIND_DNF {
             "Update the Fedora DNF source definition".to_owned()
+        } else if kind == KIND_PACMAN {
+            "Update the Arch pacman source definition".to_owned()
         } else if apt {
             format!("Update the {family} APT source definition")
         } else {
@@ -1362,6 +1482,8 @@ fn source_effects(action: &str, enabled: bool, kind: &str, profile: &str) -> Vec
         effects.push(if kind == KIND_DNF {
             "Fetch the repository metadata with DNF5; package signatures are enforced when an RPM is installed"
                 .to_owned()
+        } else if kind == KIND_PACMAN {
+            "Verify the signed Arch sync database and record a coherent rolling snapshot".to_owned()
         } else if apt {
             "Fetch and verify the signed InRelease and suite scope before enabling".to_owned()
         } else {

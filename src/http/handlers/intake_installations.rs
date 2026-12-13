@@ -30,6 +30,7 @@ pub async fn store(
         "tar" => "tar",
         "deb" => "deb",
         "rpm" => "dnf",
+        "pacman" => "pacman",
         _ => return Ok(Redirect::back().with("status", "This file has no available installer.")),
     };
     if item.sha256.is_empty() {

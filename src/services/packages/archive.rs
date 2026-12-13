@@ -222,7 +222,8 @@ pub fn markers(path: &Path, filename: &str) -> Result<TarMarkers, ArchiveError> 
     let reader = decoder(path, compression)?;
     let mut archive = tar::Archive::new(reader);
     let entries = archive.entries().map_err(archive_io_error)?;
-    let mut aur = 0_usize;
+    let mut aur_pkgbuild = 0_usize;
+    let mut aur_srcinfo = 0_usize;
     let mut pacman = 0_usize;
     let mut files_plist = 0_usize;
     let mut props_plist = 0_usize;
@@ -248,7 +249,8 @@ pub fn markers(path: &Path, filename: &str) -> Result<TarMarkers, ArchiveError> 
         let name = path.rsplit('/').next().unwrap_or(&path);
         let is_file = entry.header().entry_type() == EntryType::Regular;
         match name {
-            ".SRCINFO" | "PKGBUILD" => aur += 1,
+            ".SRCINFO" => aur_srcinfo += 1,
+            "PKGBUILD" => aur_pkgbuild += 1,
             ".PKGINFO" => pacman += 1,
             "files.plist" => {
                 files_plist += 1;
@@ -309,10 +311,12 @@ pub fn markers(path: &Path, filename: &str) -> Result<TarMarkers, ArchiveError> 
     let incomplete = xbps && !xbps_complete
         || (slackware && !slackware_complete)
         || (slack_hook > 0 && !slackware)
-        || aur > 1
+        || aur_pkgbuild > 1
+        || aur_srcinfo > 1
         || pacman > 1
         || nested
         || (package_name.is_some() && system_prefix && !slackware);
+    let aur = aur_pkgbuild + aur_srcinfo;
     let families = [aur > 0, pacman > 0, xbps_complete, slackware_complete]
         .into_iter()
         .filter(|flag| *flag)

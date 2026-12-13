@@ -354,6 +354,47 @@ fn stage_one(root: &Path, path: &Path) -> Preview {
             }
             Err(error) => (false, Some(error.code), error.message),
         }
+    } else if family == Family::Pacman {
+        match crate::services::packages::pacman::inspect(&target) {
+            Ok(package) => {
+                let target_id = crate::services::packages::pacman::target_id();
+                let entry = package.entry_command.is_some()
+                    || package
+                        .files
+                        .iter()
+                        .any(|path| path == &format!("/usr/bin/{}", package.name));
+                if !package.compatible_with(&crate::services::packages::guest::arch_profile().guest_arch) {
+                    (
+                        false,
+                        Some("incompatible_arch"),
+                        format!(
+                            "{} {} is built for {}, not the {target_id} target.",
+                            package.name,
+                            package.full_version(),
+                            package.arch
+                        ),
+                    )
+                } else if !entry {
+                    (
+                        false,
+                        Some("no_entrypoint"),
+                        "The Arch package has no desktop entry or package executable.".to_owned(),
+                    )
+                } else {
+                    (
+                        true,
+                        None,
+                        format!(
+                            "Arch {} {} ({}) is ready to review for {target_id}. Nothing has run yet.",
+                            package.name,
+                            package.full_version(),
+                            package.arch
+                        ),
+                    )
+                }
+            }
+            Err(error) => (false, Some(error.code), error.message),
+        }
     } else if family == Family::Xbps {
         (
             false,
@@ -561,6 +602,9 @@ fn classify(path: &Path, name: &str) -> Family {
         .unwrap_or(0);
     let bytes = &header[..read];
     let lower = name.to_ascii_lowercase();
+    if lower == "pkgbuild" || lower == ".srcinfo" {
+        return Family::Aur;
+    }
 
     if bytes.len() >= 11
         && bytes.starts_with(&[0x7f, b'E', b'L', b'F'])

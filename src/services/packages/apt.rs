@@ -8,8 +8,6 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD as BASE64;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
@@ -35,7 +33,6 @@ const MAX_RELEASE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_INDEX_BYTES: usize = 512 * 1024 * 1024;
 const INRELEASE_BEGIN: &str = "-----BEGIN PGP SIGNED MESSAGE-----";
 const SIGNATURE_BEGIN: &str = "-----BEGIN PGP SIGNATURE-----";
-const KEY_ARMOR_BEGIN: &str = "-----BEGIN PGP PUBLIC KEY BLOCK-----";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AptError {
@@ -865,61 +862,8 @@ pub struct VerifiedRelease {
 
 /// Decode an ASCII-armored OpenPGP public key block without invoking a tool.
 pub fn dearmor_public_key(armored: &str) -> Result<Vec<u8>, AptError> {
-    let start = armored
-        .find(KEY_ARMOR_BEGIN)
-        .ok_or_else(|| AptError::new("invalid_key", "the signing key is not armored"))?;
-    let end = armored[start..]
-        .find("-----END PGP PUBLIC KEY BLOCK-----")
-        .map(|offset| start + offset)
-        .ok_or_else(|| AptError::new("invalid_key", "the signing key armor is truncated"))?;
-    let body = &armored[start + KEY_ARMOR_BEGIN.len()..end];
-    let mut payload = String::new();
-    let mut crc: Option<String> = None;
-    for (index, line) in body.lines().enumerate() {
-        let line = line.trim();
-        if index == 0 || line.is_empty() || line.contains(':') && payload.is_empty() {
-            continue;
-        }
-        if let Some(checksum) = line.strip_prefix('=') {
-            crc = Some(checksum.to_owned());
-            break;
-        }
-        if line.chars().all(|ch| ch.is_ascii_hexdigit()) && line.len() == 4 && payload.len() % 4 == 2 {
-            crc = Some(line.to_owned());
-            break;
-        }
-        payload.push_str(line);
-    }
-    let bytes = BASE64
-        .decode(payload.as_bytes())
-        .map_err(|_| AptError::new("invalid_key", "the signing key armor is not base64"))?;
-    if bytes.is_empty() || bytes[0] & 0x80 == 0 {
-        return Err(AptError::new("invalid_key", "the signing key is not an OpenPGP packet"));
-    }
-    if let Some(expected) = crc
-        && let Ok(expected) = BASE64.decode(expected.as_bytes())
-        && expected.len() == 3
-    {
-        let expected = u32::from_be_bytes([0, expected[0], expected[1], expected[2]]);
-        if crc24(&bytes) != expected {
-            return Err(AptError::new("invalid_key", "the signing key checksum is invalid"));
-        }
-    }
-    Ok(bytes)
-}
-
-fn crc24(bytes: &[u8]) -> u32 {
-    let mut crc = 0xB7_04_CE_u32;
-    for byte in bytes {
-        crc ^= u32::from(*byte) << 16;
-        for _ in 0..8 {
-            crc <<= 1;
-            if crc & 0x100_0000 != 0 {
-                crc ^= 0x1864CFB;
-            }
-        }
-    }
-    crc & 0xFF_FFFF
+    crate::services::packages::openpgp::dearmor_public_key(armored)
+        .map_err(|message| AptError::new("invalid_key", message))
 }
 
 /// Verify one clearsigned `InRelease` with a pinned profile's trusted keys and

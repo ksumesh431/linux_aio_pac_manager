@@ -626,7 +626,7 @@ async fn f09_package_archives_route_as_documented(app: Application) -> laravel::
         ("xbps", false, Some("provider_unavailable")),
         ("ambiguous", false, Some("ambiguous_archive")),
         ("ambiguous", false, Some("ambiguous_archive")),
-        ("pacman", false, Some("provider_unavailable")),
+        ("pacman", false, Some("invalid_version")),
         ("format_mismatch", false, Some("format_mismatch")),
         ("unreadable", false, Some("unreadable")),
     ];

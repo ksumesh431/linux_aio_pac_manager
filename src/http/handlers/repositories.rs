@@ -75,7 +75,7 @@ impl SourceInput {
             enabled: matches!(self.enabled.as_deref(), Some("on" | "1" | "true")),
             base_url: self.base_url.clone(),
             verification: VerificationInput {
-                scheme: if self.kind == "apt" || self.kind == "dnf" {
+                scheme: if self.kind == "apt" || self.kind == "dnf" || self.kind == "pacman" {
                     match self.scheme.as_deref() {
                         Some("pinned") => "pinned",
                         _ => "profile",
