@@ -1,6 +1,6 @@
 # AIO PAC Manager — current handoff
 
-**Last updated:** 2026-12-13 · **Phase:** S00–S11 verified per their gates; S12 adapter, manager integration, hosted CI and native M1/M2/M3 journeys pass · **Next planned:** close the X01 M1/M3/M4 cells; S12 is not closed.
+**Last updated:** 2026-12-13 · **Phase:** S00–S12 verified; S12 has an owner-waived X01 M4 cell · **Next planned:** S13 Ubuntu profile.
 **Repository state:** checkpoint tag **`s00-s04`**; S05–S10 changes are in the working tree (no new commit/tag yet). This checkout has **no git remote**. Inspect `git status` for the S05–S09 diff.
 
 ## Read in this order
@@ -29,7 +29,7 @@
 | S09 | implemented; signed sync/swap, offline browse and exact AppImage/tar installs pass · icons/drag open | Catalog state/offers, generation swap, Discover exact install, source provenance |
 | S10 | verified | E10 M1–M4 journeys, native drops, root system copy, negatives, mid-apply recovery and hosted CI pass; X07 owner-waived |
 | S11 | verified for substrate; X02/X03 and CI pass · X01 guest matrix recorded, X05/X07 inherited deferrals | Rootless Podman profile, typed runner, OCI commit/launch/remove, M1–M4 GTK/Qt windows |
-| S12 | adapter, manager source/catalog/install/launch/remove, foreign-host package cells and native M2 journey pass · X01 M1/M3/M4 open | Debian trixie profile/target, signed offers, exact/local install with receipt, dpkg read-back, GTK/Qt launch |
+| S12 | verified; X01 M4 owner-waived (current Plasma is Wayland-only); X05/X07 inherited deferrals | Debian trixie profile/target, signed offers, exact/local install with receipt, dpkg read-back, GTK/Qt launch |
 
 **Current checks (last run):** `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked` (**104 passed; the AppImage/tar lab cells are ignored**), `npm run types:check`, `npm run check`, `npm run build`, `npm run test:desktop`, the S06/S07 lifecycles, the S08 source UI check and both ignored lab tests pass; S09 has automated catalog coverage. Feature gate: `cargo clippy --features flatpak --all-targets -- -D warnings`, the parser test and **13 real Flatpak lab tests** pass under `/tmp/aio-s10` (source/offers, remote lifecycle, bundle, cancellation, native intake, GTK window/menu, bad signature, changed commit, external ref, branches, system lookalike, `.flatpakref`/`.flatpakrepo` routes, offline offer cache). Feature-enabled native UI journey passes with screenshots `flatpak-catalog/review/installed/library/removal-review/removed.png` and `flatpak-gtk-window.png`. Native screenshots: `target/e2e/desktop-shell.png`, `desktop-installed.png`, `desktop-activity.png`, `recovery-activity.png`, `native-drop-preview.png`, `appimage-installed.png`, `appimage-check-review.png`, `appimage-check-complete.png`, `appimage-removal-review.png`, `appimage-removed.png`, `appimage-activity-history.png`, `appimage-menu-launch.png`, `tar-menu-launch.png`, `tar-installed.png`, `tar-check-review.png`, `tar-check-complete.png`, `tar-removal-review.png`, `tar-removed.png`, `tar-activity-history.png`, `desktop-repositories.png`, `source-review.png`, `source-updated.png`, `source-repositories.png`, `source-retired.png`.
 
@@ -43,6 +43,7 @@
 - Local search and live network choice only among proven equivalent offers (D08/D09, later cards).
 - **[Format plan only](docs/plan/evidence.md#format-extension-plan) (D16–D18):** S07.a archive routing, S17.a Void XBPS, S17.b Slackware `.tgz`/`.txz`. S24–S26 plan Snap after S23; [Q11](docs/plan/01-requirements.md#decision-checkpoints) on system scope is open.
 - **S01 waiver (owner, 2026-12-12):** proceed with M2 (KDE Wayland) evidence only; **M1/M3/M4 + Orca remain open** and must never be reported as passed.
+- **S12 X01 M4 waiver (owner, 2026-12-13):** skip the Plasma Xorg re-run for this pass only because current Plasma is Wayland-only. M1/M2/M3 form evidence stands. Provision a real environment when a future card requires it; do not generalize this waiver.
 - **S04 open cell:** the real native picker dialog was not separately exercised; its post-selection path is covered by `TauriFake`. The real native drop **is** verified.
 - **S05 open cells:** Type 2 desktop metadata/icon is not parsed (safe filename/generic icon fallback; Type 1 metadata is covered). X01 is M2-only and X07 accessibility/Orca is **not signed**. Full X03 stop-before/after matrix is partial; pending-publication reconciliation is covered.
 - **S06 open cells:** native missing-export repair and native interrupted-removal recovery are service-tested only; removal while running remains the service-level `in_use` case. X07 covers Keep app focus/Escape and the button equivalent, but Orca/zoom/high-contrast/IME/RTL are not signed. X03 remains partial.
@@ -69,16 +70,13 @@
 - **S10 VM matrix in progress:** QEMU 11 is extracted under `/tmp/aio-s10/qemu`; the Ubuntu 24.04 cloud base is at `~/.cache/aio-s10/noble-server-cloudimg-amd64.img`. GNOME and Plasma overlays are at `~/.cache/aio-s10/vm-gnome` and `vm-plasma` (SSH ports 2221/2222, QEMU monitor sockets in each directory). Desktop package installs and the guest Rust build were still running when this note was written. No M1/M3/M4 result exists yet; do not record one until a real session and UI run pass.
 - Known quirk: the server logs `GET 499` for static assets even when they load; direct curl and screenshots prove delivery. Do not “fix” working assets from that log alone. Activity pages do not auto-refresh; reload to see a plan reach review.
 
-## Next exact action: close the X01 M1/M3/M4 cells for S12
+## Next exact action: start S13 (Ubuntu profile)
 
-S12's Debian adapter and manager path are implemented and pass on M2. See [S12-01](docs/plan/evidence.md#s12-01--debian-deb-inspection-signed-apt-chain-and-guest-transaction) and [S12-02](docs/plan/evidence.md#s12-02--debian-apt-source-offers-install-launch-and-removal-in-the-manager). The Repositories form, catalog offers, exact/local install, receipt, check, launch and removal all run through the real desktop shell; `target/e2e/s12/` has the screenshots.
+S12 is closed. The Debian adapter and manager path are implemented and verified: [S12-01](docs/plan/evidence.md#s12-01--debian-deb-inspection-signed-apt-chain-and-guest-transaction) and [S12-02](docs/plan/evidence.md#s12-02--debian-apt-source-offers-install-launch-and-removal-in-the-manager). Native journeys pass on M1 (GNOME Wayland), M2 (Plasma Wayland) and M3 (GNOME Xorg); the owner waived the M4 Plasma Xorg re-run for this pass only because current Plasma is Wayland-only.
 
-Remaining before S12 can be called closed:
-- X01 M4 (Plasma Xorg) for the changed Repositories form. M2 passed the full journey; M1 and M3 passed the source form in their real sessions. The M4 overlay has no Rust/GTK development toolchain, so the new binary could not be built there this session. QEMU 11 was re-extracted under `/tmp/aio-qemu` and the GNOME/Plasma overlays were booted one at a time; no VM is running now.
-- The foreign-host run covers the adapter/transaction cells; it does not run the manager UI.
-- X05 stays deferred to S23 by D15; X07 is owner-waived and accessibility is not claimed.
+The S12 waiver is not a general exemption. A future card that needs Plasma Xorg, an M4-class session or another full development environment must provision that environment instead of skipping it. QEMU 11 can be re-extracted under `/tmp/aio-qemu`; the overlays boot one at a time. The Plasma overlay currently has no Rust/GTK development toolchain, so it would need provisioning before a future M4 build.
 
-Do not start S13 until those cells close or the owner records a waiver.
+Do not start S13 until its card is read. Do not claim X05 or accessibility as passed; D15 defers X05 to S23 and the X07 waiver remains.
 
 ## Update protocol
 
