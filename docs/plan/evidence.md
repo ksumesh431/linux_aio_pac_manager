@@ -645,3 +645,33 @@ Session evidence remains in `target/e2e/vm-m1/session.txt`, `vm-m3/session-and-s
 **X07/X08.** No manager screen or gesture changed in S11. The earlier owner X07 waiver remains in force; no accessibility pass is claimed. The handoff/context and this ledger were updated for the next session.
 
 **Hosted CI (2026-12-13).** Commit `e29147b` run `49074200326` passed Rust and Frontend, including the new guest runner/validation tests.
+
+### S12-01 · Debian DEB inspection, signed APT chain and guest transaction
+
+2026-12-13 · actor: builder agent · status: **service adapter, real signed-repository transaction and independent guest observation pass; source-editor/catalog wiring, foreign-family host and the recurring X-gate remain open** · card: S12 · R08, R12, R14–R17 · E12.
+
+**Target and profile.** `resources/guest-profiles/debian-trixie-apt-test.json` pins Debian `trixie`, `amd64`, base `docker.io/library/debian@sha256:ab3b3c8c5159eebfca4376430132d53c4d425f869c765ecbe47177a030da575d` and the local test image `localhost/aio-debian-test:dev` at `sha256:c5795ab1508be1b91cdb6cb6ab5d8ca52f41c1408bca1f1fb6faf670e2a7895b` (596,223,962 B including the Qt Wayland runtime). `apt::target()` exposes the single explicit `debian:trixie:amd64` target with the profile digest, base/test-image pins, suite, components and architectures. The trixie automatic archive fingerprints `B8E5F13176D2A7A75220028078DBA3BC47EF2265` and `04B54C3CDCA79751B16BC6B5225629DF75B188BD` are pinned in the profile.
+
+**Non-executing package read.** `apt::inspect` parses the ar member table itself, accepts only format 2.0, bounds control/data members, decompresses the control member and reads `Package`, `Version`, `Architecture`, `Depends`, `Pre-Depends`, `Installed-Size` and `Source`. It never extracts the data payload or runs maintainer scripts. Tests cover epoch `1:1.2.3-1`, `amd64`/`all`, malformed ar, missing control, wrong architecture and unsafe versions. A filename is never used as identity.
+
+**Trust split.** `DebPackage.trust` records `local_origin` for a directly supplied `.deb`; `signed_suite` is the separate repository provenance and is never inferred from the extension or the package name.
+
+**Signed suite → index → artifact chain.** `apt::verify_inrelease` dearmors the OpenPGP key, writes a private keyring, runs `gpgv` through the supervised runner and requires the `VALIDSIG` fingerprint to be in the Debian profile. It parses the clearsigned Release, enforces the pinned codename, architecture and components, rejects future `Date` values and expired `Valid-Until` windows, and indexes the Release SHA-256/size table. `verify_index` checks a Packages file against that table and `verify_artifact` checks the chosen `.deb` against the offer. `sync_offers` fetches only HTTPS `InRelease`/Packages files and decompresses gzip/xz/zstd indices with bounded readers.
+
+**Real lab (`tests/apt_lab.rs`, ignored).** Seven tests passed against rootless Podman and the pinned Debian image:
+
+1. `a_signed_local_repo_installs_a_native_package_and_reports_identity` — native apt update/install from the signed local repository; `dpkg-query` reports `desk-clock|1:1.2.3-1|amd64|install ok installed`; `dpkg -S` reports `/usr/bin/desk-clock`; the desktop entry exists; the disposable guest is removed.
+2. `a_local_deb_installs_without_a_repository_claim` — direct `dpkg -i` local path without any repository trust.
+3. `invalid_release_and_wrong_suite_are_rejected_without_host_changes` — tampered `InRelease` and a `bookworm` request fail; the host has no installed `desk-clock` before or after.
+4. `the_signed_suite_to_index_to_artifact_chain_is_verified` — real fixture `InRelease` verifies with the fixture fingerprint; index and artifact hashes match; a changed signed body fails `signature_invalid`, an unknown fingerprint fails `untrusted_key`, a mutated index fails `index_digest`, a mutated artifact fails `artifact_size`; a `bookworm` source fails `wrong_suite`.
+5. `a_repository_transaction_is_resolved_installed_and_observed` — `apt-get --simulate` returned exactly `desk-clock` with no removals; the approved transaction installed, committed a labeled Debian image and was removed; a fresh container read the installed identity, owned file list, desktop entry and executable owner; owned state ended empty.
+6. `unapproved_removals_unsatisfied_all_dependencies_and_changed_artifacts_are_rejected` — a `Conflicts: dpkg` package cannot remove base software; an `Architecture: all` package with a missing dependency fails resolution; a changed pool artifact fails the install; the pinned base image still has no `desk-clock`; no idle container remains.
+7. `the_installed_entry_launches_from_the_derived_image` — the installed GTK entry and a Qt guest window both launched from the derived image under Wayland; screenshots `target/e2e/s12/gtk-debian.png` and `target/e2e/s12/qt-debian.png`.
+
+The reproducible fixture recipe is `tests/fixtures/apt/build-fixture.sh`: it generates a disposable OpenPGP key and three packages (`desk-clock`, an unsatisfiable `all` package and a `dpkg`-conflict package), scans the pool and signs `InRelease`/`Release.gpg`.
+
+**Foreign-family host.** The same lab binary ran inside `quay.io/podman/stable` (Fedora Linux 45, no `dpkg` on the host) with `CONTAINER_HOST` bound to the host rootless Podman service. Six package cells passed there: signed local-repo install and identity, local `.deb`, tampered release and wrong suite, signed chain, resolved/observed transaction, and the negative removal/dependency/artifact cases. The GTK/Qt launch cell short-circuits because that host has no desktop session; it is not counted as passed. The Fedora container only carried the test client; every package operation ran in the pinned Debian guest through rootless Podman, and the host's own package inventory was untouched.
+
+**Default gate.** `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings` and `cargo test --locked` pass with **122 passed** (the S12 lab cells and earlier provider labs remain ignored). The Debian adapter adds no crate dependency. Release desktop binary `70,172,976 → 70,319,808 B (+146,832)** and no frontend change; the X05 idle series remains deferred to S23 by D15 and is not claimed.
+
+**Still open (S12 not closed).** The APT source is not yet wired into the reviewed source-definition/catalog path or the Repositories UI; there is no install plan/preparation/receipt/removal integration for a Debian target; the recurring E12/X01–X05/X07 gate is not complete, and the foreign-host launch cell has no desktop session. No S13 work has started.

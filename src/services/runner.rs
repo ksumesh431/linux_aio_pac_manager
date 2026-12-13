@@ -29,6 +29,7 @@ pub enum RunnerAction {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Program {
     Podman,
+    Gpgv,
 }
 
 impl Program {
@@ -40,6 +41,13 @@ impl Program {
                     return PathBuf::from(path);
                 }
                 PathBuf::from("podman")
+            }
+            Self::Gpgv => {
+                #[cfg(debug_assertions)]
+                if let Some(path) = std::env::var_os("AIO_GUEST_GPGV") {
+                    return PathBuf::from(path);
+                }
+                PathBuf::from("gpgv")
             }
         }
     }

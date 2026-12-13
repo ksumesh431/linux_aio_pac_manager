@@ -1,0 +1,22 @@
+{
+    "schema": 1,
+    "id": "debian-trixie-apt-test",
+    "release": "trixie",
+    "hostArch": "x86_64",
+    "guestArch": "amd64",
+    "family": "debian",
+    "managerVersionRange": ">=3.0,<4",
+    "baseReference": "docker.io/library/debian@sha256:ab3b3c8c5159eebfca4376430132d53c4d425f869c765ecbe47177a030da575d",
+    "baseSha256": "ab3b3c8c5159eebfca4376430132d53c4d425f869c765ecbe47177a030da575d",
+    "publisherPolicyId": "debian-official",
+    "baseDownloadBytes": 82000000,
+    "expectedOsId": "debian",
+    "supportedRepoKinds": ["apt"],
+    "defaultSources": [],
+    "nativeKeyIds": ["debian-archive"],
+    "resolverProtocolVersion": 1,
+    "guiFeatures": ["gtk3", "wayland", "x11"],
+    "testImageReference": "localhost/aio-debian-test:dev",
+    "verifiedTestImageDigest": "sha256:c5795ab1508be1b91cdb6cb6ab5d8ca52f41c1408bca1f1fb6faf670e2a7895b",
+    "nativeKeyFingerprints": ["B8E5F13176D2A7A75220028078DBA3BC47EF2265", "04B54C3CDCA79751B16BC6B5225629DF75B188BD"]
+}

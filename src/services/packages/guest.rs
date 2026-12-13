@@ -17,6 +17,8 @@ pub const PROFILE: &str = "ubuntu-24.04-gui-test";
 pub const GUEST_UID: u32 = 1000;
 pub const GUEST_HOME: &str = "/home/ubuntu";
 const PROFILE_JSON: &str = include_str!("../../../resources/guest-profiles/ubuntu-24.04-gui-test.json");
+const DEBIAN_PROFILE_JSON: &str = include_str!("../../../resources/guest-profiles/debian-trixie-apt-test.json");
+pub const PROFILE_DEBIAN: &str = "debian-trixie-apt-test";
 const LABEL_PREFIX: &str = "io.aiopac";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -37,16 +39,46 @@ pub struct GuestProfile {
     pub supported_repo_kinds: Vec<String>,
     pub default_sources: Vec<String>,
     pub native_key_ids: Vec<String>,
+    #[serde(default)]
+    pub native_key_fingerprints: Vec<String>,
     pub resolver_protocol_version: u32,
     pub gui_features: Vec<String>,
     pub test_image_reference: String,
     pub verified_test_image_digest: String,
 }
 
+static UBUNTU_PROFILE: LazyLock<GuestProfile> =
+    LazyLock::new(|| serde_json::from_str(PROFILE_JSON).expect("the pinned guest profile is valid JSON"));
+static DEBIAN_PROFILE: LazyLock<GuestProfile> =
+    LazyLock::new(|| serde_json::from_str(DEBIAN_PROFILE_JSON).expect("the pinned Debian guest profile is valid JSON"));
+
 pub fn profile() -> &'static GuestProfile {
-    static PROFILE: LazyLock<GuestProfile> =
-        LazyLock::new(|| serde_json::from_str(PROFILE_JSON).expect("the pinned guest profile is valid JSON"));
-    &PROFILE
+    &UBUNTU_PROFILE
+}
+
+pub fn debian_profile() -> &'static GuestProfile {
+    &DEBIAN_PROFILE
+}
+
+#[must_use]
+pub fn profile_by_id(id: &str) -> Option<&'static GuestProfile> {
+    [&*UBUNTU_PROFILE, &*DEBIAN_PROFILE]
+        .into_iter()
+        .find(|profile| profile.id == id)
+}
+
+#[must_use]
+pub fn profile_manifest(profile: &GuestProfile) -> &'static str {
+    if profile.id == DEBIAN_PROFILE.id {
+        DEBIAN_PROFILE_JSON
+    } else {
+        PROFILE_JSON
+    }
+}
+
+#[must_use]
+pub fn profile_digest_for(profile: &GuestProfile) -> String {
+    sha256_hex(profile_manifest(profile).as_bytes())
 }
 
 #[must_use]
@@ -106,10 +138,19 @@ pub fn label_key(name: &str) -> String {
 }
 
 pub fn labels(operation_key: &str, installation_key: &str, role: &str) -> Vec<(String, String)> {
+    labels_for(profile(), operation_key, installation_key, role)
+}
+
+pub fn labels_for(
+    profile: &GuestProfile,
+    operation_key: &str,
+    installation_key: &str,
+    role: &str,
+) -> Vec<(String, String)> {
     vec![
         (label_key("manager"), "aio-pac-manager".to_owned()),
-        (label_key("profile"), profile().id.clone()),
-        (label_key("profileDigest"), profile_digest()),
+        (label_key("profile"), profile.id.clone()),
+        (label_key("profileDigest"), profile_digest_for(profile)),
         (label_key("operation"), operation_key.to_owned()),
         (label_key("installation"), installation_key.to_owned()),
         (label_key("role"), role.to_owned()),
@@ -377,17 +418,164 @@ pub async fn create_transient(
         args.push(format!("{key}={value}"));
     }
     args.push(image_id.to_owned());
-    args.push("/bin/true".to_owned());
+    args.push("/bin/sleep".to_owned());
+    args.push("3600".to_owned());
     let output = podman(RunnerAction::Install, args).await?;
     checked(output, "installer_create_failed")?;
     Ok(name)
+}
+
+/// Run one exact command in a disposable inspection container.
+pub async fn run_once(
+    image_id: &str,
+    args: Vec<String>,
+    timeout: Duration,
+) -> Result<runner::RunnerOutput, GuestError> {
+    if !valid_image_id(image_id) {
+        return Err(GuestError::new("image_identity", "the image id is not a sha256 digest"));
+    }
+    if args.is_empty() || args.iter().any(|arg| arg.chars().any(char::is_control)) {
+        return Err(GuestError::new("invalid_entry", "the guest command is invalid"));
+    }
+    let mut command = vec![
+        "run".to_owned(),
+        "--rm".to_owned(),
+        "--pull=never".to_owned(),
+        "--network=none".to_owned(),
+        "--user".to_owned(),
+        format!("{GUEST_UID}:{GUEST_UID}"),
+        image_id.to_owned(),
+    ];
+    command.extend(args);
+    let mut spec = CommandSpec::new(RunnerAction::Query, Program::Podman)
+        .args(command)
+        .timeout(timeout);
+    spec = spec
+        .env(
+            "PATH",
+            std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".to_owned()),
+        )
+        .env("HOME", std::env::var("HOME").unwrap_or_default());
+    if let Ok(value) = std::env::var("XDG_RUNTIME_DIR") {
+        spec = spec.env("XDG_RUNTIME_DIR", value);
+    }
+    runner::run(&spec).await.map_err(|error| match error {
+        runner::RunnerError::Timeout => GuestError::new("provider_timeout", "the inspection exceeded its deadline"),
+        _ => GuestError::new("provider_unavailable", "the inspection could not run"),
+    })
+}
+
+#[derive(Debug, Clone)]
+pub struct InstallerMount {
+    pub source: PathBuf,
+    pub target: String,
+    pub read_only: bool,
+}
+
+/// Create a labeled installer container for an explicit profile and mount set.
+pub async fn create_installer(
+    profile: &GuestProfile,
+    image_id: &str,
+    operation_key: &str,
+    installation_key: &str,
+    mounts: &[InstallerMount],
+) -> Result<String, GuestError> {
+    if !valid_image_id(image_id) {
+        return Err(GuestError::new("image_identity", "the image id is not a sha256 digest"));
+    }
+    let name = container_name("installer", operation_key, installation_key)?;
+    let mut args = vec![
+        "create".to_owned(),
+        "--name".to_owned(),
+        name.clone(),
+        "--pull=never".to_owned(),
+        "--network=none".to_owned(),
+        "--workdir".to_owned(),
+        GUEST_HOME.to_owned(),
+    ];
+    for mount in mounts {
+        if !mount.source.exists() {
+            return Err(GuestError::new(
+                "storage_failed",
+                "an installer mount source is missing",
+            ));
+        }
+        if !mount.target.starts_with("/home/ubuntu/") {
+            return Err(GuestError::new(
+                "invalid_mount",
+                "an installer mount target is outside the guest home",
+            ));
+        }
+        args.push("--volume".to_owned());
+        args.push(format!(
+            "{}:{}{}",
+            mount.source.display(),
+            mount.target,
+            if mount.read_only { ":ro" } else { ":rw" }
+        ));
+    }
+    for (key, value) in labels_for(profile, operation_key, installation_key, "installer") {
+        args.push("--label".to_owned());
+        args.push(format!("{key}={value}"));
+    }
+    args.push(image_id.to_owned());
+    args.push("/bin/sleep".to_owned());
+    args.push("3600".to_owned());
+    let output = podman(RunnerAction::Install, args).await?;
+    checked(output, "installer_create_failed")?;
+    Ok(name)
+}
+
+pub async fn start_container(name: &str) -> Result<(), GuestError> {
+    if name.is_empty() || name.len() > 128 || name.chars().any(char::is_control) {
+        return Err(GuestError::new("invalid_label", "the container name is invalid"));
+    }
+    let output = podman(RunnerAction::Install, ["start".to_owned(), name.to_owned()]).await?;
+    checked(output, "installer_start_failed")?;
+    Ok(())
+}
+
+/// Run one exact argument vector inside a labeled container.
+pub async fn exec_container(
+    name: &str,
+    args: Vec<String>,
+    timeout: Duration,
+) -> Result<runner::RunnerOutput, GuestError> {
+    if name.is_empty() || name.len() > 128 || name.chars().any(char::is_control) {
+        return Err(GuestError::new("invalid_label", "the container name is invalid"));
+    }
+    if args.is_empty() || args.iter().any(|arg| arg.chars().any(char::is_control)) {
+        return Err(GuestError::new("invalid_entry", "the guest command is invalid"));
+    }
+    let mut command = vec!["exec".to_owned(), name.to_owned()];
+    command.extend(args);
+    let mut spec = CommandSpec::new(RunnerAction::Install, Program::Podman)
+        .args(command)
+        .timeout(timeout);
+    spec = spec
+        .env(
+            "PATH",
+            std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".to_owned()),
+        )
+        .env("HOME", std::env::var("HOME").unwrap_or_default());
+    if let Ok(value) = std::env::var("XDG_RUNTIME_DIR") {
+        spec = spec.env("XDG_RUNTIME_DIR", value);
+    }
+    runner::run(&spec).await.map_err(|error| match error {
+        runner::RunnerError::Timeout => GuestError::new("provider_timeout", "the guest command exceeded its deadline"),
+        _ => GuestError::new("provider_unavailable", "the guest command could not run"),
+    })
 }
 
 pub async fn remove_container(name: &str) -> Result<(), GuestError> {
     if name.is_empty() || name.len() > 128 || name.chars().any(char::is_control) {
         return Err(GuestError::new("invalid_label", "the container name is invalid"));
     }
-    let output = podman(RunnerAction::RemoveOwned, ["rm".to_owned(), name.to_owned()]).await?;
+    let output = podman(
+        RunnerAction::RemoveOwned,
+        ["rm".to_owned(), "--force".to_owned(), name.to_owned()],
+    )
+    .await?;
     if output.code == Some(0) || output.stderr.contains("no such container") {
         Ok(())
     } else {
@@ -416,6 +604,16 @@ pub async fn commit_image(
     installation_key: &str,
     generation: u32,
 ) -> Result<GuestImage, GuestError> {
+    commit_image_for(profile(), container, operation_key, installation_key, generation).await
+}
+
+pub async fn commit_image_for(
+    profile: &GuestProfile,
+    container: &str,
+    operation_key: &str,
+    installation_key: &str,
+    generation: u32,
+) -> Result<GuestImage, GuestError> {
     let tag = image_tag(installation_key, generation)?;
     let mut args = vec![
         "commit".to_owned(),
@@ -423,7 +621,7 @@ pub async fn commit_image(
         "--format".to_owned(),
         "oci".to_owned(),
     ];
-    for (key, value) in labels(operation_key, installation_key, "installed") {
+    for (key, value) in labels_for(profile, operation_key, installation_key, "installed") {
         args.push("--change".to_owned());
         args.push(format!("LABEL {key}={value}"));
     }
@@ -434,7 +632,7 @@ pub async fn commit_image(
     verify_image(
         &tag,
         &format!("sha256:{}", id.trim()),
-        &labels(operation_key, installation_key, "installed"),
+        &labels_for(profile, operation_key, installation_key, "installed"),
     )
     .await
 }
@@ -681,6 +879,10 @@ impl GuestLaunched {
 }
 
 pub fn launch(spec: &LaunchSpec) -> Result<GuestLaunched, GuestError> {
+    launch_for(profile(), spec)
+}
+
+pub fn launch_for(profile: &GuestProfile, spec: &LaunchSpec) -> Result<GuestLaunched, GuestError> {
     if !valid_image_id(&spec.image_id) {
         return Err(GuestError::new("image_identity", "the image id is not a sha256 digest"));
     }
@@ -720,7 +922,7 @@ pub fn launch(spec: &LaunchSpec) -> Result<GuestLaunched, GuestError> {
             "--volume",
             &format!("{}:/home/ubuntu:rw", spec.home.display()),
         ]);
-    for (key, value) in labels(&spec.operation_key, &spec.installation_key, "launch") {
+    for (key, value) in labels_for(profile, &spec.operation_key, &spec.installation_key, "launch") {
         command.arg("--label").arg(format!("{key}={value}"));
     }
     if let Some(display) = std::env::var_os("WAYLAND_DISPLAY") {
