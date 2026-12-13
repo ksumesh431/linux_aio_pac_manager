@@ -68,6 +68,13 @@ pub fn profile_by_id(id: &str) -> Option<&'static GuestProfile> {
 }
 
 #[must_use]
+pub fn profile_by_digest(digest: &str) -> Option<&'static GuestProfile> {
+    [&*UBUNTU_PROFILE, &*DEBIAN_PROFILE]
+        .into_iter()
+        .find(|profile| profile_digest_for(profile) == digest)
+}
+
+#[must_use]
 pub fn profile_manifest(profile: &GuestProfile) -> &'static str {
     if profile.id == DEBIAN_PROFILE.id {
         DEBIAN_PROFILE_JSON
@@ -383,6 +390,16 @@ pub async fn verify_image(
     Ok(image)
 }
 
+pub async fn verify_image_labels(reference: &str, expected: &[(String, String)]) -> Result<GuestImage, GuestError> {
+    let image = inspect_image(reference).await?;
+    for (key, value) in expected {
+        if image.labels.get(key) != Some(value) {
+            return Err(GuestError::new("image_identity", "the image labels do not match"));
+        }
+    }
+    Ok(image)
+}
+
 pub async fn prepare_base() -> Result<GuestImage, GuestError> {
     let profile = profile();
     if !image_exists(&profile.base_reference).await {
@@ -480,6 +497,17 @@ pub async fn create_installer(
     installation_key: &str,
     mounts: &[InstallerMount],
 ) -> Result<String, GuestError> {
+    create_installer_with(profile, image_id, operation_key, installation_key, mounts, false).await
+}
+
+pub async fn create_installer_with(
+    profile: &GuestProfile,
+    image_id: &str,
+    operation_key: &str,
+    installation_key: &str,
+    mounts: &[InstallerMount],
+    host_network: bool,
+) -> Result<String, GuestError> {
     if !valid_image_id(image_id) {
         return Err(GuestError::new("image_identity", "the image id is not a sha256 digest"));
     }
@@ -489,7 +517,11 @@ pub async fn create_installer(
         "--name".to_owned(),
         name.clone(),
         "--pull=never".to_owned(),
-        "--network=none".to_owned(),
+        if host_network {
+            "--network=host".to_owned()
+        } else {
+            "--network=none".to_owned()
+        },
         "--workdir".to_owned(),
         GUEST_HOME.to_owned(),
     ];
@@ -742,8 +774,8 @@ pub fn verify_image_sync(
     let id = value
         .get("Id")
         .and_then(|v| v.as_str())
-        .ok_or_else(|| GuestError::new("invalid_engine_output", "the image id is missing"))?
-        .to_owned();
+        .and_then(normalize_image_id)
+        .ok_or_else(|| GuestError::new("invalid_engine_output", "the image id is missing"))?;
     let labels: std::collections::BTreeMap<String, String> = value
         .get("Labels")
         .and_then(|v| v.as_object())

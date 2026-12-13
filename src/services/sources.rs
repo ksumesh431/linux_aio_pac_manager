@@ -48,10 +48,16 @@ pub struct VerificationInput {
     pub public_key: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct PortableOptions {
     pub index_path: String,
+    #[serde(default)]
+    pub suite: String,
+    #[serde(default)]
+    pub components: Vec<String>,
+    #[serde(default)]
+    pub architectures: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -70,6 +76,18 @@ pub struct NormalizedSource {
     pub verification_json: String,
     pub trust: String,
     pub enabled: bool,
+    #[serde(default)]
+    pub suite: String,
+    #[serde(default)]
+    pub components: Vec<String>,
+    #[serde(default)]
+    pub architectures: Vec<String>,
+    #[serde(default)]
+    pub deb822: String,
+    #[serde(default)]
+    pub key_path: String,
+    #[serde(default)]
+    pub scheme: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -173,6 +191,9 @@ pub struct VerifiedIndex {
 }
 
 pub const KIND_FLATPAK: &str = "flatpak";
+pub const KIND_APT: &str = "apt";
+pub const PROFILE_DEBIAN: &str = "debian";
+pub const TRUST_SIGNED_SUITE: &str = "signed_suite";
 pub const PROFILE_FLATPAK: &str = "user-remote";
 pub const TRUST_GPG: &str = "gpg";
 
@@ -239,6 +260,12 @@ fn normalize_flatpak(definition: &SourceDefinition) -> Result<NormalizedSource, 
         verification_json,
         trust: TRUST_GPG.to_owned(),
         enabled: definition.enabled,
+        suite: String::new(),
+        components: Vec::new(),
+        architectures: Vec::new(),
+        deb822: String::new(),
+        key_path: String::new(),
+        scheme: String::new(),
     })
 }
 
@@ -265,6 +292,7 @@ pub fn flatpak_definition_from_repo(
         },
         options: PortableOptions {
             index_path: String::new(),
+            ..PortableOptions::default()
         },
     }
 }
@@ -348,6 +376,77 @@ fn observe_flatpak_source(_definition: &NormalizedSource, _enabled: bool) -> Obs
     Observation::Unknown
 }
 
+fn normalize_apt(definition: &SourceDefinition) -> Result<NormalizedSource, SourceFailure> {
+    use crate::services::packages::apt;
+    let apt_definition = apt::AptDefinition {
+        kind: definition.kind.clone(),
+        profile: definition.profile.clone(),
+        label: definition.label.clone(),
+        enabled: definition.enabled,
+        base_url: definition.base_url.clone(),
+        verification: apt::AptVerification {
+            scheme: definition.verification.scheme.clone(),
+            key_id: definition.verification.key_id.clone(),
+            public_key: definition.verification.public_key.clone(),
+        },
+        options: apt::AptOptions {
+            suite: definition.options.suite.clone(),
+            components: definition.options.components.clone(),
+            architectures: definition.options.architectures.clone(),
+        },
+    };
+    let normalized = apt::normalize(&apt_definition).map_err(|error| SourceFailure::new(error.code, error.message))?;
+    Ok(NormalizedSource {
+        kind: KIND_APT.to_owned(),
+        profile: PROFILE_DEBIAN.to_owned(),
+        label: normalized.label.clone(),
+        base_url: normalized.base_url.clone(),
+        index_path: String::new(),
+        key_id: normalized.key_id.clone(),
+        public_key: normalized.public_key.clone(),
+        fingerprint: normalized.fingerprint.clone(),
+        endpoint_key: normalized.endpoint_key.clone(),
+        config_json: normalized.config_json.clone(),
+        verification_json: normalized.verification_json.clone(),
+        trust: TRUST_SIGNED_SUITE.to_owned(),
+        enabled: normalized.enabled,
+        suite: normalized.suite.clone(),
+        components: normalized.components.clone(),
+        architectures: normalized.architectures.clone(),
+        deb822: normalized.deb822.clone(),
+        key_path: normalized.key_path.clone(),
+        scheme: normalized.scheme.clone(),
+    })
+}
+
+fn endpoint_label_for(definition: &SourceDefinition) -> String {
+    if definition.kind == KIND_APT {
+        format!(
+            "{}/{} {} [{}]",
+            definition.base_url.trim_end_matches('/'),
+            definition.options.suite,
+            definition.options.components.join(" "),
+            definition.options.architectures.join(" ")
+        )
+    } else {
+        format!("{}{}", definition.base_url, definition.options.index_path)
+    }
+}
+
+fn normalized_endpoint_label(definition: &NormalizedSource) -> String {
+    if definition.kind == KIND_APT {
+        format!(
+            "{}/{} {} [{}]",
+            definition.base_url.trim_end_matches('/'),
+            definition.suite,
+            definition.components.join(" "),
+            definition.architectures.join(" ")
+        )
+    } else {
+        format!("{}{}", definition.base_url, definition.index_path)
+    }
+}
+
 /// Canonicalize and validate one portable source definition.
 pub fn normalize(definition: &SourceDefinition) -> Result<NormalizedSource, SourceFailure> {
     if definition.kind == KIND_FLATPAK {
@@ -362,6 +461,9 @@ pub fn normalize(definition: &SourceDefinition) -> Result<NormalizedSource, Sour
                 "this build does not include the Flatpak provider",
             ));
         }
+    }
+    if definition.kind == KIND_APT {
+        return normalize_apt(definition);
     }
     if definition.kind != KIND_PORTABLE || definition.profile != PROFILE_PORTABLE {
         return Err(SourceFailure::new(
@@ -410,6 +512,12 @@ pub fn normalize(definition: &SourceDefinition) -> Result<NormalizedSource, Sour
         verification_json,
         trust: TRUST_PINNED.to_owned(),
         enabled: definition.enabled,
+        suite: String::new(),
+        components: Vec::new(),
+        architectures: Vec::new(),
+        deb822: String::new(),
+        key_path: String::new(),
+        scheme: String::new(),
     })
 }
 
@@ -451,6 +559,34 @@ pub fn definition_from_row(source: &Source) -> SourceDefinition {
                 .and_then(|value| value.as_str())
                 .unwrap_or_default()
                 .to_owned(),
+            suite: config
+                .get("options")
+                .and_then(|value| value.get("suite"))
+                .and_then(|value| value.as_str())
+                .unwrap_or_default()
+                .to_owned(),
+            components: config
+                .get("options")
+                .and_then(|value| value.get("components"))
+                .and_then(|value| value.as_array())
+                .map(|values| {
+                    values
+                        .iter()
+                        .filter_map(|value| value.as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            architectures: config
+                .get("options")
+                .and_then(|value| value.get("architectures"))
+                .and_then(|value| value.as_array())
+                .map(|values| {
+                    values
+                        .iter()
+                        .filter_map(|value| value.as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default(),
         },
     }
 }
@@ -467,7 +603,7 @@ pub fn summary_from_row(source: &Source) -> SourceSummary {
         managed: source.managed,
         retired: source.retired_at.is_some(),
         revision: source.revision,
-        endpoint_label: format!("{}{}", definition.base_url, definition.options.index_path),
+        endpoint_label: endpoint_label_for(&definition),
         fingerprint: verification
             .get("fingerprint")
             .and_then(|value| value.as_str())
@@ -497,17 +633,18 @@ pub async fn plan_change(intent: &Intent) -> Result<SourceChangePlan, SourceFail
             if normalized.kind == KIND_FLATPAK && normalized.enabled {
                 validate_flatpak_definition(&normalized)?;
             }
+            let effect_kind = normalized.kind.clone();
             Ok(SourceChangePlan {
                 action: action.to_owned(),
                 source_key: Some(source_key),
                 expected_revision: None,
                 label: normalized.label.clone(),
-                endpoint_label: format!("{}{}", normalized.base_url, normalized.index_path),
+                endpoint_label: normalized_endpoint_label(&normalized),
                 fingerprint: normalized.fingerprint.clone(),
                 enabled: normalized.enabled,
                 current: None,
                 definition: Some(normalized),
-                effects: source_effects(action, definition.enabled),
+                effects: source_effects(action, definition.enabled, &effect_kind),
                 warnings: source_warnings(definition.enabled),
             })
         }
@@ -536,17 +673,18 @@ pub async fn plan_change(intent: &Intent) -> Result<SourceChangePlan, SourceFail
                 ));
             }
             ensure_endpoint_available(&normalized, Some(&current.public_key)).await?;
+            let effect_kind = normalized.kind.clone();
             Ok(SourceChangePlan {
                 action: action.to_owned(),
                 source_key: Some(current.public_key.clone()),
                 expected_revision: Some(current.revision),
                 label: normalized.label.clone(),
-                endpoint_label: format!("{}{}", normalized.base_url, normalized.index_path),
+                endpoint_label: normalized_endpoint_label(&normalized),
                 fingerprint: normalized.fingerprint.clone(),
                 enabled: normalized.enabled,
                 current: Some(summary_from_row(&current)),
                 definition: Some(normalized),
-                effects: source_effects(action, definition.enabled),
+                effects: source_effects(action, definition.enabled, &effect_kind),
                 warnings: source_warnings(definition.enabled),
             })
         }
@@ -603,6 +741,20 @@ pub async fn apply_change(plan: &SourceChangePlan) -> Result<(), Failure> {
                 .ok_or_else(|| Failure::Known("invalid_source".to_owned()))?;
             let validation = if definition.kind == KIND_FLATPAK {
                 apply_flatpak_source(definition)?;
+                None
+            } else if definition.kind == KIND_APT {
+                if definition.enabled {
+                    crate::services::packages::apt::verify_source(
+                        &definition.base_url,
+                        &definition.suite,
+                        &definition.components,
+                        &definition.architectures,
+                        &definition.public_key,
+                        &definition.scheme,
+                    )
+                    .await
+                    .map_err(|error| Failure::Known(error.code.to_owned()))?;
+                }
                 None
             } else if definition.enabled {
                 Some(
@@ -670,6 +822,20 @@ pub async fn apply_change(plan: &SourceChangePlan) -> Result<(), Failure> {
                 return Err(Failure::Known("identity_changed".to_owned()));
             }
             let validation = if definition.kind == KIND_FLATPAK {
+                None
+            } else if definition.kind == KIND_APT {
+                if definition.enabled {
+                    crate::services::packages::apt::verify_source(
+                        &definition.base_url,
+                        &definition.suite,
+                        &definition.components,
+                        &definition.architectures,
+                        &definition.public_key,
+                        &definition.scheme,
+                    )
+                    .await
+                    .map_err(|error| Failure::Known(error.code.to_owned()))?;
+                }
                 None
             } else if definition.enabled {
                 Some(
@@ -1000,17 +1166,28 @@ fn validate_entry(entry: &IndexEntry) -> Result<(), SourceFailure> {
     Ok(())
 }
 
-fn source_effects(action: &str, enabled: bool) -> Vec<String> {
+fn source_effects(action: &str, enabled: bool, kind: &str) -> Vec<String> {
+    let apt = kind == KIND_APT;
     let mut effects = vec![
         if action == "add" {
-            "Create a portable source definition".to_owned()
+            if apt {
+                "Create a Debian APT source definition".to_owned()
+            } else {
+                "Create a portable source definition".to_owned()
+            }
+        } else if apt {
+            "Update the Debian APT source definition".to_owned()
         } else {
             "Update the portable source definition".to_owned()
         },
         "Keep installed applications and their receipts unchanged".to_owned(),
     ];
     if enabled {
-        effects.push("Fetch and verify the signed portable index before enabling".to_owned());
+        effects.push(if apt {
+            "Fetch and verify the signed InRelease and suite scope before enabling".to_owned()
+        } else {
+            "Fetch and verify the signed portable index before enabling".to_owned()
+        });
     } else {
         effects.push("Store the draft disabled without contacting the source".to_owned());
     }

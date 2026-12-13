@@ -255,6 +255,47 @@ fn stage_one(root: &Path, path: &Path) -> Preview {
             ),
             Err(error) => (false, Some(error.code), error.message),
         }
+    } else if family == Family::Deb {
+        match crate::services::packages::apt::inspect(&target).and_then(|package| {
+            crate::services::packages::apt::inspect_payload(&target).map(|payload| (package, payload))
+        }) {
+            Ok((package, payload)) => {
+                let target_id = crate::services::packages::apt::target_id();
+                let compatible = package.architecture == "all"
+                    || package.architecture == crate::services::packages::apt::profile().guest_arch;
+                let entry = payload.entry_command.is_some()
+                    || payload
+                        .files
+                        .iter()
+                        .any(|path| path == &format!("usr/bin/{}", package.package));
+                if !compatible {
+                    (
+                        false,
+                        Some("incompatible_arch"),
+                        format!(
+                            "{} {} is built for {}, not the {target_id} target.",
+                            package.package, package.version, package.architecture
+                        ),
+                    )
+                } else if !entry {
+                    (
+                        false,
+                        Some("no_entrypoint"),
+                        "The Debian package has no desktop entry or package executable.".to_owned(),
+                    )
+                } else {
+                    (
+                        true,
+                        None,
+                        format!(
+                            "Debian {} {} ({}) is ready to review for {target_id}. Nothing has run yet.",
+                            package.package, package.version, package.architecture
+                        ),
+                    )
+                }
+            }
+            Err(error) => (false, Some(error.code), error.message),
+        }
     } else if family == Family::Xbps {
         (
             false,

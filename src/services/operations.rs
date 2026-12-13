@@ -116,6 +116,8 @@ pub struct Plan {
     pub catalog: Option<crate::services::catalog::CatalogSyncPlan>,
     #[serde(default)]
     pub flatpak: Option<crate::services::installations::FlatpakInstallPlan>,
+    #[serde(default)]
+    pub deb: Option<crate::services::installations::DebInstallPlan>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -646,6 +648,7 @@ async fn plan_operation(
             source: None,
             catalog: None,
             flatpak: None,
+            deb: None,
         };
         let plan_json = serde_json::to_string(&plan)?;
         let public_key = operation.public_key.clone();
@@ -682,6 +685,7 @@ async fn plan_operation(
         source: None,
         catalog: None,
         flatpak: None,
+        deb: None,
     };
 
     if operation.kind == KIND_INSTALL
@@ -738,6 +742,7 @@ async fn plan_operation(
         {
             Ok(prepared) => {
                 let is_tar = prepared.provider == "tar";
+                let is_apt = prepared.provider == "apt";
                 let mut inner = intent.clone();
                 inner.intake_key = Some(prepared.intake_key);
                 inner.source_name = Some(prepared.source_name);
@@ -746,7 +751,18 @@ async fn plan_operation(
                 inner.source_key = Some(prepared.source_key);
                 inner.source_revision = Some(prepared.source_revision);
                 inner.offer_key = Some(prepared.offer_key);
-                let result = if is_tar {
+                let result = if is_apt {
+                    crate::services::installations::plan_deb_install(
+                        &crate::services::installations::paths_for(workspace),
+                        &operation.public_key,
+                        &inner,
+                    )
+                    .await
+                    .map(|deb| {
+                        plan.marker = deb.display_name.clone();
+                        plan.deb = Some(deb);
+                    })
+                } else if is_tar {
                     crate::services::installations::plan_tar_install(
                         &crate::services::installations::paths_for(workspace),
                         &operation.public_key,
@@ -811,7 +827,18 @@ async fn plan_operation(
             .await?;
             return Ok(());
         };
-        let result = if intent.provider.as_deref() == Some("tar") {
+        let result = if intent.provider.as_deref() == Some("deb") {
+            crate::services::installations::plan_deb_install(
+                &crate::services::installations::paths_for(workspace),
+                &operation.public_key,
+                &intent,
+            )
+            .await
+            .map(|deb| {
+                plan.marker = deb.display_name.clone();
+                plan.deb = Some(deb);
+            })
+        } else if intent.provider.as_deref() == Some("tar") {
             crate::services::installations::plan_tar_install(
                 &crate::services::installations::paths_for(workspace),
                 &operation.public_key,
@@ -1004,6 +1031,7 @@ async fn plan_operation(
         .map(|install| install.installation_key.clone())
         .or_else(|| plan.tar.as_ref().map(|tar| tar.installation_key.clone()))
         .or_else(|| plan.flatpak.as_ref().map(|flatpak| flatpak.installation_key.clone()))
+        .or_else(|| plan.deb.as_ref().map(|deb| deb.installation_key.clone()))
         .or_else(|| plan.removal.as_ref().map(|removal| removal.installation_key.clone()))
         .or_else(|| plan.check.as_ref().map(|check| check.installation_key.clone()))
         .or_else(|| operation.installation_key.clone());

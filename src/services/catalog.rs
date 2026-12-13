@@ -142,15 +142,24 @@ pub async fn plan_sync(intent: &crate::services::operations::Intent) -> Result<C
     if source.revision != revision {
         return Err(SourceFailure::new("stale", "the source changed; reload it"));
     }
+    let effects = if source.kind == sources::KIND_APT {
+        vec![
+            "Fetch and verify the signed InRelease, Packages index and suite scope".to_owned(),
+            "Publish the Debian offers as a complete invisible generation, then swap it atomically".to_owned(),
+            "Keep the previous visible generation if verification fails".to_owned(),
+        ]
+    } else {
+        vec![
+            "Fetch and verify the signed portable index".to_owned(),
+            "Publish a complete invisible offer generation, then swap it atomically".to_owned(),
+            "Keep the previous visible generation if verification fails".to_owned(),
+        ]
+    };
     Ok(CatalogSyncPlan {
         source_key: source.public_key,
         source_revision: source.revision,
         label: source.label,
-        effects: vec![
-            "Fetch and verify the signed portable index".to_owned(),
-            "Publish a complete invisible offer generation, then swap it atomically".to_owned(),
-            "Keep the previous visible generation if verification fails".to_owned(),
-        ],
+        effects,
         warnings: Vec::new(),
     })
 }
@@ -167,6 +176,9 @@ pub async fn apply_sync(plan: &CatalogSyncPlan) -> Result<(), Failure> {
     }
     let definition = sources::normalize(&sources::definition_from_row(&source))
         .map_err(|error| Failure::Known(error.code.to_owned()))?;
+    if source.kind == sources::KIND_APT {
+        return apply_apt_sync(&source, plan).await;
+    }
     let verified = match sources::validate_remote(&definition).await {
         Ok(verified) => verified,
         Err(error) => {
@@ -268,6 +280,122 @@ pub async fn apply_sync(plan: &CatalogSyncPlan) -> Result<(), Failure> {
             "UPDATE sources SET active_generation = {generation_for_update}, last_attempt_at = CURRENT_TIMESTAMP, \
              last_success_at = CURRENT_TIMESTAMP, last_error_code = NULL, verification_json = {verification_json}, \
              updated_at = CURRENT_TIMESTAMP \
+             WHERE public_key = {source_key} AND revision = {revision} AND enabled = TRUE AND retired_at IS NULL"
+        )
+        .update()
+        .await?;
+        if updated > 0 {
+            db::query!("UPDATE catalog_state SET revision = revision + 1, updated_at = CURRENT_TIMESTAMP WHERE id = 1")
+                .update()
+                .await?;
+            let generation = generation.clone();
+            db::query!("DELETE FROM offers WHERE source_id = {source_id} AND generation <> {generation}")
+                .update()
+                .await?;
+        }
+        Ok::<u64, laravel::Error>(updated)
+    })
+    .await
+    .map_err(|error| Failure::Known(format!("database:{error}")))?;
+    if swapped == 0 {
+        let _ = delete_generation(source_id, &generation).await;
+        record_error(&plan.source_key, "stale").await;
+        return Err(Failure::Known("stale".to_owned()));
+    }
+    Ok(())
+}
+
+async fn apply_apt_sync(source: &Source, plan: &CatalogSyncPlan) -> Result<(), Failure> {
+    use crate::services::packages::apt;
+    let definition = sources::normalize(&sources::definition_from_row(source))
+        .map_err(|error| Failure::Known(error.code.to_owned()))?;
+    let offers = match apt::sync_offers_parts(
+        &definition.base_url,
+        &definition.suite,
+        &definition.components,
+        &definition.architectures,
+        &definition.public_key,
+        &definition.scheme,
+    )
+    .await
+    {
+        Ok(offers) => offers,
+        Err(error) => {
+            record_error(&plan.source_key, error.code).await;
+            return Err(Failure::Known(error.code.to_owned()));
+        }
+    };
+    let target = apt::target_id();
+    let generation = generate_key();
+    let source_id = source.id;
+    for entry in &offers {
+        let metadata = json!({
+            "filename": entry.filename,
+            "artifact_path": entry.filename,
+            "depends": entry.depends,
+            "target_id": target,
+            "trust": apt::TRUST_SIGNED_SUITE,
+            "suite": definition.suite,
+            "source_revision": plan.source_revision,
+        })
+        .to_string();
+        let app_key = tuple_hash(&[
+            "single-v1",
+            &plan.source_key,
+            "debian",
+            &entry.package,
+            &entry.architecture,
+            &definition.suite,
+        ]);
+        let offer_key = tuple_hash(&[
+            "offer-v1",
+            &plan.source_key,
+            "debian",
+            &entry.package,
+            &entry.version,
+            &entry.architecture,
+            &definition.suite,
+            &entry.sha256,
+        ]);
+        if let Err(error) = create!(Offer {
+            source_id,
+            generation: generation.clone(),
+            offer_key,
+            app_key,
+            provider: "apt".to_owned(),
+            profile: sources::PROFILE_DEBIAN.to_owned(),
+            native_id: entry.package.clone(),
+            version: entry.version.clone(),
+            arch: entry.architecture.clone(),
+            channel: definition.suite.clone(),
+            display_name: entry.package.clone(),
+            summary: if entry.summary.is_empty() {
+                None
+            } else {
+                Some(entry.summary.clone())
+            },
+            aliases_json: "[]".to_owned(),
+            icon_digest: None,
+            artifact_pin: entry.sha256.clone(),
+            download_bytes: Some(entry.size),
+            installed_bytes: None,
+            metadata_json: metadata,
+            created_at: laravel::now(),
+        })
+        .await
+        {
+            let _ = delete_generation(source_id, &generation).await;
+            record_error(&plan.source_key, "offer_insert_failed").await;
+            return Err(Failure::Known(format!("database:{error}")));
+        }
+    }
+    let source_key = plan.source_key.clone();
+    let generation_for_update = generation.clone();
+    let revision = plan.source_revision;
+    let swapped = db::transaction(async |_| {
+        let updated = db::query!(
+            "UPDATE sources SET active_generation = {generation_for_update}, last_attempt_at = CURRENT_TIMESTAMP, \
+             last_success_at = CURRENT_TIMESTAMP, last_error_code = NULL, updated_at = CURRENT_TIMESTAMP \
              WHERE public_key = {source_key} AND revision = {revision} AND enabled = TRUE AND retired_at IS NULL"
         )
         .update()
@@ -437,6 +565,26 @@ pub async fn prepare_offer(
                 return Err(SourceFailure::new(
                     "provider_mismatch",
                     "the signed tar offer is not a portable bundle",
+                ));
+            }
+        }
+        "apt" => {
+            let target = metadata
+                .get("target_id")
+                .and_then(|value| value.as_str())
+                .unwrap_or_default();
+            if target != crate::services::packages::apt::target_id() {
+                return Err(SourceFailure::new(
+                    "wrong_target",
+                    "the offer was published for a different Debian target",
+                ));
+            }
+            let inspected = crate::services::packages::apt::inspect(&staged)
+                .map_err(|error| SourceFailure::new(error.code, error.message))?;
+            if inspected.sha256 != pin {
+                return Err(SourceFailure::new(
+                    "artifact_changed",
+                    "the staged package digest changed",
                 ));
             }
         }

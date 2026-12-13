@@ -677,3 +677,30 @@ The reproducible fixture recipe is `tests/fixtures/apt/build-fixture.sh`: it gen
 **Still open (S12 not closed).** The APT source is not yet wired into the reviewed source-definition/catalog path or the Repositories UI; there is no install plan/preparation/receipt/removal integration for a Debian target; the recurring E12/X01–X05/X07 gate is not complete, and the foreign-host launch cell has no desktop session. No S13 work has started.
 
 **Hosted CI (2026-12-13).** Commit `952bac4` run `49082938196` passed Rust and Frontend, including the new Debian adapter unit tests and the non-ignored guest checks.
+
+### S12-02 · Debian APT source, offers, install, launch and removal in the manager
+
+2026-12-13 · actor: builder agent · status: **manager integration and native M2 journey pass; X01 M1/M3/M4 re-run and the foreign-host manager UI remain open** · card: S12 · R08, R12, R14–R17 · E12, X01, X03.
+
+**Source editor and catalog.** The Repositories form now accepts a Debian APT source: HTTPS mirror, pinned suite, components, architectures, and either the Debian archive profile key or an explicitly pinned OpenPGP key. `sources::normalize` produces a scoped deb822 record and a canonical endpoint; a draft is stored offline, while enabling fetches and verifies the signed `InRelease`. `catalog::apply_sync` branches on the APT kind, verifies the `InRelease` → `Packages` index chain, and publishes only the signed offers in one generation swap. Offers carry package, full version including epoch, arch, suite, artifact path, digest, declared dependencies and the explicit `debian:trixie:amd64` target. A bookworm request is rejected by the profile, and an offer published for another target is rejected at preparation.
+
+**Exact and local install path.** A local `.deb` intake and an exact catalog offer both flow through `plan_deb_install`. Planning reads the ar control and data members without extracting or running anything, resolves the staged package with the native `apt-get --simulate` in a disposable guest, records the resolved set, desktop entry and executable, and refuses removals, unexpected changes, wrong architecture, a missing entry or an unsatisfied dependency. Applying creates one labeled transient installer, runs only the approved transaction, verifies the installed identity in that guest, commits one derived image, reads the package back from a fresh container with `dpkg-query`/`dpkg -S`, and writes a receipt whose locator binds the image ID, profile digest, package identity and entry. Launch verifies the receipt, profile and image labels before starting the guest. Check reads the image without changing it. Removal deletes only the derived image and keeps the app home and shared base layers. The pinned Debian test image is the runtime for this profile; it is a local test image, not a published base.
+
+**Native M2 journey.** `tests/e2e/apt_lifecycle.py` passed against the real desktop shell in the host Plasma Wayland session:
+
+1. add an APT source through the new form with the pinned fixture key; review and apply the source change;
+2. refresh the catalog, review and confirm the signed offer generation;
+3. select the exact `desk-clock 1:1.2.3-1 (amd64)` offer on the target `debian:trixie:amd64`;
+4. review the dependency/transaction/entry facts and install;
+5. launch the GTK window from the derived image;
+6. remove the derived image and observe the app absent.
+
+Screenshots: `target/e2e/s12/apt-source-review.png`, `apt-source-saved.png`, `apt-catalog.png`, `apt-review.png`, `apt-installed.png`, `apt-launch.png`, `apt-launch-desktop.png`, `apt-removed.png`. The GTK and Qt guest windows from the direct lab are `gtk-debian.png` and `qt-debian.png`.
+
+**Recovery.** `complete_deb_install` finishes a post-commit receipt from the derived image's labels and package identity when the process died before publication; a simulated post-commit crash test observes the pending row, recovers the receipt exactly once and reaches `installed`. The real S11 crash/interruption evidence remains the substrate proof; the new manager receipt recovery is logic-tested, not a second process-kill run.
+
+**Tests.** Non-ignored coverage adds Debian source normalization, pinned/profile trust, payload inspection, target pinning, intake preview compatibility and the APT Repositories form. `tests/deb_lifecycle.rs` (2 ignored) covers the local package and the queued install/remove path; `tests/deb_offer.rs` (1 ignored) covers a real HTTPS signed source → offers → exact install → removal. Default `cargo test` **126 passed**.
+
+**X01 matrix.** M2 (Plasma Wayland), M1 (GNOME/Mutter Wayland) and M3 (GNOME/Mutter Xorg) ran the changed Repositories form natively in their real sessions: select the Debian kind, enter the pinned suite/key, review and apply the source change, and show the saved row. Screenshots: `apt-source-review-m1.png`, `apt-source-saved-m1.png`, `apt-source-review-m3.png`, `apt-source-saved-m3.png`. M4 (Plasma Xorg) was not re-run: the overlay has no Rust/GTK development toolchain, so the new binary could not be built there this session; the M4 manager layout is covered by the earlier S10 journey but the new form is not claimed for M4.
+
+**Still open.** X01 M4 for the changed form. The foreign-host run covers the adapter/transaction cells, not the manager UI. X05 remains deferred to S23 by D15; the X07 owner waiver remains and accessibility is not claimed.

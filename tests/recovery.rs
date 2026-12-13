@@ -30,6 +30,7 @@ async fn planning_and_queued_apply_are_cleared_on_restart(_app: Application) -> 
         source: None,
         catalog: None,
         flatpak: None,
+        deb: None,
     }
     .to_json();
 
@@ -79,6 +80,7 @@ async fn an_interrupted_apply_becomes_repair_and_reconciles(_app: Application) -
         source: None,
         catalog: None,
         flatpak: None,
+        deb: None,
     }
     .to_json();
 

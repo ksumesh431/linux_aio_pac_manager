@@ -56,9 +56,11 @@ pub struct Review {
     pub install: Option<crate::services::installations::InstallPlan>,
     pub tar: Option<crate::services::installations::TarPlan>,
     pub flatpak: Option<crate::services::installations::FlatpakInstallPlan>,
+    pub deb: Option<crate::services::installations::DebInstallPlan>,
     pub removal: Option<crate::services::installations::RemovePlan>,
     pub check: Option<crate::services::installations::CheckPlan>,
     pub source: Option<crate::services::sources::SourceChangePlan>,
+    pub catalog: Option<crate::services::catalog::CatalogSyncPlan>,
 }
 
 #[derive(Debug, Serialize)]
@@ -86,9 +88,11 @@ pub struct OperationDetail {
     pub install: Option<crate::services::installations::InstallPlan>,
     pub tar: Option<crate::services::installations::TarPlan>,
     pub flatpak: Option<crate::services::installations::FlatpakInstallPlan>,
+    pub deb: Option<crate::services::installations::DebInstallPlan>,
     pub removal: Option<crate::services::installations::RemovePlan>,
     pub check: Option<crate::services::installations::CheckPlan>,
     pub source: Option<crate::services::sources::SourceChangePlan>,
+    pub catalog: Option<crate::services::catalog::CatalogSyncPlan>,
     pub installation: Option<InstallationAction>,
     pub events: Vec<OperationEventRow>,
 }
@@ -135,9 +139,11 @@ pub async fn show(Params(key): Params<OperationKey>) -> laravel::Result<Page> {
             install: plan.install.clone(),
             tar: plan.tar.clone(),
             flatpak: plan.flatpak.clone(),
+            deb: plan.deb.clone(),
             removal: plan.removal.clone(),
             check: plan.check.clone(),
             source: plan.source.clone(),
+            catalog: plan.catalog.clone(),
         })
     } else {
         None
@@ -145,15 +151,18 @@ pub async fn show(Params(key): Params<OperationKey>) -> laravel::Result<Page> {
     let install = plan.as_ref().and_then(|plan| plan.install.clone());
     let tar = plan.as_ref().and_then(|plan| plan.tar.clone());
     let flatpak = plan.as_ref().and_then(|plan| plan.flatpak.clone());
+    let deb = plan.as_ref().and_then(|plan| plan.deb.clone());
     let removal = plan.as_ref().and_then(|plan| plan.removal.clone());
     let check = plan.as_ref().and_then(|plan| plan.check.clone());
     let source = plan.as_ref().and_then(|plan| plan.source.clone());
+    let catalog = plan.as_ref().and_then(|plan| plan.catalog.clone());
     let choices = plan.map(|plan| plan.choices).unwrap_or_default();
     let installation_key = install
         .as_ref()
         .map(|plan| plan.installation_key.clone())
         .or_else(|| tar.as_ref().map(|plan| plan.installation_key.clone()))
         .or_else(|| flatpak.as_ref().map(|plan| plan.installation_key.clone()))
+        .or_else(|| deb.as_ref().map(|plan| plan.installation_key.clone()))
         .or_else(|| removal.as_ref().map(|plan| plan.installation_key.clone()))
         .or_else(|| check.as_ref().map(|plan| plan.installation_key.clone()));
 
@@ -185,9 +194,11 @@ pub async fn show(Params(key): Params<OperationKey>) -> laravel::Result<Page> {
         install,
         tar,
         flatpak,
+        deb,
         removal,
         check,
         source,
+        catalog,
         installation,
         events: events.into_iter().map(OperationEventRow::from).collect(),
     };

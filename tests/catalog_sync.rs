@@ -57,6 +57,7 @@ fn definition(public: &str, base: &str) -> SourceDefinition {
         },
         options: PortableOptions {
             index_path: "index.json".to_owned(),
+            ..PortableOptions::default()
         },
     }
 }

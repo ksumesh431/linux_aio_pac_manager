@@ -417,6 +417,7 @@ pub struct NormalizedAptSource {
     pub deb822: String,
     pub key_path: String,
     pub trust: String,
+    pub scheme: String,
 }
 
 pub fn normalize(definition: &AptDefinition) -> Result<NormalizedAptSource, AptError> {
@@ -473,11 +474,15 @@ pub fn normalize(definition: &AptDefinition) -> Result<NormalizedAptSource, AptE
             "the Debian architectures are invalid",
         ));
     }
-    if definition.verification.scheme != "profile" || definition.verification.key_id != "debian-archive" {
-        return Err(AptError::new(
-            "unsupported_verification",
-            "only the packaged Debian archive key is accepted",
-        ));
+    match definition.verification.scheme.as_str() {
+        "profile" if definition.verification.key_id == "debian-archive" => {}
+        "pinned" if !definition.verification.key_id.trim().is_empty() => {}
+        _ => {
+            return Err(AptError::new(
+                "unsupported_verification",
+                "use the Debian archive key or an explicitly pinned key",
+            ));
+        }
     }
     let public_key = definition.verification.public_key.trim();
     if public_key.is_empty() || public_key.len() > 1024 * 1024 {
@@ -487,7 +492,12 @@ pub fn normalize(definition: &AptDefinition) -> Result<NormalizedAptSource, AptE
         ));
     }
     let fingerprint = sha256_hex(public_key.as_bytes());
-    let key_id = "debian-archive".to_owned();
+    let key_id = definition.verification.key_id.trim().to_owned();
+    let trust = if definition.verification.scheme == "profile" {
+        "profile"
+    } else {
+        "pinned"
+    };
     let base_url = if definition.base_url.ends_with('/') {
         definition.base_url.clone()
     } else {
@@ -512,7 +522,7 @@ pub fn normalize(definition: &AptDefinition) -> Result<NormalizedAptSource, AptE
     }))
     .map_err(|error| AptError::new("invalid_definition", error.to_string()))?;
     let verification_json = serde_json::to_string(&serde_json::json!({
-        "scheme": "profile",
+        "scheme": definition.verification.scheme,
         "key_id": key_id,
         "public_key": public_key,
         "fingerprint": fingerprint,
@@ -538,7 +548,136 @@ pub fn normalize(definition: &AptDefinition) -> Result<NormalizedAptSource, AptE
         verification_json,
         deb822,
         key_path: "/home/ubuntu/.config/aio/apt/keyrings/debian-archive.asc".to_owned(),
-        trust: "profile".to_owned(),
+        trust: trust.to_owned(),
+        scheme: definition.verification.scheme.clone(),
+    })
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DebPayload {
+    pub files: Vec<String>,
+    pub desktop_entry: Option<String>,
+    pub display_name: Option<String>,
+    pub entry_command: Option<Vec<String>>,
+}
+
+/// Read the data member's tar headers without writing any file. The desktop
+/// entry text is bounded; no maintainer script is read or run.
+pub fn inspect_payload(path: &Path) -> Result<DebPayload, AptError> {
+    let metadata = std::fs::metadata(path).map_err(|_| AptError::new("unreadable", "the package is unreadable"))?;
+    if !metadata.is_file() || metadata.len() > MAX_PACKAGE_BYTES {
+        return Err(AptError::new(
+            "invalid_size",
+            "the package is not a bounded regular file",
+        ));
+    }
+    let mut file = std::fs::File::open(path).map_err(|_| AptError::new("unreadable", "the package is unreadable"))?;
+    let mut magic = [0_u8; 8];
+    file.read_exact(&mut magic)
+        .map_err(|_| AptError::new("invalid_ar", "the package is not an ar archive"))?;
+    if magic != AR_MAGIC {
+        return Err(AptError::new("invalid_ar", "the package is not a Debian ar archive"));
+    }
+    let mut data: Option<(u64, u64)> = None;
+    loop {
+        let mut header = [0_u8; 60];
+        match file.read_exact(&mut header) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => break,
+            Err(_) => return Err(AptError::new("invalid_ar", "the ar member header is truncated")),
+        }
+        if &header[58..60] != b"`\n" {
+            return Err(AptError::new("invalid_ar", "the ar member header is invalid"));
+        }
+        let name = String::from_utf8_lossy(&header[0..16])
+            .trim()
+            .trim_end_matches('/')
+            .to_owned();
+        let size = String::from_utf8_lossy(&header[48..58])
+            .trim()
+            .parse::<u64>()
+            .map_err(|_| AptError::new("invalid_ar", "the ar member size is invalid"))?;
+        if size > MAX_PACKAGE_BYTES {
+            return Err(AptError::new("invalid_size", "an ar member is too large"));
+        }
+        let offset = file
+            .stream_position()
+            .map_err(|_| AptError::new("unreadable", "the package is unreadable"))?;
+        if name.starts_with("data.tar") {
+            data = Some((offset, size));
+        }
+        file.seek(SeekFrom::Start(offset + size + (size % 2)))
+            .map_err(|_| AptError::new("unreadable", "the package is unreadable"))?;
+    }
+    let (offset, size) = data.ok_or_else(|| AptError::new("missing_data", "the data member is missing"))?;
+    let mut file = std::fs::File::open(path).map_err(|_| AptError::new("unreadable", "the package is unreadable"))?;
+    file.seek(SeekFrom::Start(offset))
+        .map_err(|_| AptError::new("unreadable", "the package is unreadable"))?;
+    let mut peek = [0_u8; 6];
+    let read = file
+        .read(&mut peek)
+        .map_err(|_| AptError::new("unreadable", "the package is unreadable"))?;
+    file.seek(SeekFrom::Start(offset))
+        .map_err(|_| AptError::new("unreadable", "the package is unreadable"))?;
+    let member = file.take(size);
+    let reader: Box<dyn Read> = if read >= 2 && peek[..2] == [0x1f, 0x8b] {
+        Box::new(flate2::read::GzDecoder::new(member))
+    } else if read >= 6 && peek == [0xfd, b'7', b'z', b'X', b'Z', 0x00] {
+        Box::new(xz2::read::XzDecoder::new(member))
+    } else if read >= 4 && peek[..4] == [0x28, 0xb5, 0x2f, 0xfd] {
+        Box::new(
+            zstd::stream::read::Decoder::new(member)
+                .map_err(|_| AptError::new("invalid_data", "the zstd data stream is invalid"))?,
+        )
+    } else if read >= 3 && &peek[..3] == b"BZh" {
+        Box::new(bzip2::read::BzDecoder::new(member))
+    } else {
+        Box::new(member)
+    };
+    let mut archive = tar::Archive::new(reader);
+    let entries = archive
+        .entries()
+        .map_err(|_| AptError::new("invalid_data", "the data tar is invalid"))?;
+    let mut files = Vec::new();
+    let mut desktop_entry: Option<String> = None;
+    let mut display_name: Option<String> = None;
+    let mut entry_command: Option<Vec<String>> = None;
+    for entry in entries.take(20_000) {
+        let mut entry = entry.map_err(|_| AptError::new("invalid_data", "the data tar entry is invalid"))?;
+        let path = entry
+            .path()
+            .map_err(|_| AptError::new("invalid_data", "the data path is invalid"))?
+            .to_string_lossy()
+            .trim_start_matches("./")
+            .to_owned();
+        if entry.header().entry_type().is_file() {
+            files.push(path.clone());
+        }
+        if desktop_entry.is_none() && path.ends_with(".desktop") {
+            let mut text = String::new();
+            entry
+                .by_ref()
+                .take(64 * 1024)
+                .read_to_string(&mut text)
+                .map_err(|_| AptError::new("invalid_data", "the desktop entry is invalid"))?;
+            if let Some(command) = parse_desktop_entry(&text) {
+                desktop_entry = Some(format!("/{path}"));
+                display_name = text
+                    .lines()
+                    .find_map(|line| line.strip_prefix("Name="))
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty())
+                    .map(str::to_owned);
+                entry_command = Some(command);
+            }
+        }
+    }
+    Ok(DebPayload {
+        files,
+        desktop_entry,
+        display_name,
+        entry_command,
     })
 }
 
@@ -623,6 +762,11 @@ pub fn target(source: &NormalizedAptSource) -> DebianTarget {
         components: source.components.clone(),
         architectures: source.architectures.clone(),
     }
+}
+
+#[must_use]
+pub fn target_id() -> String {
+    format!("debian:{}:{}", profile().release, profile().guest_arch)
 }
 
 #[must_use]
@@ -723,6 +867,23 @@ pub async fn verify_inrelease_trusted(
     scratch: &Path,
     trusted: &[String],
 ) -> Result<VerifiedRelease, AptError> {
+    verify_inrelease_optional(public_key, bytes, scratch, Some(trusted)).await
+}
+
+pub async fn verify_inrelease_pinned(
+    public_key: &str,
+    bytes: &[u8],
+    scratch: &Path,
+) -> Result<VerifiedRelease, AptError> {
+    verify_inrelease_optional(public_key, bytes, scratch, None).await
+}
+
+async fn verify_inrelease_optional(
+    public_key: &str,
+    bytes: &[u8],
+    scratch: &Path,
+    trusted: Option<&[String]>,
+) -> Result<VerifiedRelease, AptError> {
     if bytes.len() > MAX_RELEASE_BYTES {
         return Err(AptError::new("invalid_release", "the InRelease file is too large"));
     }
@@ -768,7 +929,9 @@ pub async fn verify_inrelease_trusted(
                 .and_then(|rest| rest.split_whitespace().next())
         })
         .ok_or_else(|| AptError::new("signature_invalid", "the signature has no valid fingerprint"))?;
-    if !trusted.iter().any(|known| known.eq_ignore_ascii_case(fingerprint)) {
+    if let Some(trusted) = trusted
+        && !trusted.iter().any(|known| known.eq_ignore_ascii_case(fingerprint))
+    {
         return Err(AptError::new(
             "untrusted_key",
             "the release is signed by a key outside the Debian profile",
@@ -925,6 +1088,117 @@ pub fn verify_artifact(offer: &AptOffer, bytes: &[u8]) -> Result<(), AptError> {
     Ok(())
 }
 
+/// Fetch and verify the full signed chain for a source's configured scope.
+pub async fn sync_offers_parts(
+    base_url: &str,
+    suite: &str,
+    components: &[String],
+    architectures: &[String],
+    public_key: &str,
+    scheme: &str,
+) -> Result<Vec<AptOffer>, AptError> {
+    let scratch = scratch_dir().join(format!("sync-{}", std::process::id()));
+    std::fs::create_dir_all(&scratch).map_err(|error| AptError::new("storage_failed", error.to_string()))?;
+    let result = async {
+        let inrelease = fetch_bytes(&format!("{base_url}dists/{suite}/InRelease")).await?;
+        let release = if scheme == "pinned" {
+            verify_inrelease_pinned(public_key, &inrelease, &scratch).await?
+        } else {
+            verify_inrelease(public_key, &inrelease, &scratch).await?
+        };
+        if release.codename != suite || release.codename != PROFILE_DEBIAN_RELEASE {
+            return Err(AptError::new(
+                "wrong_suite",
+                "the signed release is not the pinned Debian suite",
+            ));
+        }
+        if !release.architectures.is_empty() && !architectures.iter().any(|arch| release.architectures.contains(arch)) {
+            return Err(AptError::new(
+                "incompatible_arch",
+                "the release does not publish the requested architecture",
+            ));
+        }
+        if !release.components.is_empty()
+            && !components
+                .iter()
+                .all(|component| release.components.contains(component))
+        {
+            return Err(AptError::new(
+                "wrong_component",
+                "the release does not publish the requested component",
+            ));
+        }
+        let mut offers = Vec::new();
+        for component in components {
+            for arch in architectures {
+                let path = if release.files.contains_key(&index_path(component, arch, ".gz")) {
+                    index_path(component, arch, ".gz")
+                } else {
+                    let plain = index_path(component, arch, "");
+                    if release.files.contains_key(&plain) {
+                        plain
+                    } else {
+                        return Err(AptError::new(
+                            "missing_index",
+                            "the signed release has no Packages index for this component and architecture",
+                        ));
+                    }
+                };
+                let bytes = fetch_bytes(&format!("{base_url}dists/{suite}/{path}")).await?;
+                verify_index(&release, &path, &bytes)?;
+                let decoded = decompress_index(&bytes)?;
+                offers.extend(parse_packages(&decoded)?);
+            }
+        }
+        Ok(offers)
+    }
+    .await;
+    let _ = std::fs::remove_dir_all(&scratch);
+    result
+}
+
+/// Fetch and verify just the signed suite for a source change.
+pub async fn verify_source(
+    base_url: &str,
+    suite: &str,
+    components: &[String],
+    architectures: &[String],
+    public_key: &str,
+    scheme: &str,
+) -> Result<VerifiedRelease, AptError> {
+    let scratch = scratch_dir().join(format!("verify-{}", std::process::id()));
+    let inrelease = fetch_bytes(&format!("{base_url}dists/{suite}/InRelease")).await?;
+    let release = if scheme == "pinned" {
+        verify_inrelease_pinned(public_key, &inrelease, &scratch).await?
+    } else {
+        verify_inrelease(public_key, &inrelease, &scratch).await?
+    };
+    let _ = std::fs::remove_dir_all(&scratch);
+    if release.codename != suite || release.codename != PROFILE_DEBIAN_RELEASE {
+        return Err(AptError::new(
+            "wrong_suite",
+            "the signed release codename does not match the pinned Debian suite",
+        ));
+    }
+    if !release.architectures.is_empty() && !architectures.iter().any(|arch| release.architectures.contains(arch)) {
+        return Err(AptError::new(
+            "incompatible_arch",
+            "the signed release does not publish the requested architecture",
+        ));
+    }
+    if !release.components.is_empty()
+        && !components
+            .iter()
+            .all(|component| release.components.contains(component))
+    {
+        return Err(AptError::new(
+            "wrong_component",
+            "the signed release does not publish the requested component",
+        ));
+    }
+    Ok(release)
+}
+
 /// Fetch a signed Debian suite and its Packages indices, then return typed
 /// offers bound to the verified release.
 pub async fn sync_offers(source: &NormalizedAptSource, scratch: &Path) -> Result<Vec<AptOffer>, AptError> {
@@ -949,7 +1223,7 @@ pub async fn sync_offers(source: &NormalizedAptSource, scratch: &Path) -> Result
                     ));
                 }
             };
-            let bytes = fetch_bytes(&format!("{}{}", source.base_url, path)).await?;
+            let bytes = fetch_bytes(&format!("{}dists/{}/{}", source.base_url, source.suite, path)).await?;
             verify_index(&release, &path, &bytes)?;
             let decoded = decompress_index(&bytes)?;
             offers.extend(parse_packages(&decoded)?);
@@ -966,9 +1240,17 @@ async fn fetch_bytes(url: &str) -> Result<Vec<u8>, AptError> {
     let response = laravel::http::client::get(url)
         .timeout(laravel::time::ToSpan::seconds(15))
         .await
-        .map_err(|_| AptError::new("unreachable", "the source could not be reached"))?;
+        .map_err(|error| {
+            AptError::new(
+                "unreachable",
+                format!("the source could not be reached: {url} ({error})"),
+            )
+        })?;
     if !response.successful() {
-        return Err(AptError::new("unreachable", "the source returned an error"));
+        return Err(AptError::new(
+            "unreachable",
+            format!("the source returned HTTP {} for {url}", response.status()),
+        ));
     }
     Ok(response.bytes().to_vec())
 }
@@ -1174,33 +1456,34 @@ fn entry_args(program: &str, args: &[String]) -> Vec<String> {
     command
 }
 
-async fn update_and_simulate(container: &str, package: &str, version: &str) -> Result<ResolverPlan, AptError> {
-    let output = crate::services::packages::guest::exec_container(
-        container,
-        entry_args(
-            "/usr/bin/apt-get",
-            &apt_options()
-                .into_iter()
-                .chain(["-q".to_owned(), "update".to_owned()])
-                .collect::<Vec<_>>(),
-        ),
-        Duration::from_secs(120),
-    )
-    .await
-    .map_err(|error| AptError::new(error.code, error.message))?;
-    if output.code != Some(0) {
-        return Err(AptError::new(
-            "update_failed",
-            format!("the scoped APT update failed: {}", tail(&output.stderr)),
-        ));
+async fn update_and_simulate(container: &str, request: &str, update: bool) -> Result<ResolverPlan, AptError> {
+    if update {
+        let output = crate::services::packages::guest::exec_container(
+            container,
+            entry_args(
+                "/usr/bin/apt-get",
+                &apt_options()
+                    .into_iter()
+                    .chain(["-q".to_owned(), "update".to_owned()])
+                    .collect::<Vec<_>>(),
+            ),
+            Duration::from_secs(240),
+        )
+        .await
+        .map_err(|error| AptError::new(error.code, error.message))?;
+        if output.code != Some(0) {
+            return Err(AptError::new(
+                "update_failed",
+                format!("the scoped APT update failed: {}", tail(&output.stderr)),
+            ));
+        }
     }
-    let request = format!("{package}={version}");
     let mut args = apt_options();
-    args.extend(["-s".to_owned(), "install".to_owned(), request]);
+    args.extend(["-s".to_owned(), "install".to_owned(), request.to_owned()]);
     let output = crate::services::packages::guest::exec_container(
         container,
         entry_args("/usr/bin/apt-get", &args),
-        Duration::from_secs(120),
+        Duration::from_secs(180),
     )
     .await
     .map_err(|error| AptError::new(error.code, error.message))?;
@@ -1257,7 +1540,7 @@ pub async fn install_exact(
         crate::services::packages::guest::start_container(&container)
             .await
             .map_err(|error| AptError::new(error.code, error.message))?;
-        let plan = update_and_simulate(&container, package, version).await?;
+        let plan = update_and_simulate(&container, &format!("{package}={version}"), true).await?;
         if !plan.approved(approved) {
             return Err(AptError::new(
                 "unapproved_transaction",
@@ -1294,6 +1577,204 @@ pub async fn install_exact(
     .await;
     let _ = crate::services::packages::guest::remove_container(&container).await;
     result
+}
+
+#[derive(Debug, Clone)]
+pub struct GuestSource<'a> {
+    pub base_url: &'a str,
+    pub suite: &'a str,
+    pub components: &'a [String],
+    pub architectures: &'a [String],
+    pub public_key: &'a str,
+}
+
+#[must_use]
+pub fn guest_deb822(source: &GuestSource<'_>) -> String {
+    format!(
+        "Types: deb\nURIs: {}\nSuites: {}\nComponents: {}\nArchitectures: {}\nSigned-By: /home/ubuntu/aio/keyrings/debian-archive.asc\n",
+        source.base_url,
+        source.suite,
+        source.components.join(" "),
+        source.architectures.join(" ")
+    )
+}
+
+pub fn prepare_offline_scratch(scratch: &Path) -> Result<(), AptError> {
+    for path in ["keyrings", "sources", "lists/partial", "cache/archives/partial"] {
+        std::fs::create_dir_all(scratch.join(path))
+            .map_err(|error| AptError::new("storage_failed", error.to_string()))?;
+    }
+    std::fs::write(scratch.join("empty.list"), b"")
+        .map_err(|error| AptError::new("storage_failed", error.to_string()))?;
+    std::fs::write(scratch.join("sources/empty.sources"), b"")
+        .map_err(|error| AptError::new("storage_failed", error.to_string()))?;
+    Ok(())
+}
+
+pub fn prepare_guest_source(scratch: &Path, source: &GuestSource<'_>) -> Result<(), AptError> {
+    prepare_scratch(scratch, &guest_deb822(source), source.public_key)
+}
+
+pub struct AptSimulationRequest<'a> {
+    pub profile: &'a crate::services::packages::guest::GuestProfile,
+    pub image_id: &'a str,
+    pub operation_key: &'a str,
+    pub installation_key: &'a str,
+    pub mounts: &'a [crate::services::packages::guest::InstallerMount],
+    pub artifact_path: &'a str,
+    pub update_sources: bool,
+    pub host_network: bool,
+}
+
+pub async fn simulate_staged(request: &AptSimulationRequest<'_>) -> Result<ResolverPlan, AptError> {
+    if !request.artifact_path.starts_with("/home/ubuntu/") || request.artifact_path.contains("..") {
+        return Err(AptError::new("invalid_entry", "the staged artifact path is invalid"));
+    }
+    let container = crate::services::packages::guest::create_installer_with(
+        request.profile,
+        request.image_id,
+        request.operation_key,
+        request.installation_key,
+        request.mounts,
+        request.host_network,
+    )
+    .await
+    .map_err(|error| AptError::new(error.code, error.message))?;
+    let result = async {
+        crate::services::packages::guest::start_container(&container)
+            .await
+            .map_err(|error| AptError::new(error.code, error.message))?;
+        update_and_simulate(&container, request.artifact_path, request.update_sources).await
+    }
+    .await;
+    let _ = crate::services::packages::guest::remove_container(&container).await;
+    result
+}
+
+pub struct AptStagedRequest<'a> {
+    pub profile: &'a crate::services::packages::guest::GuestProfile,
+    pub image_id: &'a str,
+    pub operation_key: &'a str,
+    pub installation_key: &'a str,
+    pub mounts: &'a [crate::services::packages::guest::InstallerMount],
+    pub package: &'a str,
+    pub version: &'a str,
+    pub architecture: &'a str,
+    pub artifact_path: &'a str,
+    pub approved: &'a [String],
+    pub update_sources: bool,
+    pub host_network: bool,
+}
+
+/// Resolve, install and publish a staged `.deb` inside a labeled guest. The
+/// request is an exact guest path under the private mount.
+pub async fn install_staged(
+    request: &AptStagedRequest<'_>,
+) -> Result<(ResolverPlan, crate::services::packages::guest::GuestImage), AptError> {
+    if !valid_package_name(request.package) {
+        return Err(AptError::new("invalid_package", "the package name is invalid"));
+    }
+    validate_version(request.version)?;
+    if !request.artifact_path.starts_with("/home/ubuntu/") || request.artifact_path.contains("..") {
+        return Err(AptError::new("invalid_entry", "the staged artifact path is invalid"));
+    }
+    let container = crate::services::packages::guest::create_installer_with(
+        request.profile,
+        request.image_id,
+        request.operation_key,
+        request.installation_key,
+        request.mounts,
+        request.host_network,
+    )
+    .await
+    .map_err(|error| AptError::new(error.code, error.message))?;
+    let result = async {
+        crate::services::packages::guest::start_container(&container)
+            .await
+            .map_err(|error| AptError::new(error.code, error.message))?;
+        let plan = update_and_simulate(&container, request.artifact_path, request.update_sources).await?;
+        if !plan.remove.is_empty() {
+            return Err(AptError::new(
+                "unapproved_transaction",
+                "the resolver would remove packages",
+            ));
+        }
+        if !plan
+            .install
+            .iter()
+            .all(|item| request.approved.iter().any(|approved| approved == item))
+        {
+            return Err(AptError::new(
+                "unapproved_transaction",
+                "the resolver requested changes outside the approved set",
+            ));
+        }
+        let mut args = apt_options();
+        args.extend([
+            "-y".to_owned(),
+            "-q".to_owned(),
+            "--no-install-recommends".to_owned(),
+            "install".to_owned(),
+            request.artifact_path.to_owned(),
+        ]);
+        let output = crate::services::packages::guest::exec_container(
+            &container,
+            entry_args("/usr/bin/apt-get", &args),
+            Duration::from_secs(600),
+        )
+        .await
+        .map_err(|error| AptError::new(error.code, error.message))?;
+        if output.code != Some(0) {
+            return Err(AptError::new(
+                "install_failed",
+                format!("the approved APT transaction failed: {}", tail(&output.stderr)),
+            ));
+        }
+        let observed = observe_package(&container, request.package).await?;
+        if observed.version != request.version || observed.architecture != request.architecture {
+            return Err(AptError::new(
+                "identity_changed",
+                "the installed package identity does not match the reviewed plan",
+            ));
+        }
+        let image = crate::services::packages::guest::commit_image_for(
+            request.profile,
+            &container,
+            request.operation_key,
+            request.installation_key,
+            1,
+        )
+        .await
+        .map_err(|error| AptError::new(error.code, error.message))?;
+        Ok((plan, image))
+    }
+    .await;
+    let _ = crate::services::packages::guest::remove_container(&container).await;
+    result
+}
+
+async fn observe_package(container: &str, package: &str) -> Result<DebPackage, AptError> {
+    let format = r"${Package}|${Version}|${Architecture}|${Status}\n".to_owned();
+    let output = crate::services::packages::guest::exec_container(
+        container,
+        vec![
+            "/usr/bin/dpkg-query".to_owned(),
+            "-W".to_owned(),
+            "-f".to_owned(),
+            format,
+            package.to_owned(),
+        ],
+        Duration::from_secs(30),
+    )
+    .await
+    .map_err(|error| AptError::new(error.code, error.message))?;
+    if output.code != Some(0) {
+        return Err(AptError::new(
+            "not_installed",
+            "the package is not installed in the guest",
+        ));
+    }
+    parse_installed(&output.stdout)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1353,8 +1834,8 @@ pub async fn observe_image(image_id: &str, package: &str) -> Result<InstalledObs
         .map(str::to_owned)
         .collect();
     let desktop = files.iter().find(|path| path.ends_with(".desktop")).cloned();
-    let mut desktop_entry = None;
-    let mut entry_command = None;
+    let mut desktop_entry: Option<String> = None;
+    let mut entry_command: Option<Vec<String>> = None;
     let mut executable_owner = None;
     if let Some(path) = &desktop {
         let output = crate::services::packages::guest::run_once(

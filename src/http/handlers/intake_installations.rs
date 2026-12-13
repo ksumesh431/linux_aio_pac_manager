@@ -28,6 +28,7 @@ pub async fn store(
     let provider = match item.family {
         "appimage" => "appimage",
         "tar" => "tar",
+        "deb" => "deb",
         _ => return Ok(Redirect::back().with("status", "This file has no available installer.")),
     };
     if item.sha256.is_empty() {

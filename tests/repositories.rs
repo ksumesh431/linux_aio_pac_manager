@@ -68,6 +68,7 @@ fn definition(public: &str, enabled: bool) -> SourceDefinition {
         },
         options: PortableOptions {
             index_path: "index.json".to_owned(),
+            ..PortableOptions::default()
         },
     }
 }
@@ -681,7 +682,70 @@ fn a_flatpak_source_reports_the_adapter_unavailable_in_a_stripped_build() {
         },
         options: PortableOptions {
             index_path: String::new(),
+            ..PortableOptions::default()
         },
     };
     assert_eq!(normalize(&definition).unwrap_err().code, "provider_unavailable");
+}
+
+#[laravel::test]
+async fn an_apt_source_editor_saves_an_offline_draft_and_rejects_a_wrong_suite(
+    app: Application,
+) -> laravel::Result<()> {
+    let fake = TauriFake::new();
+    let _tauri = app.swap(fake.handle());
+    let response = app
+        .post("/repositories")
+        .form([
+            ("request_key", generate_key()),
+            ("kind", "apt".to_owned()),
+            ("profile", "debian".to_owned()),
+            ("label", "Debian draft".to_owned()),
+            ("base_url", "https://deb.example/debian/".to_owned()),
+            ("scheme", "pinned".to_owned()),
+            ("key_id", "fixture".to_owned()),
+            ("public_key", "fixture-key".to_owned()),
+            ("suite", "trixie".to_owned()),
+            ("components", "main".to_owned()),
+            ("architectures", "amd64".to_owned()),
+        ])
+        .await;
+    response.assert_redirect();
+    let operation_key = response
+        .header("location")
+        .expect("activity location")
+        .trim_start_matches("/activity/")
+        .to_owned();
+    operations::run_until_idle(&provider(), 8).await.unwrap();
+    assert_eq!(find_op(&operation_key).await.state, "awaiting_review");
+    let planned = find_op(&operation_key).await;
+    let plan: serde_json::Value = serde_json::from_str(planned.plan_json.as_deref().unwrap()).unwrap();
+    assert_eq!(plan["source"]["definition"]["kind"], "apt");
+
+    let response = app
+        .post("/repositories")
+        .form([
+            ("request_key", generate_key()),
+            ("kind", "apt".to_owned()),
+            ("profile", "debian".to_owned()),
+            ("label", "Wrong suite".to_owned()),
+            ("base_url", "https://deb.example/debian/".to_owned()),
+            ("scheme", "pinned".to_owned()),
+            ("key_id", "fixture".to_owned()),
+            ("public_key", "fixture-key".to_owned()),
+            ("suite", "bookworm".to_owned()),
+            ("components", "main".to_owned()),
+            ("architectures", "amd64".to_owned()),
+        ])
+        .await;
+    response.assert_redirect();
+    let operation_key = response
+        .header("location")
+        .expect("activity location")
+        .trim_start_matches("/activity/")
+        .to_owned();
+    operations::run_until_idle(&provider(), 8).await.unwrap();
+    assert_eq!(find_op(&operation_key).await.error_code.as_deref(), Some("wrong_suite"));
+    assert_eq!(Source::query().count().await?, 0);
+    Ok(())
 }

@@ -63,7 +63,8 @@ function IntakePreview({ batch }: Props) {
                     {batch.items.map((item) => {
                         const recognized = item.family !== 'unknown';
                         const canInstall =
-                            (item.family === 'appimage' || item.family === 'tar') && item.providerAvailable;
+                            (item.family === 'appimage' || item.family === 'tar' || item.family === 'deb') &&
+                            item.providerAvailable;
                         const canReviewFlatpak =
                             (item.family === 'flatpak' ||
                                 item.family === 'flatpakref' ||
@@ -153,8 +154,8 @@ function IntakePreview({ batch }: Props) {
                 </ul>
 
                 <p className="mt-6 text-sm text-[#706f6c] dark:text-[#a1a09a]">
-                    AppImage, tar and Flatpak installation are available now. Other formats keep their preview only
-                    until their provider lands.
+                    AppImage, tar, Flatpak and Debian package installation are available now. Other formats keep their
+                    preview only until their provider lands.
                 </p>
             </div>
         </>

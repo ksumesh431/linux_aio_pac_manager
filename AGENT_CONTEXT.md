@@ -1,6 +1,6 @@
 # AIO PAC Manager — current handoff
 
-**Last updated:** 2026-12-13 · **Phase:** S00–S11 verified per their gates; S12 Debian adapter, real signed-repository lab and hosted CI pass · **Next planned:** wire the Debian source/target into the manager and close the recurring gate; S12 is not closed.
+**Last updated:** 2026-12-13 · **Phase:** S00–S11 verified per their gates; S12 adapter, manager integration and native M2 journey pass · **Next planned:** close the X01 M1/M3/M4 cells; S12 is not closed.
 **Repository state:** checkpoint tag **`s00-s04`**; S05–S10 changes are in the working tree (no new commit/tag yet). This checkout has **no git remote**. Inspect `git status` for the S05–S09 diff.
 
 ## Read in this order
@@ -29,7 +29,7 @@
 | S09 | implemented; signed sync/swap, offline browse and exact AppImage/tar installs pass · icons/drag open | Catalog state/offers, generation swap, Discover exact install, source provenance |
 | S10 | verified | E10 M1–M4 journeys, native drops, root system copy, negatives, mid-apply recovery and hosted CI pass; X07 owner-waived |
 | S11 | verified for substrate; X02/X03 and CI pass · X01 guest matrix recorded, X05/X07 inherited deferrals | Rootless Podman profile, typed runner, OCI commit/launch/remove, M1–M4 GTK/Qt windows |
-| S12 | service adapter, real signed-repo lab and foreign-host package cells pass · UI/catalog wiring, launch-on-foreign-host and recurring gate open | Debian trixie profile/target, ar control reader, gpgv InRelease→index→artifact chain, apt resolver/apply/dpkg read-back, GTK/Qt launch |
+| S12 | adapter, manager source/catalog/install/launch/remove, foreign-host package cells and native M2 journey pass · X01 M1/M3/M4 open | Debian trixie profile/target, signed offers, exact/local install with receipt, dpkg read-back, GTK/Qt launch |
 
 **Current checks (last run):** `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked` (**104 passed; the AppImage/tar lab cells are ignored**), `npm run types:check`, `npm run check`, `npm run build`, `npm run test:desktop`, the S06/S07 lifecycles, the S08 source UI check and both ignored lab tests pass; S09 has automated catalog coverage. Feature gate: `cargo clippy --features flatpak --all-targets -- -D warnings`, the parser test and **13 real Flatpak lab tests** pass under `/tmp/aio-s10` (source/offers, remote lifecycle, bundle, cancellation, native intake, GTK window/menu, bad signature, changed commit, external ref, branches, system lookalike, `.flatpakref`/`.flatpakrepo` routes, offline offer cache). Feature-enabled native UI journey passes with screenshots `flatpak-catalog/review/installed/library/removal-review/removed.png` and `flatpak-gtk-window.png`. Native screenshots: `target/e2e/desktop-shell.png`, `desktop-installed.png`, `desktop-activity.png`, `recovery-activity.png`, `native-drop-preview.png`, `appimage-installed.png`, `appimage-check-review.png`, `appimage-check-complete.png`, `appimage-removal-review.png`, `appimage-removed.png`, `appimage-activity-history.png`, `appimage-menu-launch.png`, `tar-menu-launch.png`, `tar-installed.png`, `tar-check-review.png`, `tar-check-complete.png`, `tar-removal-review.png`, `tar-removed.png`, `tar-activity-history.png`, `desktop-repositories.png`, `source-review.png`, `source-updated.png`, `source-repositories.png`, `source-retired.png`.
 
@@ -69,18 +69,16 @@
 - **S10 VM matrix in progress:** QEMU 11 is extracted under `/tmp/aio-s10/qemu`; the Ubuntu 24.04 cloud base is at `~/.cache/aio-s10/noble-server-cloudimg-amd64.img`. GNOME and Plasma overlays are at `~/.cache/aio-s10/vm-gnome` and `vm-plasma` (SSH ports 2221/2222, QEMU monitor sockets in each directory). Desktop package installs and the guest Rust build were still running when this note was written. No M1/M3/M4 result exists yet; do not record one until a real session and UI run pass.
 - Known quirk: the server logs `GET 499` for static assets even when they load; direct curl and screenshots prove delivery. Do not “fix” working assets from that log alone. Activity pages do not auto-refresh; reload to see a plan reach review.
 
-## Next exact action: close the open S12 cells
+## Next exact action: close the X01 M1/M3/M4 cells for S12
 
-S12's Debian adapter is real and tested: `packages/apt.rs` plus `tests/apt.rs` (non-ignored) and `tests/apt_lab.rs` (7 ignored real Rootless Podman tests) cover the pinned trixie profile/target, non-executing ar control read, gpgv-verified `InRelease` → Packages → artifact chain, suite/epoch/arch/all checks, native apt resolution and exact install, fresh `dpkg-query`/`dpkg -S`/desktop-entry observation, base-software removal and changed-artifact rejection, and GTK/Qt launch screenshots in `target/e2e/s12/`. The package cells also ran from a Fedora Linux 45 container (`quay.io/podman/stable`, no host `dpkg`) using the host rootless Podman service; the launch cell is skipped there because it has no desktop. See [S12-01](docs/plan/evidence.md#s12-01--debian-deb-inspection-signed-apt-chain-and-guest-transaction).
+S12's Debian adapter and manager path are implemented and pass on M2. See [S12-01](docs/plan/evidence.md#s12-01--debian-deb-inspection-signed-apt-chain-and-guest-transaction) and [S12-02](docs/plan/evidence.md#s12-02--debian-apt-source-offers-install-launch-and-removal-in-the-manager). The Repositories form, catalog offers, exact/local install, receipt, check, launch and removal all run through the real desktop shell; `target/e2e/s12/` has the screenshots.
 
-Not yet done, and not to be reported as passed:
-- The Debian source definition and `debian:trixie:amd64` target are not wired into the reviewed Repositories editor, catalog sync, install plan, receipt or removal path.
-- The foreign-family host covers the package cells only; the GTK/Qt launch cell has no desktop there.
-- The recurring E12/X01–X05/X07 gate is not run. X05 stays deferred to S23 by D15; the X07 owner waiver remains, and accessibility is not claimed.
-- S13 (Ubuntu) must not start.
+Remaining before S12 can be called closed:
+- X01 M4 (Plasma Xorg) for the changed Repositories form. M2 passed the full journey; M1 and M3 passed the source form in their real sessions. The M4 overlay has no Rust/GTK development toolchain, so the new binary could not be built there this session. QEMU 11 was re-extracted under `/tmp/aio-qemu` and the GNOME/Plasma overlays were booted one at a time; no VM is running now.
+- The foreign-host run covers the adapter/transaction cells; it does not run the manager UI.
+- X05 stays deferred to S23 by D15; X07 is owner-waived and accessibility is not claimed.
 
-Rebuild/re-run the lab with:
-`tests/fixtures/apt/build-fixture.sh /tmp/aio-s12`, then `cargo test --test apt_lab -- --ignored --test-threads=1` with `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR` and rootless Podman. Set `AIO_S12_SCREENSHOT_GTK`/`AIO_S12_SCREENSHOT_QT` to recapture. The foreign-host rerun copies the built `apt_lab` binary into `quay.io/podman/stable` with `/tmp` and the rootless Podman socket mounted, a `/usr/local/bin/podman` wrapper adding `--remote`, and `/usr/lib64/libbz2.so.1.0` symlinked to `libbz2.so.1`. Keep containers and VMs stopped when idle.
+Do not start S13 until those cells close or the owner records a waiver.
 
 ## Update protocol
 

@@ -42,11 +42,19 @@ pub struct SourceInput {
     pub label: String,
     #[validate(required, max_length(512))]
     pub base_url: String,
-    #[validate(required, max_length(1024))]
-    pub index_path: String,
+    #[validate(max_length(1024))]
+    pub index_path: Option<String>,
+    #[validate(max_length(32))]
+    pub scheme: Option<String>,
+    #[validate(max_length(64))]
+    pub suite: Option<String>,
+    #[validate(max_length(512))]
+    pub components: Option<String>,
+    #[validate(max_length(128))]
+    pub architectures: Option<String>,
     #[validate(required, max_length(128))]
     pub key_id: String,
-    #[validate(required, max_length(256))]
+    #[validate(required, max_length(1048576))]
     pub public_key: String,
     #[validate(max_length(8))]
     pub enabled: Option<String>,
@@ -63,12 +71,39 @@ impl SourceInput {
             enabled: matches!(self.enabled.as_deref(), Some("on" | "1" | "true")),
             base_url: self.base_url.clone(),
             verification: VerificationInput {
-                scheme: "ed25519".to_owned(),
+                scheme: if self.kind == "apt" {
+                    match self.scheme.as_deref() {
+                        Some("pinned") => "pinned",
+                        _ => "profile",
+                    }
+                } else {
+                    "ed25519"
+                }
+                .to_owned(),
                 key_id: self.key_id.trim().to_owned(),
                 public_key: self.public_key.trim().to_owned(),
             },
             options: PortableOptions {
-                index_path: self.index_path.trim().to_owned(),
+                index_path: self.index_path.as_deref().unwrap_or_default().trim().to_owned(),
+                suite: self.suite.as_deref().unwrap_or_default().trim().to_owned(),
+                components: self
+                    .components
+                    .as_deref()
+                    .unwrap_or_default()
+                    .split([',', ' '])
+                    .map(str::trim)
+                    .filter(|part| !part.is_empty())
+                    .map(str::to_owned)
+                    .collect(),
+                architectures: self
+                    .architectures
+                    .as_deref()
+                    .unwrap_or_default()
+                    .split([',', ' '])
+                    .map(str::trim)
+                    .filter(|part| !part.is_empty())
+                    .map(str::to_owned)
+                    .collect(),
             },
         }
     }

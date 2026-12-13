@@ -35,17 +35,21 @@ function ActivityShow({ operation }: Props) {
         review?.install?.effects ??
         review?.tar?.effects ??
         review?.flatpak?.effects ??
+        review?.deb?.effects ??
         review?.removal?.effects ??
         review?.check?.effects ??
         review?.source?.effects ??
+        review?.catalog?.effects ??
         [];
     const reviewWarnings =
         review?.install?.warnings ??
         review?.tar?.warnings ??
         review?.flatpak?.warnings ??
+        review?.deb?.warnings ??
         review?.removal?.warnings ??
         review?.check?.warnings ??
         review?.source?.warnings ??
+        review?.catalog?.warnings ??
         [];
 
     useEffect(() => {
@@ -175,6 +179,25 @@ function ActivityShow({ operation }: Props) {
                                 className="rounded-md border border-[#1b1b18]/15 px-4 py-2 text-sm font-medium dark:border-white/20"
                             >
                                 Open library
+                            </Link>
+                        </div>
+                    </section>
+                )}
+
+                {operation.state === 'succeeded' && operation.kind === 'catalog_sync' && (
+                    <section className="mb-6 rounded-xl border border-[#d8d7d2] bg-white p-5 dark:border-[#2a2a27] dark:bg-[#161615]">
+                        <h2 className="text-base font-medium">Catalog refreshed</h2>
+                        <p className="mt-1 text-sm text-[#706f6c] dark:text-[#a1a09a]">
+                            {operation.review?.catalog?.label
+                                ? `${operation.review.catalog.label} offers are published from the verified source.`
+                                : 'The verified source offers are published.'}
+                        </p>
+                        <div className="mt-4">
+                            <Link
+                                href="/"
+                                className="rounded-md border border-[#1b1b18]/15 px-4 py-2 text-sm font-medium dark:border-white/20"
+                            >
+                                Open catalog
                             </Link>
                         </div>
                     </section>
@@ -363,6 +386,68 @@ function ActivityShow({ operation }: Props) {
                                 ))}
                             </ul>
                         )}
+                    </section>
+                )}
+
+                {operation.deb && (
+                    <section className="mb-6 rounded-xl border border-[#e3e3e0] bg-white p-5 dark:border-[#2a2a27] dark:bg-[#161615]">
+                        <h2 className="text-base font-medium">Debian details</h2>
+                        <dl className="mt-3 grid grid-cols-[9rem_1fr] gap-y-1 text-sm">
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">Package</dt>
+                            <dd>
+                                {operation.deb.nativeId} {operation.deb.version} ({operation.deb.arch})
+                            </dd>
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">Target</dt>
+                            <dd className="font-mono text-xs">{operation.deb.targetId}</dd>
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">Trust</dt>
+                            <dd>
+                                {operation.deb.trust === 'signed_suite'
+                                    ? 'Signed Debian suite'
+                                    : 'Local input (origin not verified)'}
+                            </dd>
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">Declared dependencies</dt>
+                            <dd className="break-all font-mono text-xs">
+                                {operation.deb.declaredDependencies.length > 0
+                                    ? operation.deb.declaredDependencies.join(', ')
+                                    : 'none'}
+                            </dd>
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">Resolved transaction</dt>
+                            <dd className="break-all font-mono text-xs">
+                                {operation.deb.resolved.length > 0 ? operation.deb.resolved.join(', ') : 'none'}
+                            </dd>
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">Entry</dt>
+                            <dd className="break-all font-mono text-xs">{operation.deb.executable.join(' ')}</dd>
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">Artifact</dt>
+                            <dd className="break-all font-mono text-xs">{operation.deb.sourceSha256}</dd>
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">Runtime</dt>
+                            <dd className="break-all font-mono text-xs">
+                                {operation.deb.runtimeReference} @ {operation.deb.runtimeDigest.slice(0, 19)}…
+                            </dd>
+                        </dl>
+                        {operation.deb.warnings.length > 0 && (
+                            <ul className="mt-3 list-inside list-disc text-xs text-[#7a2e1f] dark:text-[#f0b9a9]">
+                                {operation.deb.warnings.map((warning) => (
+                                    <li key={warning}>{warning}</li>
+                                ))}
+                            </ul>
+                        )}
+                    </section>
+                )}
+
+                {operation.catalog && (
+                    <section className="mb-6 rounded-xl border border-[#e3e3e0] bg-white p-5 dark:border-[#2a2a27] dark:bg-[#161615]">
+                        <h2 className="text-base font-medium">Catalog refresh</h2>
+                        <dl className="mt-3 grid grid-cols-[9rem_1fr] gap-y-1 text-sm">
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">Source</dt>
+                            <dd>{operation.catalog.label}</dd>
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">Revision</dt>
+                            <dd>{operation.catalog.sourceRevision}</dd>
+                        </dl>
+                        <ul className="mt-3 list-inside list-disc text-sm text-[#4b4b47] dark:text-[#c9c8c2]">
+                            {operation.catalog.effects.map((effect) => (
+                                <li key={effect}>{effect}</li>
+                            ))}
+                        </ul>
                     </section>
                 )}
 

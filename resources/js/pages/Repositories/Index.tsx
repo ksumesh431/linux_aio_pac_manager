@@ -1,5 +1,5 @@
 import { Form, Head } from '@inertiajs/react';
-import { type ReactNode, useMemo } from 'react';
+import { type ReactNode, useMemo, useState } from 'react';
 
 import ManagerLayout from '../../layouts/ManagerLayout';
 import { requestKey } from '../../lib/request';
@@ -11,7 +11,7 @@ interface SourceDefinition {
     enabled: boolean;
     base_url: string;
     verification: { scheme: string; key_id: string; public_key: string };
-    options: { index_path: string };
+    options: { index_path: string; suite: string; components: string[]; architectures: string[] };
 }
 
 interface SourceRow {
@@ -37,8 +37,22 @@ const fieldClass =
     'mt-1 w-full rounded-md border border-[#d8d7d2] bg-white px-3 py-2 text-sm dark:border-[#33332f] dark:bg-[#111110]';
 
 function SourceFields({ definition }: { definition?: SourceDefinition }) {
+    const [kind, setKind] = useState(definition?.kind ?? 'portable');
+    const isApt = kind === 'apt';
     return (
         <div className="grid gap-3 sm:grid-cols-2">
+            <label className="text-sm">
+                Kind
+                <select
+                    name="kind"
+                    value={kind}
+                    onChange={(event) => setKind(event.target.value)}
+                    className={fieldClass}
+                >
+                    <option value="portable">Portable source</option>
+                    <option value="apt">Debian APT source</option>
+                </select>
+            </label>
             <label className="text-sm">
                 Label
                 <input
@@ -49,52 +63,124 @@ function SourceFields({ definition }: { definition?: SourceDefinition }) {
                     className={fieldClass}
                 />
             </label>
-            <label className="text-sm">
-                Base URL
+            <label className="text-sm sm:col-span-2">
+                {isApt ? 'HTTPS Debian mirror' : 'Base URL'}
                 <input
                     name="base_url"
                     type="url"
                     defaultValue={definition?.base_url ?? ''}
                     required
-                    placeholder="https://example.com/portable/"
+                    placeholder={isApt ? 'https://deb.debian.org/debian/' : 'https://example.com/portable/'}
                     className={fieldClass}
                 />
             </label>
-            <label className="text-sm">
-                Index path
-                <input
-                    name="index_path"
-                    defaultValue={definition?.options.index_path ?? 'index.json'}
-                    required
-                    maxLength={1024}
-                    className={fieldClass}
-                />
-            </label>
-            <label className="text-sm">
-                Key ID
-                <input
-                    name="key_id"
-                    defaultValue={definition?.verification.key_id ?? ''}
-                    required
-                    maxLength={128}
-                    className={fieldClass}
-                />
-            </label>
-            <label className="text-sm sm:col-span-2">
-                Ed25519 public key
-                <input
-                    name="public_key"
-                    defaultValue={definition?.verification.public_key ?? ''}
-                    required
-                    maxLength={256}
-                    className={`${fieldClass} font-mono`}
-                />
-            </label>
-            <input type="hidden" name="kind" value="portable" />
-            <input type="hidden" name="profile" value="portable" />
+            {isApt ? (
+                <>
+                    <input type="hidden" name="profile" value="debian" />
+                    <label className="text-sm">
+                        Key trust
+                        <select
+                            name="scheme"
+                            defaultValue={definition?.verification.scheme === 'pinned' ? 'pinned' : 'profile'}
+                            className={fieldClass}
+                        >
+                            <option value="profile">Debian archive key (pinned fingerprint)</option>
+                            <option value="pinned">Explicitly pinned source key</option>
+                        </select>
+                    </label>
+                    <label className="text-sm">
+                        Key ID
+                        <input
+                            name="key_id"
+                            defaultValue={definition?.verification.key_id ?? 'debian-archive'}
+                            required
+                            maxLength={128}
+                            className={fieldClass}
+                        />
+                    </label>
+                    <label className="text-sm">
+                        Suite
+                        <input
+                            name="suite"
+                            defaultValue={definition?.options.suite ?? 'trixie'}
+                            required
+                            maxLength={64}
+                            className={fieldClass}
+                        />
+                    </label>
+                    <label className="text-sm">
+                        Components
+                        <input
+                            name="components"
+                            defaultValue={definition?.options.components.join(' ') ?? 'main'}
+                            required
+                            maxLength={512}
+                            placeholder="main"
+                            className={fieldClass}
+                        />
+                    </label>
+                    <label className="text-sm">
+                        Architectures
+                        <input
+                            name="architectures"
+                            defaultValue={definition?.options.architectures.join(' ') ?? 'amd64'}
+                            required
+                            maxLength={128}
+                            placeholder="amd64"
+                            className={fieldClass}
+                        />
+                    </label>
+                    <label className="text-sm sm:col-span-2">
+                        Debian archive public key (armored)
+                        <textarea
+                            name="public_key"
+                            defaultValue={definition?.verification.public_key ?? ''}
+                            required
+                            rows={5}
+                            className={`${fieldClass} font-mono`}
+                        />
+                    </label>
+                </>
+            ) : (
+                <>
+                    <input type="hidden" name="profile" value="portable" />
+                    <label className="text-sm">
+                        Index path
+                        <input
+                            name="index_path"
+                            defaultValue={definition?.options.index_path ?? 'index.json'}
+                            required
+                            maxLength={1024}
+                            className={fieldClass}
+                        />
+                    </label>
+                    <label className="text-sm">
+                        Key ID
+                        <input
+                            name="key_id"
+                            defaultValue={definition?.verification.key_id ?? ''}
+                            required
+                            maxLength={128}
+                            className={fieldClass}
+                        />
+                    </label>
+                    <label className="text-sm sm:col-span-2">
+                        Ed25519 public key
+                        <input
+                            name="public_key"
+                            defaultValue={definition?.verification.public_key ?? ''}
+                            required
+                            maxLength={256}
+                            className={`${fieldClass} font-mono`}
+                        />
+                    </label>
+                </>
+            )}
             <label className="flex items-center gap-2 text-sm sm:col-span-2">
                 <input type="checkbox" name="enabled" defaultChecked={definition?.enabled ?? false} />
-                Enabled (verifies the signed index now; unchecked saves a draft offline)
+                {isApt
+                    ? 'Enabled (verifies the signed InRelease now; unchecked saves a draft offline)'
+                    : 'Enabled (verifies the signed index now; unchecked saves a draft offline)'}
             </label>
         </div>
     );
@@ -123,13 +209,13 @@ function Repositories({ sources }: Props) {
                 <header className="mb-8">
                     <h1 className="text-2xl font-semibold tracking-tight">Repositories</h1>
                     <p className="mt-2 text-sm text-[#706f6c] dark:text-[#a1a09a]">
-                        Signed portable sources. Reviews and changes appear in Activity; installed applications are
-                        never removed by a source edit.
+                        Signed portable and Debian APT sources. Reviews and changes appear in Activity; installed
+                        applications are never removed by a source edit.
                     </p>
                 </header>
 
                 <section className="mb-8 rounded-xl border border-[#e3e3e0] bg-white p-5 dark:border-[#2a2a27] dark:bg-[#161615]">
-                    <h2 className="text-base font-medium">Add a portable source</h2>
+                    <h2 className="text-base font-medium">Add a source</h2>
                     <Form action="/repositories" method="post" className="mt-4 flex flex-col gap-4">
                         {({ processing }) => (
                             <>
@@ -151,7 +237,7 @@ function Repositories({ sources }: Props) {
                     <section className="rounded-xl border border-dashed border-[#d8d7d2] px-6 py-12 text-center dark:border-[#33332f]">
                         <h2 className="text-base font-medium">No sources configured</h2>
                         <p className="mx-auto mt-2 max-w-sm text-sm text-[#706f6c] dark:text-[#a1a09a]">
-                            Add a signed portable index to make applications available.
+                            Add a signed portable index or Debian APT mirror to make applications available.
                         </p>
                     </section>
                 ) : (
@@ -273,8 +359,8 @@ function Repositories({ sources }: Props) {
                 )}
 
                 <p className="mt-6 text-sm text-[#706f6c] dark:text-[#a1a09a]">
-                    A disabled draft stays offline and unverified. Enabling fetches and verifies the signed index before
-                    the source can supply applications.
+                    A disabled draft stays offline and unverified. Enabling fetches and verifies the signed index or
+                    Debian InRelease before the source can supply applications.
                 </p>
             </div>
         </>

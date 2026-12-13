@@ -114,6 +114,37 @@ export interface FlatpakPlan {
     warnings: string[];
 }
 
+export interface DebPlan {
+    installationKey: string;
+    operationKey: string;
+    intakeKey: string;
+    provider: string;
+    profile: string;
+    targetId: string;
+    nativeId: string;
+    version: string;
+    arch: string;
+    channel: string;
+    displayName: string;
+    sourceLabel: string;
+    sourceSha256: string;
+    sourceSize: number;
+    trust: string;
+    sourceKey: string | null;
+    sourceRevision: number | null;
+    offerKey: string | null;
+    declaredDependencies: string[];
+    resolved: string[];
+    installedBytes: number;
+    entryId: string;
+    executable: string[];
+    runtimeReference: string;
+    runtimeDigest: string;
+    locationLabel: string;
+    effects: string[];
+    warnings: string[];
+}
+
 export interface CheckPlan {
     installationKey: string;
     revision: number;
@@ -152,6 +183,14 @@ export interface SourceSummary {
     lastErrorCode: string | null;
 }
 
+export interface CatalogSyncPlan {
+    sourceKey: string;
+    sourceRevision: number;
+    label: string;
+    effects: string[];
+    warnings: string[];
+}
+
 export interface SourceChangePlan {
     action: string;
     sourceKey: string | null;
@@ -177,9 +216,11 @@ export interface OperationReview {
     install: InstallPlan | null;
     tar: TarPlan | null;
     flatpak: FlatpakPlan | null;
+    deb: DebPlan | null;
     removal: RemovePlan | null;
     check: CheckPlan | null;
     source: SourceChangePlan | null;
+    catalog: CatalogSyncPlan | null;
 }
 
 export interface InstallationAction {
@@ -201,9 +242,11 @@ export interface OperationDetail extends OperationRow {
     install: InstallPlan | null;
     tar: TarPlan | null;
     flatpak: FlatpakPlan | null;
+    deb: DebPlan | null;
     removal: RemovePlan | null;
     check: CheckPlan | null;
     source: SourceChangePlan | null;
+    catalog: CatalogSyncPlan | null;
     installation: InstallationAction | null;
     events: OperationEventRow[];
 }

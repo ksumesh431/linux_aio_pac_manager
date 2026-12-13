@@ -253,3 +253,99 @@ fn the_debian_target_is_explicit_and_pinned() {
     );
     assert!(!apt::profile_trusts(&"0".repeat(40)));
 }
+
+#[test]
+fn payload_entries_and_the_entry_command_are_read_without_writing() {
+    let temp = tempdir().unwrap();
+    let path = temp.path().join("desk-clock.deb");
+    write_deb(&path, "desk-clock", "1.2.3-1", "amd64", "zenity");
+    let payload = apt::inspect_payload(&path).unwrap();
+    assert!(payload.files.contains(&"usr/bin/desk-clock".to_owned()));
+    assert!(
+        payload
+            .files
+            .contains(&"usr/share/applications/desk-clock.desktop".to_owned())
+    );
+    assert_eq!(
+        payload.desktop_entry.as_deref(),
+        Some("/usr/share/applications/desk-clock.desktop")
+    );
+    assert_eq!(payload.entry_command, Some(vec!["desk-clock".to_owned()]));
+    assert_eq!(payload.display_name.as_deref(), Some("Desk Clock"));
+}
+
+#[test]
+fn apt_sources_accept_a_pinned_key_or_the_debian_profile_only() {
+    use app::services::sources::{self, PortableOptions, SourceDefinition, VerificationInput};
+
+    let base_options = PortableOptions {
+        index_path: String::new(),
+        suite: "trixie".to_owned(),
+        components: vec!["main".to_owned()],
+        architectures: vec!["amd64".to_owned()],
+    };
+    let definition = SourceDefinition {
+        kind: "apt".to_owned(),
+        profile: "debian".to_owned(),
+        label: "Fixture".to_owned(),
+        enabled: false,
+        base_url: "https://fixture.example/debian/".to_owned(),
+        verification: VerificationInput {
+            scheme: "pinned".to_owned(),
+            key_id: "fixture".to_owned(),
+            public_key: "fixture-key".to_owned(),
+        },
+        options: base_options.clone(),
+    };
+    let normalized = sources::normalize(&definition).unwrap();
+    assert_eq!(normalized.kind, "apt");
+    assert_eq!(normalized.profile, "debian");
+    assert_eq!(normalized.trust, "signed_suite");
+    assert_eq!(normalized.scheme, "pinned");
+    assert_eq!(normalized.suite, "trixie");
+    assert!(normalized.endpoint_key.len() == 64);
+    assert!(normalized.deb822.contains("Suites: trixie"));
+    assert!(normalized.deb822.contains("Signed-By:"));
+
+    let mut official = definition.clone();
+    official.verification.scheme = "profile".to_owned();
+    official.verification.key_id = "debian-archive".to_owned();
+    assert_eq!(sources::normalize(&official).unwrap().trust, "signed_suite");
+    let mut wrong_id = official.clone();
+    wrong_id.verification.key_id = "other".to_owned();
+    assert_eq!(
+        sources::normalize(&wrong_id).unwrap_err().code,
+        "unsupported_verification"
+    );
+
+    let mut wrong_suite = definition;
+    wrong_suite.options.suite = "bookworm".to_owned();
+    assert_eq!(sources::normalize(&wrong_suite).unwrap_err().code, "wrong_suite");
+}
+
+#[laravel::test]
+async fn a_debian_package_preview_is_ready_for_the_explicit_target(_app: laravel::Application) -> laravel::Result<()> {
+    let temp = tempdir().unwrap();
+    let intake_root = temp.path().join("intake");
+    let path = temp.path().join("desk-clock_1.2.3-1_amd64.deb");
+    write_deb(&path, "desk-clock", "1:1.2.3-1", "amd64", "zenity");
+    let registry = app::services::intake::IntakeRegistry::default();
+    let batch = app::services::intake::accept_paths(&registry, &intake_root, vec![path])
+        .await
+        .unwrap();
+    let item = &batch.items[0];
+    assert_eq!(item.family, "deb");
+    assert!(item.provider_available);
+    assert!(item.message.contains("debian:trixie:amd64"));
+    assert_eq!(item.reason_code, None);
+
+    let bad = temp.path().join("arm.deb");
+    write_deb(&bad, "desk-clock", "1.2.3-1", "arm64", "");
+    let batch = app::services::intake::accept_paths(&registry, &intake_root, vec![bad])
+        .await
+        .unwrap();
+    assert_eq!(batch.items[0].family, "deb");
+    assert!(!batch.items[0].provider_available);
+    assert_eq!(batch.items[0].reason_code, Some("incompatible_arch"));
+    Ok(())
+}

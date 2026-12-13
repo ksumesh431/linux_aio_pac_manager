@@ -90,12 +90,12 @@ pub fn launch_with(
                 "the recorded entry is not a guest image",
             ));
         };
-        if profile_digest != &guest::profile_digest() {
-            return Err(LaunchError::new(
+        let profile = guest::profile_by_digest(profile_digest).ok_or_else(|| {
+            LaunchError::new(
                 "profile_changed",
                 "the guest profile changed since this app was installed",
-            ));
-        }
+            )
+        })?;
         let lock = app_lock(paths, &record.installation_key, false, false).map_err(|error| match error {
             crate::services::library::LibraryError::InUse => {
                 LaunchError::new("in_use", "this installation is being changed right now")
@@ -109,7 +109,8 @@ pub fn launch_with(
             home: paths.user_data.join(&record.installation_key),
             executable: executable.clone(),
         };
-        let launched = guest::launch(&spec).map_err(|error| LaunchError::new(error.code, error.message))?;
+        let launched =
+            guest::launch_for(profile, &spec).map_err(|error| LaunchError::new(error.code, error.message))?;
         return Ok(Launched {
             child: launched.child,
             _lock: lock,
@@ -281,13 +282,18 @@ fn verify_guest_record(
             "the recorded entry is not a guest image",
         ));
     };
-    if profile_digest != &guest::profile_digest() {
-        return Err(LaunchError::new(
+    let profile = guest::profile_by_digest(profile_digest).ok_or_else(|| {
+        LaunchError::new(
             "profile_changed",
             "the guest profile changed since this app was installed",
-        ));
-    }
-    let labels = guest::labels(&disk_receipt.operation_key, &record.installation_key, "installed");
+        )
+    })?;
+    let labels = guest::labels_for(
+        profile,
+        &disk_receipt.operation_key,
+        &record.installation_key,
+        "installed",
+    );
     guest::verify_image_sync(image_id, image_id, &labels)
         .map_err(|error| LaunchError::new(error.code, error.message))?;
     if executable.is_empty() {
