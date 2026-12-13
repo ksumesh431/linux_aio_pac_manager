@@ -90,6 +90,8 @@ pub struct Intent {
     pub mode: Option<String>,
     #[serde(default)]
     pub target: Option<String>,
+    #[serde(default)]
+    pub recipe_key: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -124,6 +126,8 @@ pub struct Plan {
     pub dnf: Option<crate::services::installations::RpmInstallPlan>,
     #[serde(default)]
     pub pacman: Option<crate::services::installations::PacmanInstallPlan>,
+    #[serde(default)]
+    pub recipe: Option<crate::services::installations::RecipePlan>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -739,6 +743,50 @@ async fn plan_pacman_branch(
     }
 }
 
+async fn plan_recipe_branch(
+    operation: &Operation,
+    plan: &mut Plan,
+    workspace: &std::path::Path,
+    intent: &Intent,
+    selected: Option<&str>,
+) -> Result<bool, OperationError> {
+    let mut effective = intent.clone();
+    if effective.choice.is_none() {
+        effective.choice = selected.map(str::to_owned);
+    }
+    let outcome = crate::services::installations::plan_recipe_install(
+        &crate::services::installations::paths_for(workspace),
+        &operation.public_key,
+        &effective,
+    )
+    .await;
+    match outcome {
+        Ok(recipe) => {
+            plan.marker = recipe.selected_output.clone().unwrap_or_else(|| recipe.pkgbase.clone());
+            if recipe.selected_output.is_none() && recipe.outputs.len() > 1 {
+                plan.choices = recipe.outputs.clone();
+                plan.recipe = Some(recipe);
+                finish_choice(operation, plan).await?;
+                return Ok(true);
+            }
+            plan.required_acknowledgements = vec![crate::services::packages::aur::ACK_REVIEWED_RECIPE.to_owned()];
+            plan.recipe = Some(recipe);
+            Ok(false)
+        }
+        Err(failure) => {
+            finish(
+                operation,
+                STATE_FAILED,
+                Some(failure.code),
+                None,
+                json!({ "reason": failure.message }),
+            )
+            .await?;
+            Ok(true)
+        }
+    }
+}
+
 async fn plan_operation(
     operation: Operation,
     workspace: Option<&std::path::Path>,
@@ -787,6 +835,7 @@ async fn plan_operation(
             deb: None,
             dnf: None,
             pacman: None,
+            recipe: None,
         };
         finish_choice(&operation, &plan).await?;
         return Ok(());
@@ -809,9 +858,27 @@ async fn plan_operation(
         deb: None,
         dnf: None,
         pacman: None,
+        recipe: None,
     };
 
     if operation.kind == KIND_INSTALL
+        && (intent.recipe_key.is_some() || intent.provider.as_deref() == Some(crate::services::packages::aur::KIND_AUR))
+    {
+        let Some(workspace) = workspace else {
+            finish(
+                &operation,
+                STATE_FAILED,
+                Some("provider_unavailable"),
+                None,
+                json!({ "reason": "no provider can inspect the AUR recipe" }),
+            )
+            .await?;
+            return Ok(());
+        };
+        if plan_recipe_branch(&operation, &mut plan, workspace, &intent, selected.as_deref()).await? {
+            return Ok(());
+        }
+    } else if operation.kind == KIND_INSTALL
         && (intent.flatpak_ref.is_some() || intent.mode.as_deref() == Some("bundle") && intent.intake_key.is_some())
     {
         let Some(workspace) = workspace else {
@@ -1167,6 +1234,7 @@ async fn plan_operation(
         .or_else(|| plan.flatpak.as_ref().map(|flatpak| flatpak.installation_key.clone()))
         .or_else(|| plan.deb.as_ref().map(|deb| deb.installation_key.clone()))
         .or_else(|| plan.pacman.as_ref().map(|arch| arch.installation_key.clone()))
+        .or_else(|| plan.recipe.as_ref().map(|recipe| recipe.installation_key.clone()))
         .or_else(|| plan.removal.as_ref().map(|removal| removal.installation_key.clone()))
         .or_else(|| plan.check.as_ref().map(|check| check.installation_key.clone()))
         .or_else(|| operation.installation_key.clone());

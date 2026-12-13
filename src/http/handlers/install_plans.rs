@@ -9,8 +9,10 @@ use crate::services::operations::{self, Intent, KIND_INSTALL};
 pub struct InstallPlanInput {
     #[validate(required, max_length(64))]
     pub request_key: String,
-    #[validate(required, max_length(64))]
-    pub offer_key: String,
+    #[validate(max_length(64))]
+    pub offer_key: Option<String>,
+    #[validate(max_length(64))]
+    pub recipe_key: Option<String>,
     #[validate(required, max_length(64))]
     pub generation: String,
     #[validate(required, min_value(1))]
@@ -25,7 +27,32 @@ pub async fn store(Valid(input): Valid<InstallPlanInput>) -> laravel::Result<Red
     if input.policy.as_deref().is_some_and(|policy| policy != "exact") {
         return Ok(Redirect::back().with("status", "Only exact offer selection is available."));
     }
-    let Some(offer) = catalog::visible_offer(&input.offer_key, &input.generation).await? else {
+    if let Some(recipe_key) = input.recipe_key.as_deref() {
+        let Some(recipe) = catalog::visible_recipe(recipe_key, &input.generation).await? else {
+            return Ok(Redirect::back().with("status", "This recipe is no longer available; refresh the recipes."));
+        };
+        if recipe.source_revision != input.source_revision {
+            return Ok(Redirect::back().with("status", "The source changed; refresh the recipes."));
+        }
+        let intent = Intent {
+            marker: "recipe".to_owned(),
+            mode: Some("exact".to_owned()),
+            source_key: Some(recipe.source_key.clone()),
+            source_revision: Some(recipe.source_revision),
+            recipe_key: Some(recipe.recipe_key.clone()),
+            generation: Some(recipe.generation.clone()),
+            installation_key: Some(generate_key()),
+            ..Intent::default()
+        };
+        return match operations::submit(&input.request_key, KIND_INSTALL, &recipe.pkgbase, intent).await {
+            Ok(operation) => Ok(Redirect::to(format!("/activity/{}", operation.public_key))),
+            Err(error) => super::operations::conflict(error),
+        };
+    }
+    let Some(offer_key) = input.offer_key.as_deref() else {
+        return Ok(Redirect::back().with("status", "Choose a recipe or an exact offer."));
+    };
+    let Some(offer) = catalog::visible_offer(offer_key, &input.generation).await? else {
         return Ok(Redirect::back().with("status", "This offer is no longer available; refresh the catalog."));
     };
     if let Some(app_key) = &input.app_key

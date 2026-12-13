@@ -395,6 +395,29 @@ fn stage_one(root: &Path, path: &Path) -> Preview {
             }
             Err(error) => (false, Some(error.code), error.message),
         }
+    } else if family == Family::Aur {
+        let inspected = fs::metadata(&target)
+            .ok()
+            .filter(|metadata| metadata.len() <= 8 * 1024 * 1024)
+            .and_then(|_| fs::read(&target).ok())
+            .ok_or_else(|| crate::services::packages::aur::AurError {
+                code: "invalid_snapshot",
+                message: "the AUR snapshot is too large".to_owned(),
+            })
+            .and_then(|bytes| crate::services::packages::aur::inspect_snapshot(&bytes, None));
+        match inspected {
+            Ok(recipe) => (
+                true,
+                None,
+                format!(
+                    "AUR recipe {} ({}) with outputs {} is ready for manual review. Nothing has run yet.",
+                    recipe.pkgbase,
+                    recipe.version,
+                    recipe.outputs.join(", ")
+                ),
+            ),
+            Err(error) => (false, Some(error.code), error.message),
+        }
     } else if family == Family::Xbps {
         (
             false,

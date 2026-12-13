@@ -49,6 +49,7 @@ function SourceFields({ definition }: { definition?: SourceDefinition }) {
     const isApt = kind === 'apt';
     const isDnf = kind === 'dnf';
     const isPacman = kind === 'pacman';
+    const isAur = kind === 'aur';
     const isUbuntu = aptProfile === 'ubuntu';
     return (
         <div className="grid gap-3 sm:grid-cols-2">
@@ -64,6 +65,7 @@ function SourceFields({ definition }: { definition?: SourceDefinition }) {
                     <option value="apt">APT source (Debian or Ubuntu)</option>
                     <option value="dnf">Fedora DNF repository</option>
                     <option value="pacman">Arch pacman repository</option>
+                    <option value="aur">AUR recipe source (metadata only)</option>
                 </select>
             </label>
             <label className="text-sm">
@@ -85,7 +87,9 @@ function SourceFields({ definition }: { definition?: SourceDefinition }) {
                       ? 'HTTPS Fedora repository'
                       : isPacman
                         ? 'HTTPS Arch mirror root'
-                        : 'Base URL'}
+                        : isAur
+                          ? 'HTTPS AUR metadata origin'
+                          : 'Base URL'}
                 <input
                     name="base_url"
                     type="url"
@@ -167,6 +171,33 @@ function SourceFields({ definition }: { definition?: SourceDefinition }) {
                             className={`${fieldClass} font-mono`}
                         />
                     </label>
+                </>
+            ) : isAur ? (
+                <>
+                    <input type="hidden" name="profile" value="arch" />
+                    <label className="text-sm">
+                        Metadata path
+                        <input
+                            name="index_path"
+                            defaultValue={definition?.kind === 'aur' ? definition.options.index_path : 'index.json'}
+                            required
+                            maxLength={1024}
+                            className={fieldClass}
+                        />
+                    </label>
+                    <label className="text-sm">
+                        Snapshot root
+                        <input
+                            name="release"
+                            defaultValue={definition?.kind === 'aur' ? definition.options.release : 'snapshots'}
+                            maxLength={1024}
+                            className={fieldClass}
+                        />
+                    </label>
+                    <p className="text-xs text-[#706f6c] dark:text-[#a1a09a] sm:col-span-2">
+                        AUR is a recipe source, never a binary pacman mirror. Metadata sync never builds or executes a
+                        recipe; every package is manual review only.
+                    </p>
                 </>
             ) : isPacman ? (
                 <>
@@ -366,7 +397,9 @@ function SourceFields({ definition }: { definition?: SourceDefinition }) {
                     ? 'Enabled (verifies the signed InRelease now; unchecked saves a draft offline)'
                     : isPacman
                       ? 'Enabled (verifies the signed Arch sync database now; unchecked saves a draft offline)'
-                      : 'Enabled (verifies the signed index now; unchecked saves a draft offline)'}
+                      : isAur
+                        ? 'Enabled (fetches bounded AUR recipe metadata now; unchecked saves a draft offline)'
+                        : 'Enabled (verifies the signed index now; unchecked saves a draft offline)'}
             </label>
         </div>
     );
@@ -395,8 +428,9 @@ function Repositories({ sources }: Props) {
                 <header className="mb-8">
                     <h1 className="text-2xl font-semibold tracking-tight">Repositories</h1>
                     <p className="mt-2 text-sm text-[#706f6c] dark:text-[#a1a09a]">
-                        Signed portable, Debian/Ubuntu APT, Fedora DNF and Arch pacman sources. Reviews and changes
-                        appear in Activity; installed applications are never removed by a source edit.
+                        Signed portable, Debian/Ubuntu APT, Fedora DNF and Arch pacman sources, plus AUR recipe sources.
+                        Reviews and changes appear in Activity; installed applications are never removed by a source
+                        edit.
                     </p>
                 </header>
 

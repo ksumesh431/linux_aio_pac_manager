@@ -206,6 +206,7 @@ pub const KIND_FLATPAK: &str = "flatpak";
 pub const KIND_APT: &str = "apt";
 pub const KIND_DNF: &str = "dnf";
 pub const KIND_PACMAN: &str = "pacman";
+pub const KIND_AUR: &str = "aur";
 pub const PROFILE_FEDORA: &str = "fedora";
 pub const PROFILE_ARCH: &str = "arch";
 pub const TRUST_PACKAGE_SIGNED: &str = "package_signed";
@@ -539,8 +540,58 @@ fn normalize_pacman(definition: &SourceDefinition) -> Result<NormalizedSource, S
     })
 }
 
+fn normalize_aur(definition: &SourceDefinition) -> Result<NormalizedSource, SourceFailure> {
+    use crate::services::packages::aur;
+    let aur_definition = aur::AurSource {
+        kind: definition.kind.clone(),
+        profile: definition.profile.clone(),
+        label: definition.label.clone(),
+        enabled: definition.enabled,
+        base_url: definition.base_url.clone(),
+        verification: aur::AurVerification {
+            scheme: definition.verification.scheme.clone(),
+        },
+        options: aur::AurOptions {
+            metadata_path: definition.options.index_path.clone(),
+            snapshot_root: definition.options.release.clone(),
+        },
+    };
+    let normalized = aur::normalize(&aur_definition).map_err(|error| SourceFailure::new(error.code, error.message))?;
+    Ok(NormalizedSource {
+        kind: KIND_AUR.to_owned(),
+        profile: PROFILE_ARCH.to_owned(),
+        label: normalized.label.clone(),
+        base_url: normalized.base_url.clone(),
+        index_path: normalized.metadata_path.clone(),
+        key_id: String::new(),
+        public_key: String::new(),
+        fingerprint: String::new(),
+        endpoint_key: normalized.endpoint_key.clone(),
+        cache_key: normalized.cache_key.clone(),
+        config_json: normalized.config_json.clone(),
+        verification_json: normalized.verification_json.clone(),
+        trust: normalized.trust.clone(),
+        enabled: normalized.enabled,
+        suite: String::new(),
+        components: Vec::new(),
+        architectures: Vec::new(),
+        deb822: String::new(),
+        key_path: String::new(),
+        scheme: "recipe".to_owned(),
+        release: normalized.snapshot_root.clone(),
+        repo_id: String::new(),
+        repo_file: String::new(),
+    })
+}
+
 fn endpoint_label_for(definition: &SourceDefinition) -> String {
-    if definition.kind == KIND_PACMAN {
+    if definition.kind == KIND_AUR {
+        format!(
+            "{}{}",
+            definition.base_url.trim_end_matches('/'),
+            definition.options.index_path
+        )
+    } else if definition.kind == KIND_PACMAN {
         format!(
             "{}{}/os/{}",
             definition.base_url.trim_end_matches('/'),
@@ -569,7 +620,9 @@ fn endpoint_label_for(definition: &SourceDefinition) -> String {
 }
 
 fn normalized_endpoint_label(definition: &NormalizedSource) -> String {
-    if definition.kind == KIND_PACMAN {
+    if definition.kind == KIND_AUR {
+        format!("{}{}", definition.base_url.trim_end_matches('/'), definition.index_path)
+    } else if definition.kind == KIND_PACMAN {
         format!(
             "{}{}/os/{}",
             definition.base_url.trim_end_matches('/'),
@@ -644,6 +697,23 @@ pub fn pacman_definition(definition: &NormalizedSource) -> crate::services::pack
     }
 }
 
+/// Rebuild the native AUR view of a normalized source row.
+pub fn aur_definition(definition: &NormalizedSource) -> crate::services::packages::aur::NormalizedAurSource {
+    crate::services::packages::aur::NormalizedAurSource {
+        profile: definition.profile.clone(),
+        label: definition.label.clone(),
+        enabled: definition.enabled,
+        base_url: definition.base_url.clone(),
+        metadata_path: definition.index_path.clone(),
+        snapshot_root: definition.release.clone(),
+        endpoint_key: definition.endpoint_key.clone(),
+        cache_key: definition.cache_key.clone(),
+        config_json: definition.config_json.clone(),
+        verification_json: definition.verification_json.clone(),
+        trust: definition.trust.clone(),
+    }
+}
+
 /// Canonicalize and validate one portable source definition.
 pub fn normalize(definition: &SourceDefinition) -> Result<NormalizedSource, SourceFailure> {
     if definition.kind == KIND_FLATPAK {
@@ -667,6 +737,9 @@ pub fn normalize(definition: &SourceDefinition) -> Result<NormalizedSource, Sour
     }
     if definition.kind == KIND_PACMAN {
         return normalize_pacman(definition);
+    }
+    if definition.kind == KIND_AUR {
+        return normalize_aur(definition);
     }
     if definition.kind != KIND_PORTABLE || definition.profile != PROFILE_PORTABLE {
         return Err(SourceFailure::new(
@@ -763,6 +836,7 @@ pub fn definition_from_row(source: &Source) -> SourceDefinition {
             index_path: config
                 .get("options")
                 .and_then(|value| value.get("index_path"))
+                .or_else(|| config.get("options").and_then(|value| value.get("metadata_path")))
                 .and_then(|value| value.as_str())
                 .unwrap_or_default()
                 .to_owned(),
@@ -775,6 +849,7 @@ pub fn definition_from_row(source: &Source) -> SourceDefinition {
             release: config
                 .get("options")
                 .and_then(|value| value.get("release"))
+                .or_else(|| config.get("options").and_then(|value| value.get("snapshot_root")))
                 .and_then(|value| value.as_str())
                 .unwrap_or_default()
                 .to_owned(),
@@ -877,6 +952,11 @@ pub async fn plan_change(intent: &Intent) -> Result<SourceChangePlan, SourceFail
                             "Arch repositories are rolling; every reviewed package is bound to a signed sync-database snapshot."
                                 .to_owned(),
                         );
+                    } else if definition.kind == KIND_AUR {
+                        warnings.push(
+                            "This is a recipe source, not a binary repository. Every recipe requires manual review and an acknowledged disposable build."
+                                .to_owned(),
+                        );
                     }
                     warnings
                 },
@@ -930,6 +1010,11 @@ pub async fn plan_change(intent: &Intent) -> Result<SourceChangePlan, SourceFail
                     } else if definition.kind == KIND_PACMAN {
                         warnings.push(
                             "Arch repositories are rolling; every reviewed package is bound to a signed sync-database snapshot."
+                                .to_owned(),
+                        );
+                    } else if definition.kind == KIND_AUR {
+                        warnings.push(
+                            "This is a recipe source, not a binary repository. Every recipe requires manual review and an acknowledged disposable build."
                                 .to_owned(),
                         );
                     }
@@ -994,6 +1079,13 @@ pub async fn apply_change(plan: &SourceChangePlan) -> Result<(), Failure> {
             } else if definition.kind == KIND_PACMAN {
                 if definition.enabled {
                     crate::services::packages::pacman::verify_source(&pacman_definition(definition))
+                        .await
+                        .map_err(|error| Failure::Known(error.code.to_owned()))?;
+                }
+                None
+            } else if definition.kind == KIND_AUR {
+                if definition.enabled {
+                    crate::services::packages::aur::sync_index(&aur_definition(definition))
                         .await
                         .map_err(|error| Failure::Known(error.code.to_owned()))?;
                 }
@@ -1090,6 +1182,13 @@ pub async fn apply_change(plan: &SourceChangePlan) -> Result<(), Failure> {
             } else if definition.kind == KIND_PACMAN {
                 if definition.enabled {
                     crate::services::packages::pacman::verify_source(&pacman_definition(definition))
+                        .await
+                        .map_err(|error| Failure::Known(error.code.to_owned()))?;
+                }
+                None
+            } else if definition.kind == KIND_AUR {
+                if definition.enabled {
+                    crate::services::packages::aur::sync_index(&aur_definition(definition))
                         .await
                         .map_err(|error| Failure::Known(error.code.to_owned()))?;
                 }
@@ -1459,6 +1558,8 @@ fn source_effects(action: &str, enabled: bool, kind: &str, profile: &str) -> Vec
                 "Create a Fedora DNF source definition".to_owned()
             } else if kind == KIND_PACMAN {
                 "Create an Arch pacman source definition".to_owned()
+            } else if kind == KIND_AUR {
+                "Create an AUR recipe source (never a binary pacman mirror)".to_owned()
             } else if apt {
                 format!(
                     "Create {} {family} APT source definition",
@@ -1471,6 +1572,8 @@ fn source_effects(action: &str, enabled: bool, kind: &str, profile: &str) -> Vec
             "Update the Fedora DNF source definition".to_owned()
         } else if kind == KIND_PACMAN {
             "Update the Arch pacman source definition".to_owned()
+        } else if kind == KIND_AUR {
+            "Update the AUR recipe source (never a binary pacman mirror)".to_owned()
         } else if apt {
             format!("Update the {family} APT source definition")
         } else {
@@ -1484,6 +1587,8 @@ fn source_effects(action: &str, enabled: bool, kind: &str, profile: &str) -> Vec
                 .to_owned()
         } else if kind == KIND_PACMAN {
             "Verify the signed Arch sync database and record a coherent rolling snapshot".to_owned()
+        } else if kind == KIND_AUR {
+            "Fetch bounded AUR recipe metadata; every package remains manual review only".to_owned()
         } else if apt {
             "Fetch and verify the signed InRelease and suite scope before enabling".to_owned()
         } else {

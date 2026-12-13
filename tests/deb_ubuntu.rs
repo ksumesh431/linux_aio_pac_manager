@@ -141,6 +141,7 @@ async fn apply(
             deb: Some(plan.clone()),
             dnf: None,
             pacman: None,
+            recipe: None,
         })
         .await
         .expect("the Debian operation applies")

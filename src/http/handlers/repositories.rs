@@ -56,10 +56,10 @@ pub struct SourceInput {
     pub components: Option<String>,
     #[validate(max_length(128))]
     pub architectures: Option<String>,
-    #[validate(required, max_length(128))]
-    pub key_id: String,
-    #[validate(required, max_length(1048576))]
-    pub public_key: String,
+    #[validate(max_length(128))]
+    pub key_id: Option<String>,
+    #[validate(max_length(1048576))]
+    pub public_key: Option<String>,
     #[validate(max_length(8))]
     pub enabled: Option<String>,
     #[validate(min_value(1))]
@@ -75,7 +75,9 @@ impl SourceInput {
             enabled: matches!(self.enabled.as_deref(), Some("on" | "1" | "true")),
             base_url: self.base_url.clone(),
             verification: VerificationInput {
-                scheme: if self.kind == "apt" || self.kind == "dnf" || self.kind == "pacman" {
+                scheme: if self.kind == "aur" {
+                    "recipe"
+                } else if self.kind == "apt" || self.kind == "dnf" || self.kind == "pacman" {
                     match self.scheme.as_deref() {
                         Some("pinned") => "pinned",
                         _ => "profile",
@@ -84,8 +86,8 @@ impl SourceInput {
                     "ed25519"
                 }
                 .to_owned(),
-                key_id: self.key_id.trim().to_owned(),
-                public_key: self.public_key.trim().to_owned(),
+                key_id: self.key_id.as_deref().unwrap_or_default().trim().to_owned(),
+                public_key: self.public_key.as_deref().unwrap_or_default().trim().to_owned(),
             },
             options: PortableOptions {
                 index_path: self.index_path.as_deref().unwrap_or_default().trim().to_owned(),

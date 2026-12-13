@@ -21,7 +21,9 @@ function ActivityShow({ operation }: Props) {
     const libraryRef = useRef<HTMLAnchorElement | null>(null);
     const confirmLabel =
         review?.kind === 'install'
-            ? 'Install'
+            ? review.recipe
+                ? 'Build and install'
+                : 'Install'
             : review?.kind === 'check'
               ? 'Run check'
               : review?.kind === 'source_change'
@@ -38,6 +40,7 @@ function ActivityShow({ operation }: Props) {
         review?.deb?.effects ??
         review?.dnf?.effects ??
         review?.pacman?.effects ??
+        review?.recipe?.effects ??
         review?.removal?.effects ??
         review?.check?.effects ??
         review?.source?.effects ??
@@ -50,6 +53,7 @@ function ActivityShow({ operation }: Props) {
         review?.deb?.warnings ??
         review?.dnf?.warnings ??
         review?.pacman?.warnings ??
+        review?.recipe?.warnings ??
         review?.removal?.warnings ??
         review?.check?.warnings ??
         review?.source?.warnings ??
@@ -435,6 +439,87 @@ function ActivityShow({ operation }: Props) {
                         {operation.dnf.warnings.length > 0 && (
                             <ul className="mt-3 list-inside list-disc text-xs text-[#7a2e1f] dark:text-[#f0b9a9]">
                                 {operation.dnf.warnings.map((warning) => (
+                                    <li key={warning}>{warning}</li>
+                                ))}
+                            </ul>
+                        )}
+                    </section>
+                )}
+
+                {operation.recipe && (
+                    <section className="mb-6 rounded-xl border border-[#e3e3e0] bg-white p-5 dark:border-[#2a2a27] dark:bg-[#161615]">
+                        <h2 className="text-base font-medium">AUR recipe details</h2>
+                        <dl className="mt-3 grid grid-cols-[9rem_1fr] gap-y-1 text-sm">
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">Package base</dt>
+                            <dd className="break-all font-mono text-xs">
+                                {operation.recipe.pkgbase} {operation.recipe.version}
+                            </dd>
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">Outputs</dt>
+                            <dd className="break-all font-mono text-xs">
+                                {operation.recipe.outputs.join(', ')}
+                                {operation.recipe.selectedOutput
+                                    ? ` · selected ${operation.recipe.selectedOutput}`
+                                    : ''}
+                            </dd>
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">Maintainer</dt>
+                            <dd>
+                                {operation.recipe.maintainer || 'unclaimed'} · {operation.recipe.status}
+                            </dd>
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">Recipe digest</dt>
+                            <dd className="break-all font-mono text-xs">{operation.recipe.graphDigest}</dd>
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">Snapshot</dt>
+                            <dd className="break-all font-mono text-xs">{operation.recipe.snapshotSha256}</dd>
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">Runtime deps</dt>
+                            <dd className="break-all font-mono text-xs">
+                                {operation.recipe.depends.length > 0 ? operation.recipe.depends.join(', ') : 'none'}
+                            </dd>
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">Build deps</dt>
+                            <dd className="break-all font-mono text-xs">
+                                {[...operation.recipe.makedepends, ...operation.recipe.checkdepends].length > 0
+                                    ? [...operation.recipe.makedepends, ...operation.recipe.checkdepends].join(', ')
+                                    : 'none'}
+                            </dd>
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">AUR deps</dt>
+                            <dd className="break-all font-mono text-xs">
+                                {operation.recipe.aurDependencies.length > 0
+                                    ? operation.recipe.aurDependencies.join(', ')
+                                    : 'none (no silent recursive builds)'}
+                            </dd>
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">Builder</dt>
+                            <dd className="break-all font-mono text-xs">
+                                {operation.recipe.builderImage} @ {operation.recipe.builderDigest.slice(0, 19)}… ·{' '}
+                                {operation.recipe.memoryLimitMb} MiB · {operation.recipe.cpus} CPU · pids{' '}
+                                {operation.recipe.pidsLimit}
+                            </dd>
+                        </dl>
+                        <div className="mt-4 border-t border-[#e3e3e0] pt-4 dark:border-[#2a2a27]">
+                            <h3 className="text-sm font-medium">Reviewed files</h3>
+                            <ul className="mt-2 space-y-2">
+                                {operation.recipe.files.map((file) => (
+                                    <li key={file.path}>
+                                        <details>
+                                            <summary className="cursor-pointer font-mono text-xs">
+                                                {file.path} · {file.size} B · {file.sha256.slice(0, 12)}…
+                                            </summary>
+                                            <pre className="mt-2 max-h-72 overflow-auto rounded-md bg-[#f5f4f0] p-3 font-mono text-[11px] dark:bg-[#0b0b0a]">
+                                                {file.text ?? 'binary file'}
+                                            </pre>
+                                        </details>
+                                    </li>
+                                ))}
+                            </ul>
+                            {operation.recipe.sources.length > 0 && (
+                                <p className="mt-3 break-all font-mono text-xs">
+                                    Pinned inputs:{' '}
+                                    {operation.recipe.sources
+                                        .map((source) => `${source.name} ${source.checksum.slice(0, 12)}…`)
+                                        .join(', ')}
+                                </p>
+                            )}
+                        </div>
+                        {operation.recipe.warnings.length > 0 && (
+                            <ul className="mt-3 list-inside list-disc text-xs text-[#7a2e1f] dark:text-[#f0b9a9]">
+                                {operation.recipe.warnings.map((warning) => (
                                     <li key={warning}>{warning}</li>
                                 ))}
                             </ul>

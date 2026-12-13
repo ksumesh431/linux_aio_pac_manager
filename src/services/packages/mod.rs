@@ -1,6 +1,7 @@
 pub mod appimage;
 pub mod apt;
 pub mod archive;
+pub mod aur;
 pub mod dnf;
 #[cfg(feature = "flatpak")]
 pub mod flatpak;

@@ -224,7 +224,7 @@ pub fn labels_for(
 }
 
 pub fn container_name(role: &str, operation_key: &str, installation_key: &str) -> Result<String, GuestError> {
-    if !matches!(role, "installer" | "launch") {
+    if !matches!(role, "installer" | "launch" | "builder") {
         return Err(GuestError::new("invalid_label", "the guest role is not supported"));
     }
     if operation_key.len() != 32
@@ -617,6 +617,83 @@ pub async fn create_installer_with(
     let output = podman(RunnerAction::Install, args).await?;
     checked(output, "installer_create_failed")?;
     Ok(name)
+}
+
+pub async fn create_builder(
+    profile: &GuestProfile,
+    image_id: &str,
+    operation_key: &str,
+    installation_key: &str,
+    scratch: &Path,
+) -> Result<String, GuestError> {
+    if !valid_image_id(image_id) {
+        return Err(GuestError::new("image_identity", "the image id is not a sha256 digest"));
+    }
+    if !scratch.exists() {
+        return Err(GuestError::new("storage_failed", "the builder scratch is missing"));
+    }
+    let name = container_name("builder", operation_key, installation_key)?;
+    let mut args = vec![
+        "create".to_owned(),
+        "--name".to_owned(),
+        name.clone(),
+        "--pull=never".to_owned(),
+        "--network=none".to_owned(),
+        "--user".to_owned(),
+        "1000:1000".to_owned(),
+        "--userns=keep-id:uid=1000,gid=1000".to_owned(),
+        "--security-opt".to_owned(),
+        "no-new-privileges".to_owned(),
+        "--cap-drop".to_owned(),
+        "ALL".to_owned(),
+        "--memory".to_owned(),
+        "512m".to_owned(),
+        "--cpus".to_owned(),
+        "1".to_owned(),
+        "--pids-limit".to_owned(),
+        "128".to_owned(),
+        "--read-only".to_owned(),
+        "--tmpfs".to_owned(),
+        "/tmp:rw,size=64m".to_owned(),
+        "--volume".to_owned(),
+        format!("{}:/home/builder/build:rw", scratch.display()),
+        "--workdir".to_owned(),
+        "/home/builder/build".to_owned(),
+    ];
+    for (key, value) in labels_for(profile, operation_key, installation_key, "builder") {
+        args.push("--label".to_owned());
+        args.push(format!("{key}={value}"));
+    }
+    args.push(image_id.to_owned());
+    args.push("/bin/sleep".to_owned());
+    args.push("3600".to_owned());
+    let output = podman(RunnerAction::Install, args).await?;
+    checked(output, "builder_create_failed")?;
+    Ok(name)
+}
+
+pub async fn container_memory_peak(name: &str) -> Option<u64> {
+    let output = podman(
+        RunnerAction::Inspect,
+        [
+            "inspect".to_owned(),
+            "--format".to_owned(),
+            "{{.State.CgroupPath}}".to_owned(),
+            name.to_owned(),
+        ],
+    )
+    .await
+    .ok()?;
+    if output.code != Some(0) {
+        return None;
+    }
+    let path = output.stdout.trim();
+    if path.is_empty() || path.contains("..") {
+        return None;
+    }
+    std::fs::read_to_string(format!("/sys/fs/cgroup{path}/memory.peak"))
+        .ok()
+        .and_then(|value| value.trim().parse::<u64>().ok())
 }
 
 pub async fn start_container(name: &str) -> Result<(), GuestError> {

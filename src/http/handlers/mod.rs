@@ -16,5 +16,6 @@ pub mod operation_choices;
 pub mod operation_confirmations;
 pub mod operation_reconciliations;
 pub mod operations;
+pub mod recipes;
 pub mod removal_plans;
 pub mod repositories;

@@ -223,6 +223,52 @@ export interface PacmanPlan {
     warnings: string[];
 }
 
+export interface RecipeFile {
+    path: string;
+    sha256: string;
+    size: number;
+    text: string | null;
+}
+
+export interface RecipeSource {
+    name: string;
+    checksum: string;
+}
+
+export interface RecipePlan {
+    installationKey: string;
+    operationKey: string;
+    recipeKey: string | null;
+    intakeKey: string | null;
+    sourceKey: string | null;
+    sourceRevision: number | null;
+    generation: string | null;
+    pkgbase: string;
+    version: string;
+    outputs: string[];
+    selectedOutput: string | null;
+    arch: string;
+    maintainer: string;
+    status: string;
+    files: RecipeFile[];
+    sources: RecipeSource[];
+    depends: string[];
+    makedepends: string[];
+    checkdepends: string[];
+    officialDependencies: string[];
+    aurDependencies: string[];
+    snapshotSha256: string;
+    graphDigest: string;
+    builderImage: string;
+    builderDigest: string;
+    memoryLimitMb: number;
+    cpus: number;
+    pidsLimit: number;
+    buildTimeoutSeconds: number;
+    effects: string[];
+    warnings: string[];
+}
+
 export interface CheckPlan {
     installationKey: string;
     revision: number;
@@ -297,6 +343,7 @@ export interface OperationReview {
     deb: DebPlan | null;
     dnf: RpmPlan | null;
     pacman: PacmanPlan | null;
+    recipe: RecipePlan | null;
     removal: RemovePlan | null;
     check: CheckPlan | null;
     source: SourceChangePlan | null;
@@ -325,6 +372,7 @@ export interface OperationDetail extends OperationRow {
     deb: DebPlan | null;
     dnf: RpmPlan | null;
     pacman: PacmanPlan | null;
+    recipe: RecipePlan | null;
     removal: RemovePlan | null;
     check: CheckPlan | null;
     source: SourceChangePlan | null;

@@ -11,6 +11,7 @@ const navigation = [
     { href: '/', label: 'Discover' },
     { href: '/installed', label: 'Installed' },
     { href: '/repositories', label: 'Repositories' },
+    { href: '/recipes', label: 'Recipes' },
     { href: '/activity', label: 'Activity' },
 ];
 

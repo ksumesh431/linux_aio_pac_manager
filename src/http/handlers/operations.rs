@@ -59,6 +59,7 @@ pub struct Review {
     pub deb: Option<crate::services::installations::DebInstallPlan>,
     pub dnf: Option<crate::services::installations::RpmInstallPlan>,
     pub pacman: Option<crate::services::installations::PacmanInstallPlan>,
+    pub recipe: Option<crate::services::installations::RecipePlan>,
     pub removal: Option<crate::services::installations::RemovePlan>,
     pub check: Option<crate::services::installations::CheckPlan>,
     pub source: Option<crate::services::sources::SourceChangePlan>,
@@ -93,6 +94,7 @@ pub struct OperationDetail {
     pub deb: Option<crate::services::installations::DebInstallPlan>,
     pub dnf: Option<crate::services::installations::RpmInstallPlan>,
     pub pacman: Option<crate::services::installations::PacmanInstallPlan>,
+    pub recipe: Option<crate::services::installations::RecipePlan>,
     pub removal: Option<crate::services::installations::RemovePlan>,
     pub check: Option<crate::services::installations::CheckPlan>,
     pub source: Option<crate::services::sources::SourceChangePlan>,
@@ -146,6 +148,7 @@ pub async fn show(Params(key): Params<OperationKey>) -> laravel::Result<Page> {
             deb: plan.deb.clone(),
             dnf: plan.dnf.clone(),
             pacman: plan.pacman.clone(),
+            recipe: plan.recipe.clone(),
             removal: plan.removal.clone(),
             check: plan.check.clone(),
             source: plan.source.clone(),
@@ -160,6 +163,7 @@ pub async fn show(Params(key): Params<OperationKey>) -> laravel::Result<Page> {
     let deb = plan.as_ref().and_then(|plan| plan.deb.clone());
     let dnf = plan.as_ref().and_then(|plan| plan.dnf.clone());
     let pacman = plan.as_ref().and_then(|plan| plan.pacman.clone());
+    let recipe = plan.as_ref().and_then(|plan| plan.recipe.clone());
     let removal = plan.as_ref().and_then(|plan| plan.removal.clone());
     let check = plan.as_ref().and_then(|plan| plan.check.clone());
     let source = plan.as_ref().and_then(|plan| plan.source.clone());
@@ -173,6 +177,7 @@ pub async fn show(Params(key): Params<OperationKey>) -> laravel::Result<Page> {
         .or_else(|| deb.as_ref().map(|plan| plan.installation_key.clone()))
         .or_else(|| dnf.as_ref().map(|plan| plan.installation_key.clone()))
         .or_else(|| pacman.as_ref().map(|plan| plan.installation_key.clone()))
+        .or_else(|| recipe.as_ref().map(|plan| plan.installation_key.clone()))
         .or_else(|| removal.as_ref().map(|plan| plan.installation_key.clone()))
         .or_else(|| check.as_ref().map(|plan| plan.installation_key.clone()));
 
@@ -207,6 +212,7 @@ pub async fn show(Params(key): Params<OperationKey>) -> laravel::Result<Page> {
         deb,
         dnf,
         pacman,
+        recipe,
         removal,
         check,
         source,

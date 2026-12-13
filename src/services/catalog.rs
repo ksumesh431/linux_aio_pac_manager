@@ -124,6 +124,104 @@ pub struct OfferRow {
     pub icon_url: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecipeRow {
+    pub recipe_key: String,
+    pub pkgbase: String,
+    pub version: String,
+    pub outputs: Vec<String>,
+    pub maintainer: String,
+    pub status: String,
+    pub snapshot_sha256: String,
+    pub snapshot_bytes: u64,
+    pub depends: Vec<String>,
+    pub source_key: String,
+    pub source_label: String,
+    pub source_revision: i64,
+    pub generation: String,
+}
+
+pub async fn visible_recipes(page: u64, per_page: u64) -> Result<Vec<RecipeRow>, laravel::Error> {
+    let offset = (page.saturating_sub(1)) * per_page;
+    let rows = db::query!(
+        "SELECT o.offer_key, o.native_id, o.version, o.metadata_json, o.generation, \
+         s.public_key AS source_key, s.label AS source_label, s.revision AS source_revision \
+         FROM offers o JOIN sources s ON s.id = o.source_id \
+         WHERE s.enabled = TRUE AND s.retired_at IS NULL AND o.generation = s.active_generation \
+         AND o.provider = 'aur' \
+         ORDER BY o.display_name ASC, o.offer_key ASC LIMIT {per_page} OFFSET {offset}"
+    )
+    .select()
+    .await?;
+    rows.iter().map(recipe_row).collect()
+}
+
+pub async fn visible_recipe(recipe_key: &str, generation: &str) -> Result<Option<RecipeRow>, laravel::Error> {
+    let rows = db::query!(
+        "SELECT o.offer_key, o.native_id, o.version, o.metadata_json, o.generation, \
+         s.public_key AS source_key, s.label AS source_label, s.revision AS source_revision \
+         FROM offers o JOIN sources s ON s.id = o.source_id \
+         WHERE o.offer_key = {recipe_key} AND o.generation = {generation} AND s.enabled = TRUE \
+         AND s.retired_at IS NULL AND o.generation = s.active_generation AND o.provider = 'aur' LIMIT 1"
+    )
+    .select()
+    .await?;
+    rows.first().map(recipe_row).transpose()
+}
+
+fn recipe_row(row: &laravel::db::Row) -> Result<RecipeRow, laravel::Error> {
+    let metadata: Value = serde_json::from_str(&row.try_get::<String>("metadata_json")?).unwrap_or_default();
+    Ok(RecipeRow {
+        recipe_key: row.try_get("offer_key")?,
+        pkgbase: row.try_get("native_id")?,
+        version: row.try_get("version")?,
+        outputs: metadata
+            .get("outputs")
+            .and_then(|value| value.as_array())
+            .map(|values| {
+                values
+                    .iter()
+                    .filter_map(|value| value.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        maintainer: metadata
+            .get("maintainer")
+            .and_then(|value| value.as_str())
+            .unwrap_or_default()
+            .to_owned(),
+        status: metadata
+            .get("status")
+            .and_then(|value| value.as_str())
+            .unwrap_or("active")
+            .to_owned(),
+        snapshot_sha256: metadata
+            .get("snapshot_sha256")
+            .and_then(|value| value.as_str())
+            .unwrap_or_default()
+            .to_owned(),
+        snapshot_bytes: metadata
+            .get("snapshot_bytes")
+            .and_then(|value| value.as_u64())
+            .unwrap_or(0),
+        depends: metadata
+            .get("depends")
+            .and_then(|value| value.as_array())
+            .map(|values| {
+                values
+                    .iter()
+                    .filter_map(|value| value.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        source_key: row.try_get("source_key")?,
+        source_label: row.try_get("source_label")?,
+        source_revision: row.try_get("source_revision")?,
+        generation: row.try_get("generation")?,
+    })
+}
+
 pub async fn plan_sync(intent: &crate::services::operations::Intent) -> Result<CatalogSyncPlan, SourceFailure> {
     let source_key = intent
         .source_key
@@ -159,6 +257,12 @@ pub async fn plan_sync(intent: &crate::services::operations::Intent) -> Result<C
             "Verify the signed Arch sync database against the pinned key".to_owned(),
             "Record the coherent rolling snapshot digest and exact package checksums".to_owned(),
             "Publish the offers as a complete invisible generation, then swap it atomically".to_owned(),
+        ]
+    } else if source.kind == sources::KIND_AUR {
+        vec![
+            "Fetch bounded AUR recipe metadata; no recipe is built or executed".to_owned(),
+            "Publish recipes as a complete invisible generation, then swap it atomically".to_owned(),
+            "Mark every recipe manual review only; AUR is never a pacman binary mirror".to_owned(),
         ]
     } else {
         vec![
@@ -196,6 +300,9 @@ pub async fn apply_sync(plan: &CatalogSyncPlan) -> Result<(), Failure> {
     }
     if source.kind == sources::KIND_PACMAN {
         return apply_pacman_sync(&source, plan).await;
+    }
+    if source.kind == sources::KIND_AUR {
+        return apply_aur_sync(&source, plan).await;
     }
     let verified = match sources::validate_remote(&definition).await {
         Ok(verified) => verified,
@@ -511,6 +618,110 @@ async fn apply_pacman_sync(source: &Source, plan: &CatalogSyncPlan) -> Result<()
             artifact_pin: entry.sha256.clone(),
             download_bytes: Some(entry.size),
             installed_bytes: Some(entry.installed_size),
+            metadata_json: metadata,
+            created_at: laravel::now(),
+        })
+        .await
+        {
+            let _ = delete_generation(source_id, &generation).await;
+            record_error(&plan.source_key, "offer_insert_failed").await;
+            return Err(Failure::Known(format!("database:{error}")));
+        }
+    }
+    let source_key = plan.source_key.clone();
+    let generation_for_update = generation.clone();
+    let revision = plan.source_revision;
+    let swapped = db::transaction(async |_| {
+        let updated = db::query!(
+            "UPDATE sources SET active_generation = {generation_for_update}, last_attempt_at = CURRENT_TIMESTAMP, \
+             last_success_at = CURRENT_TIMESTAMP, last_error_code = NULL, updated_at = CURRENT_TIMESTAMP \
+             WHERE public_key = {source_key} AND revision = {revision} AND enabled = TRUE AND retired_at IS NULL"
+        )
+        .update()
+        .await?;
+        if updated > 0 {
+            db::query!("UPDATE catalog_state SET revision = revision + 1, updated_at = CURRENT_TIMESTAMP WHERE id = 1")
+                .update()
+                .await?;
+            let generation = generation.clone();
+            db::query!("DELETE FROM offers WHERE source_id = {source_id} AND generation <> {generation}")
+                .update()
+                .await?;
+        }
+        Ok::<u64, laravel::Error>(updated)
+    })
+    .await
+    .map_err(|error| Failure::Known(format!("database:{error}")))?;
+    if swapped == 0 {
+        let _ = delete_generation(source_id, &generation).await;
+        record_error(&plan.source_key, "stale").await;
+        return Err(Failure::Known("stale".to_owned()));
+    }
+    Ok(())
+}
+
+async fn apply_aur_sync(source: &Source, plan: &CatalogSyncPlan) -> Result<(), Failure> {
+    use crate::services::packages::aur;
+    let definition = sources::normalize(&sources::definition_from_row(source))
+        .map_err(|error| Failure::Known(error.code.to_owned()))?;
+    let native = sources::aur_definition(&definition);
+    let index = match aur::sync_index(&native).await {
+        Ok(index) => index,
+        Err(error) => {
+            record_error(&plan.source_key, error.code).await;
+            return Err(Failure::Known(error.code.to_owned()));
+        }
+    };
+    let generation = generate_key();
+    let source_id = source.id;
+    for entry in &index.entries {
+        let metadata = json!({
+            "pkgbase": entry.pkgbase,
+            "version": entry.version,
+            "outputs": entry.outputs,
+            "snapshot_path": entry.snapshot_path,
+            "snapshot_sha256": entry.snapshot_sha256,
+            "snapshot_bytes": entry.snapshot_bytes,
+            "maintainer": entry.maintainer,
+            "status": entry.status,
+            "depends": entry.depends,
+            "makedepends": entry.makedepends,
+            "checkdepends": entry.checkdepends,
+            "metadata_digest": index.digest,
+            "source_revision": plan.source_revision,
+        })
+        .to_string();
+        let app_key = tuple_hash(&["single-v1", &plan.source_key, "aur", &entry.pkgbase, "x86_64"]);
+        let offer_key = tuple_hash(&[
+            "offer-v1",
+            &plan.source_key,
+            "aur",
+            &entry.pkgbase,
+            &entry.version,
+            &entry.snapshot_sha256,
+        ]);
+        if let Err(error) = create!(Offer {
+            source_id,
+            generation: generation.clone(),
+            offer_key,
+            app_key,
+            provider: "aur".to_owned(),
+            profile: "arch".to_owned(),
+            native_id: entry.pkgbase.clone(),
+            version: entry.version.clone(),
+            arch: "x86_64".to_owned(),
+            channel: "aur".to_owned(),
+            display_name: entry.pkgbase.clone(),
+            summary: if entry.maintainer.is_empty() {
+                Some(entry.status.clone())
+            } else {
+                Some(format!("{} · {}", entry.maintainer, entry.status))
+            },
+            aliases_json: "[]".to_owned(),
+            icon_digest: None,
+            artifact_pin: entry.snapshot_sha256.clone(),
+            download_bytes: Some(entry.snapshot_bytes),
+            installed_bytes: None,
             metadata_json: metadata,
             created_at: laravel::now(),
         })
@@ -990,6 +1201,7 @@ pub async fn visible_offers(page: u64, per_page: u64) -> Result<Vec<OfferRow>, l
          o.generation, o.download_bytes, s.public_key AS source_key, s.label AS source_label, s.revision AS source_revision \
          FROM offers o JOIN sources s ON s.id = o.source_id \
          WHERE s.enabled = TRUE AND s.retired_at IS NULL AND o.generation = s.active_generation \
+         AND o.provider <> 'aur' \
          ORDER BY o.display_name ASC, o.offer_key ASC LIMIT {per_page} OFFSET {offset}"
     )
     .select()
