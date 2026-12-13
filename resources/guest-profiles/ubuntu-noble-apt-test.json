@@ -1,0 +1,27 @@
+{
+    "schema": 1,
+    "id": "ubuntu-noble-apt-test",
+    "release": "24.04",
+    "aptSuite": "noble",
+    "hostArch": "x86_64",
+    "guestArch": "amd64",
+    "family": "ubuntu",
+    "managerVersionRange": ">=3.0,<4",
+    "baseReference": "docker.io/library/ubuntu@sha256:b7521181b30c566b297c6b60a0a59124213353c05552c67c76285ffef2866486",
+    "baseSha256": "b7521181b30c566b297c6b60a0a59124213353c05552c67c76285ffef2866486",
+    "publisherPolicyId": "docker-official",
+    "baseDownloadBytes": 169000000,
+    "expectedOsId": "ubuntu",
+    "supportedRepoKinds": ["apt"],
+    "defaultSources": [],
+    "nativeKeyIds": ["ubuntu-archive"],
+    "nativeKeyFingerprints": [
+        "790BC7277767219C42C86F933B4FE6ACC0B21F32",
+        "843938DF228D22F7B3742BC0D94AA3F0EFE21092",
+        "F6ECB3762474EDA9D21B7022871920D1991BC93C"
+    ],
+    "resolverProtocolVersion": 1,
+    "guiFeatures": ["gtk3", "qt5", "wayland", "x11"],
+    "testImageReference": "localhost/aio-ubuntu-apt-test:dev",
+    "verifiedTestImageDigest": "sha256:89c3d4d35c482b8cfd9f15e13523da2da6dea481aa8bdde3634a6356ce97297e"
+}

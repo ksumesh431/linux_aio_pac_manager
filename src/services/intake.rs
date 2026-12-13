@@ -260,20 +260,22 @@ fn stage_one(root: &Path, path: &Path) -> Preview {
             crate::services::packages::apt::inspect_payload(&target).map(|payload| (package, payload))
         }) {
             Ok((package, payload)) => {
-                let target_id = crate::services::packages::apt::target_id();
-                let compatible = package.architecture == "all"
-                    || package.architecture == crate::services::packages::apt::profile().guest_arch;
+                let targets: Vec<String> = crate::services::packages::apt::profiles()
+                    .into_iter()
+                    .filter(|profile| package.architecture == "all" || package.architecture == profile.guest_arch)
+                    .map(crate::services::packages::apt::target_id_for)
+                    .collect();
                 let entry = payload.entry_command.is_some()
                     || payload
                         .files
                         .iter()
                         .any(|path| path == &format!("usr/bin/{}", package.package));
-                if !compatible {
+                if targets.is_empty() {
                     (
                         false,
                         Some("incompatible_arch"),
                         format!(
-                            "{} {} is built for {}, not the {target_id} target.",
+                            "{} {} is built for {}, which no pinned Debian or Ubuntu target supports.",
                             package.package, package.version, package.architecture
                         ),
                     )
@@ -283,13 +285,22 @@ fn stage_one(root: &Path, path: &Path) -> Preview {
                         Some("no_entrypoint"),
                         "The Debian package has no desktop entry or package executable.".to_owned(),
                     )
+                } else if targets.len() > 1 {
+                    (
+                        true,
+                        None,
+                        format!(
+                            "{} {} ({}) is ready to review for {} or {}. Choose a target in review; nothing has run yet.",
+                            package.package, package.version, package.architecture, targets[0], targets[1]
+                        ),
+                    )
                 } else {
                     (
                         true,
                         None,
                         format!(
-                            "Debian {} {} ({}) is ready to review for {target_id}. Nothing has run yet.",
-                            package.package, package.version, package.architecture
+                            "{} {} ({}) is ready to review for {}. Nothing has run yet.",
+                            package.package, package.version, package.architecture, targets[0]
                         ),
                     )
                 }

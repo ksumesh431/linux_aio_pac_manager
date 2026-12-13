@@ -18,7 +18,9 @@ pub const GUEST_UID: u32 = 1000;
 pub const GUEST_HOME: &str = "/home/ubuntu";
 const PROFILE_JSON: &str = include_str!("../../../resources/guest-profiles/ubuntu-24.04-gui-test.json");
 const DEBIAN_PROFILE_JSON: &str = include_str!("../../../resources/guest-profiles/debian-trixie-apt-test.json");
+const UBUNTU_APT_PROFILE_JSON: &str = include_str!("../../../resources/guest-profiles/ubuntu-noble-apt-test.json");
 pub const PROFILE_DEBIAN: &str = "debian-trixie-apt-test";
+pub const PROFILE_UBUNTU_APT: &str = "ubuntu-noble-apt-test";
 const LABEL_PREFIX: &str = "io.aiopac";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -27,6 +29,8 @@ pub struct GuestProfile {
     pub schema: u32,
     pub id: String,
     pub release: String,
+    #[serde(default)]
+    pub apt_suite: Option<String>,
     pub host_arch: String,
     pub guest_arch: String,
     pub family: String,
@@ -51,6 +55,9 @@ static UBUNTU_PROFILE: LazyLock<GuestProfile> =
     LazyLock::new(|| serde_json::from_str(PROFILE_JSON).expect("the pinned guest profile is valid JSON"));
 static DEBIAN_PROFILE: LazyLock<GuestProfile> =
     LazyLock::new(|| serde_json::from_str(DEBIAN_PROFILE_JSON).expect("the pinned Debian guest profile is valid JSON"));
+static UBUNTU_APT_PROFILE: LazyLock<GuestProfile> = LazyLock::new(|| {
+    serde_json::from_str(UBUNTU_APT_PROFILE_JSON).expect("the pinned Ubuntu guest profile is valid JSON")
+});
 
 pub fn profile() -> &'static GuestProfile {
     &UBUNTU_PROFILE
@@ -60,16 +67,28 @@ pub fn debian_profile() -> &'static GuestProfile {
     &DEBIAN_PROFILE
 }
 
+/// The two profiles that publish an APT package database, in stable order.
+#[must_use]
+pub fn apt_profiles() -> [&'static GuestProfile; 2] {
+    [&DEBIAN_PROFILE, &UBUNTU_APT_PROFILE]
+}
+
+/// Resolve one APT family token to its pinned profile.
+#[must_use]
+pub fn apt_profile(family: &str) -> Option<&'static GuestProfile> {
+    apt_profiles().into_iter().find(|profile| profile.family == family)
+}
+
 #[must_use]
 pub fn profile_by_id(id: &str) -> Option<&'static GuestProfile> {
-    [&*UBUNTU_PROFILE, &*DEBIAN_PROFILE]
+    [&*UBUNTU_PROFILE, &*DEBIAN_PROFILE, &*UBUNTU_APT_PROFILE]
         .into_iter()
         .find(|profile| profile.id == id)
 }
 
 #[must_use]
 pub fn profile_by_digest(digest: &str) -> Option<&'static GuestProfile> {
-    [&*UBUNTU_PROFILE, &*DEBIAN_PROFILE]
+    [&*UBUNTU_PROFILE, &*DEBIAN_PROFILE, &*UBUNTU_APT_PROFILE]
         .into_iter()
         .find(|profile| profile_digest_for(profile) == digest)
 }
@@ -78,6 +97,8 @@ pub fn profile_by_digest(digest: &str) -> Option<&'static GuestProfile> {
 pub fn profile_manifest(profile: &GuestProfile) -> &'static str {
     if profile.id == DEBIAN_PROFILE.id {
         DEBIAN_PROFILE_JSON
+    } else if profile.id == UBUNTU_APT_PROFILE.id {
+        UBUNTU_APT_PROFILE_JSON
     } else {
         PROFILE_JSON
     }
@@ -517,6 +538,8 @@ pub async fn create_installer_with(
         "--name".to_owned(),
         name.clone(),
         "--pull=never".to_owned(),
+        "--user".to_owned(),
+        "0:0".to_owned(),
         if host_network {
             "--network=host".to_owned()
         } else {

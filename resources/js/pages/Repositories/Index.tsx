@@ -38,7 +38,9 @@ const fieldClass =
 
 function SourceFields({ definition }: { definition?: SourceDefinition }) {
     const [kind, setKind] = useState(definition?.kind ?? 'portable');
+    const [aptProfile, setAptProfile] = useState(definition?.kind === 'apt' ? definition.profile : 'debian');
     const isApt = kind === 'apt';
+    const isUbuntu = aptProfile === 'ubuntu';
     return (
         <div className="grid gap-3 sm:grid-cols-2">
             <label className="text-sm">
@@ -50,7 +52,7 @@ function SourceFields({ definition }: { definition?: SourceDefinition }) {
                     className={fieldClass}
                 >
                     <option value="portable">Portable source</option>
-                    <option value="apt">Debian APT source</option>
+                    <option value="apt">APT source (Debian or Ubuntu)</option>
                 </select>
             </label>
             <label className="text-sm">
@@ -64,19 +66,36 @@ function SourceFields({ definition }: { definition?: SourceDefinition }) {
                 />
             </label>
             <label className="text-sm sm:col-span-2">
-                {isApt ? 'HTTPS Debian mirror' : 'Base URL'}
+                {isApt ? (isUbuntu ? 'HTTPS Ubuntu archive' : 'HTTPS Debian mirror') : 'Base URL'}
                 <input
                     name="base_url"
                     type="url"
                     defaultValue={definition?.base_url ?? ''}
                     required
-                    placeholder={isApt ? 'https://deb.debian.org/debian/' : 'https://example.com/portable/'}
+                    placeholder={
+                        isApt
+                            ? isUbuntu
+                                ? 'https://archive.ubuntu.com/ubuntu/'
+                                : 'https://deb.debian.org/debian/'
+                            : 'https://example.com/portable/'
+                    }
                     className={fieldClass}
                 />
             </label>
             {isApt ? (
                 <>
-                    <input type="hidden" name="profile" value="debian" />
+                    <label className="text-sm">
+                        APT profile
+                        <select
+                            name="profile"
+                            value={aptProfile}
+                            onChange={(event) => setAptProfile(event.target.value)}
+                            className={fieldClass}
+                        >
+                            <option value="debian">Debian · trixie (amd64)</option>
+                            <option value="ubuntu">Ubuntu · 24.04 noble (amd64)</option>
+                        </select>
+                    </label>
                     <label className="text-sm">
                         Key trust
                         <select
@@ -84,15 +103,22 @@ function SourceFields({ definition }: { definition?: SourceDefinition }) {
                             defaultValue={definition?.verification.scheme === 'pinned' ? 'pinned' : 'profile'}
                             className={fieldClass}
                         >
-                            <option value="profile">Debian archive key (pinned fingerprint)</option>
+                            <option value="profile">Pinned archive key (profile fingerprint)</option>
                             <option value="pinned">Explicitly pinned source key</option>
                         </select>
                     </label>
                     <label className="text-sm">
                         Key ID
                         <input
+                            key={`key-${aptProfile}`}
                             name="key_id"
-                            defaultValue={definition?.verification.key_id ?? 'debian-archive'}
+                            defaultValue={
+                                definition?.kind === 'apt' && definition.profile === aptProfile
+                                    ? definition.verification.key_id
+                                    : isUbuntu
+                                      ? 'ubuntu-archive'
+                                      : 'debian-archive'
+                            }
                             required
                             maxLength={128}
                             className={fieldClass}
@@ -101,8 +127,15 @@ function SourceFields({ definition }: { definition?: SourceDefinition }) {
                     <label className="text-sm">
                         Suite
                         <input
+                            key={`suite-${aptProfile}`}
                             name="suite"
-                            defaultValue={definition?.options.suite ?? 'trixie'}
+                            defaultValue={
+                                definition?.kind === 'apt' && definition.profile === aptProfile
+                                    ? definition.options.suite
+                                    : isUbuntu
+                                      ? 'noble'
+                                      : 'trixie'
+                            }
                             required
                             maxLength={64}
                             className={fieldClass}
@@ -131,7 +164,7 @@ function SourceFields({ definition }: { definition?: SourceDefinition }) {
                         />
                     </label>
                     <label className="text-sm sm:col-span-2">
-                        Debian archive public key (armored)
+                        Archive public key (armored)
                         <textarea
                             name="public_key"
                             defaultValue={definition?.verification.public_key ?? ''}

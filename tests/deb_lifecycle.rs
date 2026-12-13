@@ -44,11 +44,19 @@ async fn a_local_deb_moves_through_plan_apply_launch_check_and_remove(_app: Appl
         source_name: Some("desk-clock_1.2.3-1_amd64.deb".to_owned()),
         source_sha256: Some(digest.clone()),
         installation_key: Some(installation_key.clone()),
+        target: Some(format!(
+            "debian:trixie:amd64@sha256:{}",
+            app::services::packages::apt::profile_digest()
+        )),
         ..Intent::default()
     };
-    let plan = installations::plan_deb_install(&paths, &operation, &intent)
+    let plan = match installations::plan_deb_install(&paths, &operation, &intent)
         .await
-        .expect("the local Debian plan builds");
+        .expect("the local Debian plan builds")
+    {
+        installations::DebPlanOutcome::Ready(plan) => *plan,
+        installations::DebPlanOutcome::Choice { .. } => panic!("the Debian target was explicit"),
+    };
     assert_eq!(plan.target_id, "debian:trixie:amd64");
     assert_eq!(plan.native_id, "desk-clock");
     assert_eq!(plan.version, "1:1.2.3-1");
@@ -233,9 +241,25 @@ async fn a_deb_intake_operation_reaches_review_and_removes_through_the_queue(_ap
         .map_err(|error| laravel::Error::msg(error.to_string()))?;
     operations::run_until_idle(&provider, 8).await.unwrap();
     let planned = operation(&submitted.public_key).await;
+    assert_eq!(planned.state, operations::STATE_AWAITING_CHOICE);
+    let choices: serde_json::Value = serde_json::from_str(planned.plan_json.as_deref().unwrap()).unwrap();
+    let choices = choices["choices"].as_array().unwrap();
+    assert_eq!(choices.len(), 2);
+    let ubuntu = choices
+        .iter()
+        .filter_map(|choice| choice.as_str())
+        .find(|choice| choice.starts_with("ubuntu:noble:amd64@sha256:"))
+        .expect("the Ubuntu target is offered");
+    operations::choose(&planned.public_key, planned.revision, ubuntu)
+        .await
+        .map_err(|error| laravel::Error::msg(error.to_string()))?;
+    operations::run_until_idle(&provider, 8).await.unwrap();
+    let planned = operation(&submitted.public_key).await;
     assert_eq!(planned.state, operations::STATE_AWAITING_REVIEW);
     let plan: serde_json::Value = serde_json::from_str(planned.plan_json.as_deref().unwrap()).unwrap();
-    assert_eq!(plan["deb"]["targetId"], "debian:trixie:amd64");
+    assert_eq!(plan["deb"]["targetId"], "ubuntu:noble:amd64");
+    assert_eq!(plan["deb"]["profile"], "ubuntu-noble-apt-test");
+    assert_eq!(plan["deb"]["targetRevision"], ubuntu);
     assert_eq!(plan["deb"]["nativeId"], "desk-clock");
     operations::confirm(
         &planned.public_key,
@@ -254,6 +278,8 @@ async fn a_deb_intake_operation_reaches_review_and_removes_through_the_queue(_ap
         .await?
         .unwrap();
     assert_eq!(row.state, "installed");
+    assert_eq!(row.profile, "ubuntu-noble-apt-test");
+    assert_eq!(row.channel, "ubuntu:noble:amd64");
 
     let remove_intent = Intent {
         marker: "remove".to_owned(),

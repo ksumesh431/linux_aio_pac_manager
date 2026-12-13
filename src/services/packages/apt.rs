@@ -6,7 +6,6 @@
 use std::collections::BTreeMap;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
@@ -20,7 +19,9 @@ use crate::services::library::sha256_hex;
 
 pub const KIND_APT: &str = "apt";
 pub const PROFILE_DEBIAN: &str = "debian";
-pub const PROFILE_DEBIAN_RELEASE: &str = "trixie";
+pub const PROFILE_UBUNTU: &str = "ubuntu";
+pub const PROFILE_DEBIAN_SUITE: &str = "trixie";
+pub const PROFILE_UBUNTU_SUITE: &str = "noble";
 pub const BASE_REFERENCE: &str =
     "docker.io/library/debian@sha256:ab3b3c8c5159eebfca4376430132d53c4d425f869c765ecbe47177a030da575d";
 pub const SUPPORTED_ARCHES: &[&str] = &["amd64", "all"];
@@ -35,8 +36,6 @@ const MAX_INDEX_BYTES: usize = 512 * 1024 * 1024;
 const INRELEASE_BEGIN: &str = "-----BEGIN PGP SIGNED MESSAGE-----";
 const SIGNATURE_BEGIN: &str = "-----BEGIN PGP SIGNATURE-----";
 const KEY_ARMOR_BEGIN: &str = "-----BEGIN PGP PUBLIC KEY BLOCK-----";
-
-const DEBIAN_PROFILE_JSON: &str = include_str!("../../../resources/guest-profiles/debian-trixie-apt-test.json");
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AptError {
@@ -404,6 +403,7 @@ pub struct AptVerification {
 pub struct NormalizedAptSource {
     pub label: String,
     pub enabled: bool,
+    pub profile: String,
     pub base_url: String,
     pub suite: String,
     pub components: Vec<String>,
@@ -412,6 +412,7 @@ pub struct NormalizedAptSource {
     pub public_key: String,
     pub fingerprint: String,
     pub endpoint_key: String,
+    pub cache_key: String,
     pub config_json: String,
     pub verification_json: String,
     pub deb822: String,
@@ -420,13 +421,41 @@ pub struct NormalizedAptSource {
     pub scheme: String,
 }
 
+/// A profile-scoped cache identity: the same URL, suite and components in two
+/// profiles never share cached index state.
+#[must_use]
+pub fn cache_key_for(
+    profile: &crate::services::packages::guest::GuestProfile,
+    base_url: &str,
+    suite: &str,
+    components: &[String],
+    architectures: &[String],
+) -> String {
+    sha256_hex(
+        format!(
+            "apt-cache-v1\0{}\0{}\0{base_url}\0{suite}\0{}\0{}",
+            profile.family,
+            profile_digest_for(profile),
+            components.join(","),
+            architectures.join(",")
+        )
+        .as_bytes(),
+    )
+}
+
 pub fn normalize(definition: &AptDefinition) -> Result<NormalizedAptSource, AptError> {
-    if definition.kind != KIND_APT || definition.profile != PROFILE_DEBIAN {
+    if definition.kind != KIND_APT {
         return Err(AptError::new(
             "unsupported_source",
-            "only the Debian apt profile is supported here",
+            "only APT sources are supported here",
         ));
     }
+    let profile = profile_for(&definition.profile).ok_or_else(|| {
+        AptError::new(
+            "unsupported_source",
+            "only the pinned Debian and Ubuntu apt profiles are supported here",
+        )
+    })?;
     let label = definition.label.trim();
     if label.is_empty() || label.len() > 96 || label.chars().any(char::is_control) {
         return Err(AptError::new("invalid_label", "the source label is invalid"));
@@ -443,10 +472,14 @@ pub fn normalize(definition: &AptDefinition) -> Result<NormalizedAptSource, AptE
     if suite.is_empty() || suite.len() > 64 || suite.contains('/') || suite.chars().any(char::is_control) {
         return Err(AptError::new("invalid_suite", "the Debian suite is invalid"));
     }
-    if suite != PROFILE_DEBIAN_RELEASE {
+    if suite != suite_for(profile) {
         return Err(AptError::new(
             "wrong_suite",
-            "only the pinned Debian release can be planned by this profile",
+            format!(
+                "the pinned {} release uses suite {}",
+                profile.family,
+                suite_for(profile)
+            ),
         ));
     }
     let mut components = definition.options.components.clone();
@@ -474,25 +507,30 @@ pub fn normalize(definition: &AptDefinition) -> Result<NormalizedAptSource, AptE
             "the Debian architectures are invalid",
         ));
     }
+    let key_id = definition.verification.key_id.trim().to_owned();
     match definition.verification.scheme.as_str() {
-        "profile" if definition.verification.key_id == "debian-archive" => {}
-        "pinned" if !definition.verification.key_id.trim().is_empty() => {}
+        "profile" if profile.native_key_ids.iter().any(|known| known == &key_id) => {}
+        "pinned" if !key_id.is_empty() => {}
         _ => {
             return Err(AptError::new(
                 "unsupported_verification",
-                "use the Debian archive key or an explicitly pinned key",
+                format!("use the {} archive key or an explicitly pinned key", profile.family),
             ));
         }
     }
+    if key_id.is_empty()
+        || key_id.len() > 64
+        || !key_id
+            .chars()
+            .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || matches!(ch, '-' | '_' | '.'))
+    {
+        return Err(AptError::new("invalid_key", "the signing key id is invalid"));
+    }
     let public_key = definition.verification.public_key.trim();
     if public_key.is_empty() || public_key.len() > 1024 * 1024 {
-        return Err(AptError::new(
-            "invalid_key",
-            "the Debian signing key is missing or too large",
-        ));
+        return Err(AptError::new("invalid_key", "the signing key is missing or too large"));
     }
     let fingerprint = sha256_hex(public_key.as_bytes());
-    let key_id = definition.verification.key_id.trim().to_owned();
     let trust = if definition.verification.scheme == "profile" {
         "profile"
     } else {
@@ -503,16 +541,19 @@ pub fn normalize(definition: &AptDefinition) -> Result<NormalizedAptSource, AptE
     } else {
         format!("{}/", definition.base_url)
     };
+    let profile_token = definition.profile.clone();
     let endpoint_key = sha256_hex(
         format!(
-            "source-v1\0{KIND_APT}\0{PROFILE_DEBIAN}\0{base_url}\0{suite}\0{}\0{}",
+            "source-v1\0{KIND_APT}\0{profile_token}\0{base_url}\0{suite}\0{}\0{}",
             components.join(","),
             architectures.join(",")
         )
         .as_bytes(),
     );
+    let cache_key = cache_key_for(profile, &base_url, suite, &components, &architectures);
     let config_json = serde_json::to_string(&serde_json::json!({
         "schema": 1,
+        "profile": profile_token,
         "base_url": base_url,
         "options": {
             "suite": suite,
@@ -529,25 +570,27 @@ pub fn normalize(definition: &AptDefinition) -> Result<NormalizedAptSource, AptE
     }))
     .map_err(|error| AptError::new("invalid_definition", error.to_string()))?;
     let deb822 = format!(
-        "Types: deb\nURIs: {base_url}\nSuites: {suite}\nComponents: {}\nArchitectures: {}\nSigned-By: /home/ubuntu/.config/aio/apt/keyrings/{key_id}.asc\n",
+        "Types: deb\nURIs: {base_url}\nSuites: {suite}\nComponents: {}\nArchitectures: {}\nSigned-By: /home/ubuntu/aio/keyrings/{key_id}.asc\n",
         components.join(" "),
         architectures.join(" ")
     );
     Ok(NormalizedAptSource {
         label: label.to_owned(),
         enabled: definition.enabled,
+        profile: profile_token,
         base_url,
         suite: suite.to_owned(),
         components,
         architectures,
-        key_id,
+        key_id: key_id.clone(),
         public_key: public_key.to_owned(),
         fingerprint,
         endpoint_key,
+        cache_key,
         config_json,
         verification_json,
         deb822,
-        key_path: "/home/ubuntu/.config/aio/apt/keyrings/debian-archive.asc".to_owned(),
+        key_path: format!("/home/ubuntu/aio/keyrings/{key_id}.asc"),
         trust: trust.to_owned(),
         scheme: definition.verification.scheme.clone(),
     })
@@ -683,49 +726,39 @@ pub fn inspect_payload(path: &Path) -> Result<DebPayload, AptError> {
 
 pub type SourceDefinition = AptDefinition;
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct DebianProfile {
-    pub schema: u32,
-    pub id: String,
-    pub release: String,
-    pub host_arch: String,
-    pub guest_arch: String,
-    pub family: String,
-    pub manager_version_range: String,
-    pub base_reference: String,
-    pub base_sha256: String,
-    pub publisher_policy_id: String,
-    pub base_download_bytes: u64,
-    pub expected_os_id: String,
-    pub supported_repo_kinds: Vec<String>,
-    pub default_sources: Vec<String>,
-    pub native_key_ids: Vec<String>,
-    pub native_key_fingerprints: Vec<String>,
-    pub resolver_protocol_version: u32,
-    pub gui_features: Vec<String>,
-    pub test_image_reference: String,
-    pub verified_test_image_digest: String,
+/// The pinned APT profiles in stable order: Debian first, Ubuntu second.
+#[must_use]
+pub fn profiles() -> [&'static crate::services::packages::guest::GuestProfile; 2] {
+    crate::services::packages::guest::apt_profiles()
 }
 
-static DEBIAN_PROFILE: LazyLock<(DebianProfile, String)> = LazyLock::new(|| {
-    let profile: DebianProfile =
-        serde_json::from_str(DEBIAN_PROFILE_JSON).expect("the pinned Debian profile is valid JSON");
-    let digest = crate::services::library::sha256_hex(DEBIAN_PROFILE_JSON.as_bytes());
-    (profile, digest)
-});
-
+/// Resolve one source profile token (`debian` or `ubuntu`) to its pinned profile.
 #[must_use]
-pub fn profile() -> &'static DebianProfile {
-    &DEBIAN_PROFILE.0
+pub fn profile_for(family: &str) -> Option<&'static crate::services::packages::guest::GuestProfile> {
+    crate::services::packages::guest::apt_profile(family)
 }
 
 #[must_use]
-pub fn profile_digest() -> &'static str {
-    &DEBIAN_PROFILE.1
+pub fn profile() -> &'static crate::services::packages::guest::GuestProfile {
+    profiles()[0]
 }
 
-/// The one explicit Debian target this build can plan against.
+#[must_use]
+pub fn profile_digest() -> String {
+    crate::services::packages::guest::profile_digest_for(profile())
+}
+
+#[must_use]
+pub fn profile_digest_for(profile: &crate::services::packages::guest::GuestProfile) -> String {
+    crate::services::packages::guest::profile_digest_for(profile)
+}
+
+#[must_use]
+pub fn suite_for(profile: &crate::services::packages::guest::GuestProfile) -> &str {
+    profile.apt_suite.as_deref().unwrap_or_default()
+}
+
+/// The explicit target this build can plan for one profile.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct DebianTarget {
@@ -744,34 +777,70 @@ pub struct DebianTarget {
     pub architectures: Vec<String>,
 }
 
-#[must_use]
-pub fn target(source: &NormalizedAptSource) -> DebianTarget {
-    let profile = profile();
-    DebianTarget {
-        id: format!("debian:{}:{}", profile.release, profile.guest_arch),
-        family: "debian".to_owned(),
-        release: profile.release.clone(),
-        suite: source.suite.clone(),
-        guest_arch: profile.guest_arch.clone(),
-        profile: profile.id.clone(),
-        profile_digest: profile_digest().to_owned(),
-        base_reference: profile.base_reference.clone(),
-        base_sha256: profile.base_sha256.clone(),
-        test_image_reference: profile.test_image_reference.clone(),
-        test_image_digest: profile.verified_test_image_digest.clone(),
-        components: source.components.clone(),
-        architectures: source.architectures.clone(),
+impl DebianTarget {
+    /// A target identity that changes when the profile manifest changes, so a
+    /// reviewed plan and a user's target choice cannot outlive the profile.
+    #[must_use]
+    pub fn revision(&self) -> String {
+        format!("{}@sha256:{}", self.id, self.profile_digest)
     }
 }
 
 #[must_use]
+pub fn target_from_parts(
+    profile: &crate::services::packages::guest::GuestProfile,
+    suite: &str,
+    components: &[String],
+    architectures: &[String],
+) -> DebianTarget {
+    DebianTarget {
+        id: target_id_for(profile),
+        family: profile.family.clone(),
+        release: profile.release.clone(),
+        suite: suite.to_owned(),
+        guest_arch: profile.guest_arch.clone(),
+        profile: profile.id.clone(),
+        profile_digest: profile_digest_for(profile),
+        base_reference: profile.base_reference.clone(),
+        base_sha256: profile.base_sha256.clone(),
+        test_image_reference: profile.test_image_reference.clone(),
+        test_image_digest: profile.verified_test_image_digest.clone(),
+        components: components.to_vec(),
+        architectures: architectures.to_vec(),
+    }
+}
+
+#[must_use]
+pub fn target_for(
+    profile: &crate::services::packages::guest::GuestProfile,
+    source: &NormalizedAptSource,
+) -> DebianTarget {
+    target_from_parts(profile, &source.suite, &source.components, &source.architectures)
+}
+
+#[must_use]
+pub fn target(source: &NormalizedAptSource) -> DebianTarget {
+    target_for(profile_for(&source.profile).unwrap_or_else(profile), source)
+}
+
+#[must_use]
+pub fn target_id_for(profile: &crate::services::packages::guest::GuestProfile) -> String {
+    format!("{}:{}:{}", profile.family, suite_for(profile), profile.guest_arch)
+}
+
+#[must_use]
 pub fn target_id() -> String {
-    format!("debian:{}:{}", profile().release, profile().guest_arch)
+    target_id_for(profile())
 }
 
 #[must_use]
 pub fn profile_trusts(fingerprint: &str) -> bool {
-    profile()
+    profile_trusts_for(profile(), fingerprint)
+}
+
+#[must_use]
+pub fn profile_trusts_for(profile: &crate::services::packages::guest::GuestProfile, fingerprint: &str) -> bool {
+    profile
         .native_key_fingerprints
         .iter()
         .any(|known| known.eq_ignore_ascii_case(fingerprint))
@@ -853,11 +922,15 @@ fn crc24(bytes: &[u8]) -> u32 {
     crc & 0xFF_FFFF
 }
 
-/// Verify one clearsigned `InRelease` with the pinned Debian profile key and
+/// Verify one clearsigned `InRelease` with a pinned profile's trusted keys and
 /// return the signed release metadata.
-pub async fn verify_inrelease(public_key: &str, bytes: &[u8], scratch: &Path) -> Result<VerifiedRelease, AptError> {
-    let trusted: Vec<String> = profile().native_key_fingerprints.clone();
-    verify_inrelease_trusted(public_key, bytes, scratch, &trusted).await
+pub async fn verify_inrelease(
+    profile: &crate::services::packages::guest::GuestProfile,
+    public_key: &str,
+    bytes: &[u8],
+    scratch: &Path,
+) -> Result<VerifiedRelease, AptError> {
+    verify_inrelease_trusted(public_key, bytes, scratch, &profile.native_key_fingerprints).await
 }
 
 /// The same verification with an explicit trust list, for the local fixture.
@@ -934,7 +1007,7 @@ async fn verify_inrelease_optional(
     {
         return Err(AptError::new(
             "untrusted_key",
-            "the release is signed by a key outside the Debian profile",
+            "the release is signed by a key outside the pinned profile",
         ));
     }
     let signed_text = text
@@ -1016,10 +1089,12 @@ pub fn parse_release(text: &str) -> Result<VerifiedRelease, AptError> {
 
 /// Check that a signed release describes the requested suite and architecture.
 pub fn verify_release_scope(release: &VerifiedRelease, source: &NormalizedAptSource) -> Result<(), AptError> {
-    if release.codename != source.suite || release.codename != PROFILE_DEBIAN_RELEASE {
+    let profile = profile_for(&source.profile)
+        .ok_or_else(|| AptError::new("unsupported_source", "the APT profile is no longer pinned"))?;
+    if release.codename != source.suite || release.codename != suite_for(profile) {
         return Err(AptError::new(
             "wrong_suite",
-            "the signed release codename does not match the pinned Debian suite",
+            "the signed release codename does not match the pinned suite",
         ));
     }
     if !release.architectures.is_empty()
@@ -1090,6 +1165,7 @@ pub fn verify_artifact(offer: &AptOffer, bytes: &[u8]) -> Result<(), AptError> {
 
 /// Fetch and verify the full signed chain for a source's configured scope.
 pub async fn sync_offers_parts(
+    family: &str,
     base_url: &str,
     suite: &str,
     components: &[String],
@@ -1097,19 +1173,22 @@ pub async fn sync_offers_parts(
     public_key: &str,
     scheme: &str,
 ) -> Result<Vec<AptOffer>, AptError> {
-    let scratch = scratch_dir().join(format!("sync-{}", std::process::id()));
+    let profile = profile_for(family)
+        .ok_or_else(|| AptError::new("unsupported_source", "the APT profile is no longer pinned"))?;
+    let cache_key = cache_key_for(profile, base_url, suite, components, architectures);
+    let scratch = scratch_dir().join(format!("sync-{}", &cache_key[..16]));
     std::fs::create_dir_all(&scratch).map_err(|error| AptError::new("storage_failed", error.to_string()))?;
     let result = async {
         let inrelease = fetch_bytes(&format!("{base_url}dists/{suite}/InRelease")).await?;
         let release = if scheme == "pinned" {
             verify_inrelease_pinned(public_key, &inrelease, &scratch).await?
         } else {
-            verify_inrelease(public_key, &inrelease, &scratch).await?
+            verify_inrelease(profile, public_key, &inrelease, &scratch).await?
         };
-        if release.codename != suite || release.codename != PROFILE_DEBIAN_RELEASE {
+        if release.codename != suite || release.codename != suite_for(profile) {
             return Err(AptError::new(
                 "wrong_suite",
-                "the signed release is not the pinned Debian suite",
+                "the signed release is not the pinned suite",
             ));
         }
         if !release.architectures.is_empty() && !architectures.iter().any(|arch| release.architectures.contains(arch)) {
@@ -1159,6 +1238,7 @@ pub async fn sync_offers_parts(
 
 /// Fetch and verify just the signed suite for a source change.
 pub async fn verify_source(
+    family: &str,
     base_url: &str,
     suite: &str,
     components: &[String],
@@ -1166,18 +1246,21 @@ pub async fn verify_source(
     public_key: &str,
     scheme: &str,
 ) -> Result<VerifiedRelease, AptError> {
-    let scratch = scratch_dir().join(format!("verify-{}", std::process::id()));
+    let profile = profile_for(family)
+        .ok_or_else(|| AptError::new("unsupported_source", "the APT profile is no longer pinned"))?;
+    let cache_key = cache_key_for(profile, base_url, suite, components, architectures);
+    let scratch = scratch_dir().join(format!("verify-{}", &cache_key[..16]));
     let inrelease = fetch_bytes(&format!("{base_url}dists/{suite}/InRelease")).await?;
     let release = if scheme == "pinned" {
         verify_inrelease_pinned(public_key, &inrelease, &scratch).await?
     } else {
-        verify_inrelease(public_key, &inrelease, &scratch).await?
+        verify_inrelease(profile, public_key, &inrelease, &scratch).await?
     };
     let _ = std::fs::remove_dir_all(&scratch);
-    if release.codename != suite || release.codename != PROFILE_DEBIAN_RELEASE {
+    if release.codename != suite || release.codename != suite_for(profile) {
         return Err(AptError::new(
             "wrong_suite",
-            "the signed release codename does not match the pinned Debian suite",
+            "the signed release codename does not match the pinned suite",
         ));
     }
     if !release.architectures.is_empty() && !architectures.iter().any(|arch| release.architectures.contains(arch)) {
@@ -1203,8 +1286,10 @@ pub async fn verify_source(
 /// offers bound to the verified release.
 pub async fn sync_offers(source: &NormalizedAptSource, scratch: &Path) -> Result<Vec<AptOffer>, AptError> {
     std::fs::create_dir_all(scratch).map_err(|error| AptError::new("storage_failed", error.to_string()))?;
+    let profile = profile_for(&source.profile)
+        .ok_or_else(|| AptError::new("unsupported_source", "the APT profile is no longer pinned"))?;
     let inrelease = fetch_bytes(&format!("{}dists/{}/InRelease", source.base_url, source.suite)).await?;
-    let release = verify_inrelease(&source.public_key, &inrelease, scratch).await?;
+    let release = verify_inrelease(profile, &source.public_key, &inrelease, scratch).await?;
     verify_release_scope(&release, source)?;
     let mut offers = Vec::new();
     for component in &source.components {
@@ -1436,12 +1521,20 @@ fn apt_options() -> Vec<String> {
 }
 
 /// Write the scoped deb822 source, its key and private APT state for one guest.
-pub fn prepare_scratch(scratch: &Path, deb822: &str, public_key: &str) -> Result<(), AptError> {
+pub fn prepare_scratch(scratch: &Path, deb822: &str, public_key: &str, key_id: &str) -> Result<(), AptError> {
+    if key_id.is_empty()
+        || key_id.len() > 64
+        || !key_id
+            .chars()
+            .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || matches!(ch, '-' | '_' | '.'))
+    {
+        return Err(AptError::new("invalid_key", "the signing key id is invalid"));
+    }
     for path in ["keyrings", "sources", "lists/partial", "cache/archives/partial"] {
         std::fs::create_dir_all(scratch.join(path))
             .map_err(|error| AptError::new("storage_failed", error.to_string()))?;
     }
-    std::fs::write(scratch.join("keyrings/debian-archive.asc"), public_key)
+    std::fs::write(scratch.join("keyrings").join(format!("{key_id}.asc")), public_key)
         .map_err(|error| AptError::new("storage_failed", error.to_string()))?;
     std::fs::write(scratch.join("sources/aio.sources"), deb822)
         .map_err(|error| AptError::new("storage_failed", error.to_string()))?;
@@ -1581,6 +1674,7 @@ pub async fn install_exact(
 
 #[derive(Debug, Clone)]
 pub struct GuestSource<'a> {
+    pub key_id: &'a str,
     pub base_url: &'a str,
     pub suite: &'a str,
     pub components: &'a [String],
@@ -1591,11 +1685,12 @@ pub struct GuestSource<'a> {
 #[must_use]
 pub fn guest_deb822(source: &GuestSource<'_>) -> String {
     format!(
-        "Types: deb\nURIs: {}\nSuites: {}\nComponents: {}\nArchitectures: {}\nSigned-By: /home/ubuntu/aio/keyrings/debian-archive.asc\n",
+        "Types: deb\nURIs: {}\nSuites: {}\nComponents: {}\nArchitectures: {}\nSigned-By: /home/ubuntu/aio/keyrings/{}.asc\n",
         source.base_url,
         source.suite,
         source.components.join(" "),
-        source.architectures.join(" ")
+        source.architectures.join(" "),
+        source.key_id
     )
 }
 
@@ -1612,7 +1707,7 @@ pub fn prepare_offline_scratch(scratch: &Path) -> Result<(), AptError> {
 }
 
 pub fn prepare_guest_source(scratch: &Path, source: &GuestSource<'_>) -> Result<(), AptError> {
-    prepare_scratch(scratch, &guest_deb822(source), source.public_key)
+    prepare_scratch(scratch, &guest_deb822(source), source.public_key, source.key_id)
 }
 
 pub struct AptSimulationRequest<'a> {

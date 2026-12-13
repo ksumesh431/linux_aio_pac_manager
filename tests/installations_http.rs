@@ -363,3 +363,103 @@ async fn f09_preview_shows_package_families_without_install_actions(app: Applica
     assert_eq!(Operation::query().count().await?, operations);
     Ok(())
 }
+
+#[ignore = "lab: needs rootless Podman and both pinned APT test images"]
+#[laravel::test]
+async fn a_deb_target_choice_renders_and_persists_through_the_review_pages(app: Application) -> laravel::Result<()> {
+    let temp = tempdir().unwrap();
+    let data = temp.path().join("data");
+    let applications = temp.path().join("applications");
+    let fake = TauriFake::new().with_data_dir(&data);
+    let _tauri = app.swap(fake.handle());
+    let deb = std::env::var("AIO_S13_DEB").unwrap_or_else(|_| {
+        "/tmp/aio-s13/ubuntu/repo/pool/main/d/desk-clock/desk-clock_2.4.0-1ubuntu1_amd64.deb".to_owned()
+    });
+    fake.script_open_files(Some(vec![std::path::PathBuf::from(deb)]));
+
+    let response = app.post("/file-selections").await;
+    response.assert_redirect();
+    let location = response.header("location").expect("redirect location").to_owned();
+    let batch_key = location.trim_start_matches("/intake/").to_owned();
+    let page = app.get(&location).await;
+    page.assert_ok()
+        .assert_inertia()
+        .component("Intake/Preview")
+        .equals("batch.items.0.family", "deb")
+        .equals("batch.items.0.providerAvailable", true);
+    let intake_key = page
+        .assert_inertia()
+        .prop("batch.items.0.intakeKey")
+        .and_then(|value| value.as_str())
+        .expect("intake key")
+        .to_owned();
+    let message = page
+        .assert_inertia()
+        .prop("batch.items.0.message")
+        .and_then(|value| value.as_str())
+        .expect("intake message")
+        .to_owned();
+    assert!(message.contains("debian:trixie:amd64"), "{message}");
+    assert!(message.contains("ubuntu:noble:amd64"), "{message}");
+
+    let response = app
+        .post(format!("/intake/{batch_key}/installations"))
+        .form([("request_key", generate_key()), ("intake_key", intake_key)])
+        .await;
+    response.assert_redirect();
+    let operation_key = response
+        .header("location")
+        .expect("activity location")
+        .trim_start_matches("/activity/")
+        .to_owned();
+    let provider = AppImageProvider::new(&data, &applications);
+    app::services::operations::run_until_idle(&provider, 8).await.unwrap();
+    let choosing = find_operation(&operation_key).await;
+    assert_eq!(choosing.state, "awaiting_choice");
+
+    let page = app.get(format!("/activity/{operation_key}")).await;
+    page.assert_ok().assert_inertia().component("Activity/Show");
+    let choices = page
+        .assert_inertia()
+        .prop("operation.review.choices")
+        .and_then(|value| value.as_array())
+        .cloned()
+        .expect("the target choices are rendered");
+    assert_eq!(choices.len(), 2);
+    let ubuntu = choices
+        .iter()
+        .filter_map(|choice| choice.as_str())
+        .find(|choice| choice.starts_with("ubuntu:noble:amd64@sha256:"))
+        .expect("the Ubuntu target is rendered")
+        .to_owned();
+
+    app.post(format!("/activity/{operation_key}/choices"))
+        .form([
+            ("revision", choosing.revision.to_string()),
+            ("choice_id", ubuntu.clone()),
+        ])
+        .await
+        .assert_redirect();
+    app::services::operations::run_until_idle(&provider, 8).await.unwrap();
+    let reviewed = find_operation(&operation_key).await;
+    assert_eq!(reviewed.state, "awaiting_review");
+    let page = app.get(format!("/activity/{operation_key}")).await;
+    page.assert_ok()
+        .assert_inertia()
+        .equals("operation.review.deb.targetId", "ubuntu:noble:amd64")
+        .equals("operation.review.deb.profile", "ubuntu-noble-apt-test")
+        .equals("operation.review.deb.targetRevision", ubuntu);
+    app.post(format!("/activity/{operation_key}/confirmations"))
+        .form([
+            ("revision", reviewed.revision.to_string()),
+            ("plan_digest", reviewed.plan_digest.clone().unwrap()),
+        ])
+        .await
+        .assert_redirect();
+    app::services::operations::run_until_idle(&provider, 8).await.unwrap();
+    assert_eq!(find_operation(&operation_key).await.state, "succeeded");
+    let installation = Installation::query().first().await?.unwrap();
+    assert_eq!(installation.profile, "ubuntu-noble-apt-test");
+    assert_eq!(installation.channel, "ubuntu:noble:amd64");
+    Ok(())
+}

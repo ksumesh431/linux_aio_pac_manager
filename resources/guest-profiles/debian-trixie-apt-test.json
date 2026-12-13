@@ -2,6 +2,7 @@
     "schema": 1,
     "id": "debian-trixie-apt-test",
     "release": "trixie",
+    "aptSuite": "trixie",
     "hostArch": "x86_64",
     "guestArch": "amd64",
     "family": "debian",

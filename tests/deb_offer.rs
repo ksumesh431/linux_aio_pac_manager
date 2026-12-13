@@ -12,7 +12,10 @@ const BASE: &str = "https://raw.githubusercontent.com/ksumesh431/linux_aio_pac_m
 #[ignore = "lab: needs rootless Podman, the pinned Debian image and network"]
 #[laravel::test]
 async fn a_signed_debian_source_syncs_and_installs_an_exact_offer(_app: Application) -> laravel::Result<()> {
-    let key = std::fs::read_to_string("/tmp/aio-s12/public.asc").expect("the fixture public key exists");
+    let key = std::fs::read_to_string(
+        std::env::var("AIO_S13_DEBIAN_KEY").unwrap_or_else(|_| "/tmp/aio-s13/debian-branch-public.asc".to_owned()),
+    )
+    .expect("the Debian fixture branch public key exists");
     let definition = SourceDefinition {
         kind: "apt".to_owned(),
         profile: "debian".to_owned(),
@@ -93,11 +96,19 @@ async fn a_signed_debian_source_syncs_and_installs_an_exact_offer(_app: Applicat
         source_revision: Some(source.revision),
         offer_key: Some(offer.offer_key.clone()),
         installation_key: Some(generate_key()),
+        target: Some(format!(
+            "debian:trixie:amd64@sha256:{}",
+            app::services::packages::apt::profile_digest()
+        )),
         ..Intent::default()
     };
-    let plan = installations::plan_deb_install(&paths, &operation, &intent)
+    let plan = match installations::plan_deb_install(&paths, &operation, &intent)
         .await
-        .expect("the signed offer plan builds");
+        .expect("the signed offer plan builds")
+    {
+        installations::DebPlanOutcome::Ready(plan) => *plan,
+        installations::DebPlanOutcome::Choice { .. } => panic!("the source target was bound"),
+    };
     assert_eq!(plan.trust, "signed_suite");
     assert_eq!(plan.source_key.as_deref(), Some(source.public_key.as_str()));
     assert_eq!(plan.resolved, vec!["desk-clock"]);

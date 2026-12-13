@@ -8,7 +8,7 @@ use crate::services::operations;
 pub struct ChoiceInput {
     #[validate(required, min_value(1))]
     pub revision: i64,
-    #[validate(required, max_length(64))]
+    #[validate(required, max_length(160))]
     pub choice_id: String,
 }
 

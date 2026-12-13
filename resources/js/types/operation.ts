@@ -121,6 +121,7 @@ export interface DebPlan {
     provider: string;
     profile: string;
     targetId: string;
+    targetRevision: string;
     nativeId: string;
     version: string;
     arch: string;

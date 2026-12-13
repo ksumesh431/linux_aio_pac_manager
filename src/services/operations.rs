@@ -88,6 +88,8 @@ pub struct Intent {
     pub expected_revision: Option<i64>,
     #[serde(default)]
     pub mode: Option<String>,
+    #[serde(default)]
+    pub target: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -603,6 +605,72 @@ pub async fn recover_pending() -> Result<(), OperationError> {
     Ok(())
 }
 
+async fn finish_choice(operation: &Operation, plan: &Plan) -> Result<(), OperationError> {
+    let plan_json = serde_json::to_string(plan)?;
+    let public_key = operation.public_key.clone();
+    let updated = db::query!(
+        "UPDATE operations SET state = 'awaiting_choice', plan_json = {plan_json}, plan_digest = NULL, expires_at = NULL, revision = revision + 1, updated_at = CURRENT_TIMESTAMP \
+         WHERE public_key = {public_key} AND state = 'planning'"
+    )
+    .update()
+    .await?;
+    if updated > 0 {
+        append_event(
+            operation.id,
+            "choice_required",
+            STATE_AWAITING_CHOICE,
+            Some("inspect"),
+            json!({}),
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+async fn plan_deb_branch(
+    operation: &Operation,
+    plan: &mut Plan,
+    workspace: &std::path::Path,
+    intent: &Intent,
+    selected: Option<&str>,
+) -> Result<bool, OperationError> {
+    use crate::services::installations::DebPlanOutcome;
+    let mut effective = intent.clone();
+    if effective.target.is_none() {
+        effective.target = selected.map(str::to_owned);
+    }
+    let outcome = crate::services::installations::plan_deb_install(
+        &crate::services::installations::paths_for(workspace),
+        &operation.public_key,
+        &effective,
+    )
+    .await;
+    match outcome {
+        Ok(DebPlanOutcome::Ready(deb)) => {
+            plan.marker = deb.display_name.clone();
+            plan.deb = Some(*deb);
+            Ok(false)
+        }
+        Ok(DebPlanOutcome::Choice { marker, targets }) => {
+            plan.marker = marker;
+            plan.choices = targets.iter().map(|target| target.revision.clone()).collect();
+            finish_choice(operation, plan).await?;
+            Ok(true)
+        }
+        Err(failure) => {
+            finish(
+                operation,
+                STATE_FAILED,
+                Some(failure.code),
+                None,
+                json!({ "reason": failure.message }),
+            )
+            .await?;
+            Ok(true)
+        }
+    }
+}
+
 async fn plan_operation(
     operation: Operation,
     workspace: Option<&std::path::Path>,
@@ -650,24 +718,7 @@ async fn plan_operation(
             flatpak: None,
             deb: None,
         };
-        let plan_json = serde_json::to_string(&plan)?;
-        let public_key = operation.public_key.clone();
-        let updated = db::query!(
-            "UPDATE operations SET state = 'awaiting_choice', plan_json = {plan_json}, plan_digest = NULL, expires_at = NULL, revision = revision + 1, updated_at = CURRENT_TIMESTAMP \
-             WHERE public_key = {public_key} AND state = 'planning'"
-        )
-        .update()
-        .await?;
-        if updated > 0 {
-            append_event(
-                operation.id,
-                "choice_required",
-                STATE_AWAITING_CHOICE,
-                Some("inspect"),
-                json!({}),
-            )
-            .await?;
-        }
+        finish_choice(&operation, &plan).await?;
         return Ok(());
     }
 
@@ -751,17 +802,12 @@ async fn plan_operation(
                 inner.source_key = Some(prepared.source_key);
                 inner.source_revision = Some(prepared.source_revision);
                 inner.offer_key = Some(prepared.offer_key);
+                inner.target = prepared.target.clone();
                 let result = if is_apt {
-                    crate::services::installations::plan_deb_install(
-                        &crate::services::installations::paths_for(workspace),
-                        &operation.public_key,
-                        &inner,
-                    )
-                    .await
-                    .map(|deb| {
-                        plan.marker = deb.display_name.clone();
-                        plan.deb = Some(deb);
-                    })
+                    if plan_deb_branch(&operation, &mut plan, workspace, &inner, selected.as_deref()).await? {
+                        return Ok(());
+                    }
+                    Ok(())
                 } else if is_tar {
                     crate::services::installations::plan_tar_install(
                         &crate::services::installations::paths_for(workspace),
@@ -828,16 +874,10 @@ async fn plan_operation(
             return Ok(());
         };
         let result = if intent.provider.as_deref() == Some("deb") {
-            crate::services::installations::plan_deb_install(
-                &crate::services::installations::paths_for(workspace),
-                &operation.public_key,
-                &intent,
-            )
-            .await
-            .map(|deb| {
-                plan.marker = deb.display_name.clone();
-                plan.deb = Some(deb);
-            })
+            if plan_deb_branch(&operation, &mut plan, workspace, &intent, selected.as_deref()).await? {
+                return Ok(());
+            }
+            Ok(())
         } else if intent.provider.as_deref() == Some("tar") {
             crate::services::installations::plan_tar_install(
                 &crate::services::installations::paths_for(workspace),

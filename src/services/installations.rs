@@ -439,6 +439,7 @@ pub struct DebInstallPlan {
     pub provider: String,
     pub profile: String,
     pub target_id: String,
+    pub target_revision: String,
     pub native_id: String,
     pub version: String,
     pub arch: String,
@@ -465,10 +466,12 @@ pub struct DebInstallPlan {
 
 #[derive(Debug, Clone)]
 struct DebSourceConfig {
+    profile: String,
     base_url: String,
     suite: String,
     components: Vec<String>,
     architectures: Vec<String>,
+    key_id: String,
     public_key: String,
     source_key: String,
     source_revision: i64,
@@ -524,6 +527,7 @@ async fn deb_source(intent: &Intent) -> Result<Option<DebSourceConfig>, PlanFail
         })
         .unwrap_or_default();
     Ok(Some(DebSourceConfig {
+        profile: source.profile,
         base_url,
         suite: options
             .get("suite")
@@ -532,6 +536,11 @@ async fn deb_source(intent: &Intent) -> Result<Option<DebSourceConfig>, PlanFail
             .to_owned(),
         components,
         architectures,
+        key_id: verification
+            .get("key_id")
+            .and_then(|value| value.as_str())
+            .unwrap_or("debian-archive")
+            .to_owned(),
         public_key: verification
             .get("public_key")
             .and_then(|value| value.as_str())
@@ -559,6 +568,7 @@ fn prepare_deb_mounts(
         crate::services::packages::apt::prepare_guest_source(
             &root,
             &crate::services::packages::apt::GuestSource {
+                key_id: &source.key_id,
                 base_url: &source.base_url,
                 suite: &source.suite,
                 components: &source.components,
@@ -615,11 +625,136 @@ fn deb_entry(
     Some((executable.clone(), vec![executable], package.to_owned()))
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DebTargetChoice {
+    pub id: String,
+    pub revision: String,
+    pub family: String,
+    pub release: String,
+    pub suite: String,
+    pub profile: String,
+    pub profile_digest: String,
+    pub guest_arch: String,
+    pub runtime_reference: String,
+    pub runtime_digest: String,
+    pub resolved: Vec<String>,
+    pub viable: bool,
+    pub reason: Option<String>,
+}
+
+pub enum DebPlanOutcome {
+    Ready(Box<DebInstallPlan>),
+    Choice {
+        marker: String,
+        targets: Vec<DebTargetChoice>,
+    },
+}
+
+async fn deb_candidates(
+    paths: &DesktopPaths,
+    intent: &Intent,
+    operation_key: &str,
+    package: &crate::services::packages::apt::DebPackage,
+) -> Result<Vec<DebTargetChoice>, PlanFailure> {
+    use crate::services::packages::{apt, guest};
+    let source = deb_source(intent).await?;
+    let profiles: Vec<&'static guest::GuestProfile> = match source.as_ref() {
+        Some(source) => vec![
+            apt::profile_for(&source.profile)
+                .ok_or_else(|| PlanFailure::new("unsupported_source", "the source profile is not pinned"))?,
+        ],
+        None => apt::profiles().to_vec(),
+    };
+    let intake_key = intent
+        .intake_key
+        .as_deref()
+        .ok_or_else(|| PlanFailure::new("invalid_request", "the staged Debian package is missing"))?;
+    let (_, mounts) = prepare_deb_mounts(paths, intake_key, source.as_ref())?;
+    let mut candidates = Vec::new();
+    for profile in profiles {
+        let suite = source
+            .as_ref()
+            .map(|source| source.suite.clone())
+            .or_else(|| profile.apt_suite.clone())
+            .unwrap_or_default();
+        let components = source
+            .as_ref()
+            .map(|source| source.components.clone())
+            .unwrap_or_else(|| vec!["main".to_owned()]);
+        let architectures = source
+            .as_ref()
+            .map(|source| source.architectures.clone())
+            .unwrap_or_else(|| vec![profile.guest_arch.clone()]);
+        let target = apt::target_from_parts(profile, &suite, &components, &architectures);
+        let mut candidate = DebTargetChoice {
+            id: target.id.clone(),
+            revision: target.revision(),
+            family: target.family.clone(),
+            release: target.release.clone(),
+            suite: target.suite.clone(),
+            profile: target.profile.clone(),
+            profile_digest: target.profile_digest.clone(),
+            guest_arch: target.guest_arch.clone(),
+            runtime_reference: target.test_image_reference.clone(),
+            runtime_digest: target.test_image_digest.clone(),
+            resolved: Vec::new(),
+            viable: false,
+            reason: None,
+        };
+        if package.architecture != "all" && package.architecture != profile.guest_arch {
+            candidate.reason = Some("incompatible_arch".to_owned());
+            candidates.push(candidate);
+            continue;
+        }
+        let runtime = match guest::inspect_image(&profile.test_image_reference).await {
+            Ok(runtime) => runtime,
+            Err(error) => {
+                candidate.reason = Some(error.code.to_owned());
+                candidates.push(candidate);
+                continue;
+            }
+        };
+        if runtime.id != profile.verified_test_image_digest {
+            candidate.reason = Some("runtime_changed".to_owned());
+            candidates.push(candidate);
+            continue;
+        }
+        candidate.runtime_digest = runtime.id.clone();
+        let simulated = apt::simulate_staged(&apt::AptSimulationRequest {
+            profile,
+            image_id: &runtime.id,
+            operation_key,
+            installation_key: intent.installation_key.as_deref().unwrap_or("target-probe"),
+            mounts: &mounts,
+            artifact_path: "/home/ubuntu/aio/payload.deb",
+            update_sources: source.is_some(),
+            host_network: source.is_some(),
+        })
+        .await;
+        match simulated {
+            Ok(plan) if !plan.remove.is_empty() => {
+                candidate.reason = Some("unapproved_transaction".to_owned());
+            }
+            Ok(plan) if !plan.install.iter().any(|item| item == &package.package) => {
+                candidate.reason = Some("resolve_mismatch".to_owned());
+            }
+            Ok(plan) => {
+                candidate.resolved = plan.install;
+                candidate.viable = true;
+            }
+            Err(error) => candidate.reason = Some(error.code.to_owned()),
+        }
+        candidates.push(candidate);
+    }
+    Ok(candidates)
+}
+
 pub async fn plan_deb_install(
     paths: &DesktopPaths,
     operation_key: &str,
     intent: &Intent,
-) -> Result<DebInstallPlan, PlanFailure> {
+) -> Result<DebPlanOutcome, PlanFailure> {
     use crate::services::packages::{apt, guest};
     let installation_key = intent
         .installation_key
@@ -643,50 +778,68 @@ pub async fn plan_deb_install(
         ));
     }
     let payload = apt::inspect_payload(&staged).map_err(|error| PlanFailure::new(error.code, error.message))?;
-    let profile = guest::debian_profile();
-    if package.architecture != "all" && package.architecture != profile.guest_arch {
-        return Err(PlanFailure::new(
-            "incompatible_arch",
-            "this package architecture does not fit the Debian target",
-        ));
-    }
-    let runtime = guest::inspect_image(&profile.test_image_reference)
-        .await
-        .map_err(|error| PlanFailure::new(error.code, error.message))?;
-    if runtime.id != profile.verified_test_image_digest {
-        return Err(PlanFailure::new(
-            "runtime_changed",
-            "the pinned Debian runtime image does not match the profile",
-        ));
-    }
-    let source = deb_source(intent).await?;
-    let (_, mounts) = prepare_deb_mounts(paths, &intake_key, source.as_ref())?;
-    let plan = apt::simulate_staged(&apt::AptSimulationRequest {
-        profile,
-        image_id: &runtime.id,
-        operation_key,
-        installation_key: &installation_key,
-        mounts: &mounts,
-        artifact_path: "/home/ubuntu/aio/payload.deb",
-        update_sources: source.is_some(),
-        host_network: source.is_some(),
-    })
-    .await
-    .map_err(|error| PlanFailure::new(error.code, error.message))?;
-    if !plan.remove.is_empty() {
-        return Err(PlanFailure::new(
-            "unapproved_transaction",
-            "the resolver would remove packages",
-        ));
-    }
-    if !plan.install.iter().any(|item| item == &package.package) {
-        return Err(PlanFailure::new(
-            "resolve_mismatch",
-            "the resolver did not select the reviewed package",
-        ));
-    }
     let (entry_id, executable, display_name) = deb_entry(&package.package, &payload)
         .ok_or_else(|| PlanFailure::new("no_entrypoint", "the package has no desktop entry or executable entry"))?;
+    let candidates = deb_candidates(paths, intent, operation_key, &package).await?;
+    let viable: Vec<DebTargetChoice> = candidates.iter().filter(|item| item.viable).cloned().collect();
+    if viable.is_empty() {
+        let reasons: Vec<String> = candidates
+            .iter()
+            .map(|item| {
+                format!(
+                    "{}: {}",
+                    item.id,
+                    item.reason.as_deref().unwrap_or("no compatible target")
+                )
+            })
+            .collect();
+        let code = if candidates
+            .iter()
+            .all(|item| item.reason.as_deref() == Some("incompatible_arch"))
+        {
+            "incompatible_arch"
+        } else {
+            "no_compatible_target"
+        };
+        return Err(PlanFailure::new(
+            code,
+            format!("no APT target can install this package ({})", reasons.join("; ")),
+        ));
+    }
+    let selected = match intent.target.as_deref() {
+        Some(selected) => {
+            let chosen = viable
+                .iter()
+                .find(|item| item.revision == selected)
+                .or_else(|| candidates.iter().find(|item| item.revision == selected))
+                .ok_or_else(|| {
+                    PlanFailure::new(
+                        "wrong_target",
+                        "the chosen target does not match a pinned Debian or Ubuntu profile",
+                    )
+                })?;
+            if !chosen.viable {
+                return Err(PlanFailure::new(
+                    "wrong_target",
+                    format!(
+                        "the chosen target is not viable: {}",
+                        chosen.reason.as_deref().unwrap_or("unknown reason")
+                    ),
+                ));
+            }
+            chosen.clone()
+        }
+        None if viable.len() > 1 => {
+            return Ok(DebPlanOutcome::Choice {
+                marker: display_name,
+                targets: viable,
+            });
+        }
+        None => viable[0].clone(),
+    };
+    let profile = guest::profile_by_id(&selected.profile)
+        .ok_or_else(|| PlanFailure::new("profile_changed", "the chosen guest profile is no longer pinned"))?;
+    let source = deb_source(intent).await?;
     let source_label = intent
         .source_name
         .clone()
@@ -698,18 +851,39 @@ pub async fn plan_deb_install(
     } else {
         apt::TRUST_LOCAL
     };
-    let target_id = apt::target_id();
-    Ok(DebInstallPlan {
+    let mut warnings = vec!["The shared base layers and user data are kept on removal.".to_owned()];
+    if candidates.len() > 1 {
+        let others: Vec<String> = candidates
+            .iter()
+            .filter(|item| item.revision != selected.revision)
+            .map(|item| item.id.clone())
+            .collect();
+        warnings.push(if intent.target.is_some() {
+            format!(
+                "The {} target was selected in review; {} was not used.",
+                selected.id,
+                others.join(", ")
+            )
+        } else {
+            format!(
+                "Only the {} target is compatible with this package; {} is not viable.",
+                selected.id,
+                others.join(", ")
+            )
+        });
+    }
+    Ok(DebPlanOutcome::Ready(Box::new(DebInstallPlan {
         installation_key,
         operation_key: operation_key.to_owned(),
         intake_key,
         provider: guest::PROVIDER.to_owned(),
         profile: profile.id.clone(),
-        target_id: target_id.clone(),
+        target_id: selected.id.clone(),
+        target_revision: selected.revision.clone(),
         native_id: package.package.clone(),
         version: package.version.clone(),
         arch: package.architecture.clone(),
-        channel: target_id.clone(),
+        channel: selected.id.clone(),
         display_name,
         source_label,
         source_sha256: package.sha256.clone(),
@@ -724,20 +898,20 @@ pub async fn plan_deb_install(
             .chain(package.depends.iter())
             .cloned()
             .collect(),
-        resolved: plan.install.clone(),
+        resolved: selected.resolved.clone(),
         installed_bytes: package.installed_size.unwrap_or(0) * 1024,
         entry_id,
         executable,
-        runtime_reference: profile.test_image_reference.clone(),
-        runtime_digest: runtime.id,
-        location_label: format!("guest image · {target_id}"),
+        runtime_reference: selected.runtime_reference.clone(),
+        runtime_digest: selected.runtime_digest.clone(),
+        location_label: format!("guest image · {}", selected.id),
         effects: vec![
-            "Resolve the exact Debian package and its declared dependencies in a disposable guest".to_owned(),
+            "Resolve the exact package and its declared dependencies in a disposable guest".to_owned(),
             "Apply the approved transaction and publish one derived image".to_owned(),
             "Read the installed identity back with dpkg-query before publishing".to_owned(),
         ],
-        warnings: vec!["The shared base layers and user data are kept on removal.".to_owned()],
-    })
+        warnings,
+    })))
 }
 
 pub async fn apply_deb_install(paths: &DesktopPaths, plan: &DebInstallPlan) -> Result<(), Failure> {

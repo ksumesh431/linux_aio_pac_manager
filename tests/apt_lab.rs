@@ -285,7 +285,7 @@ fn a_repository_transaction_is_resolved_installed_and_observed() {
     let scratch = tempfile::tempdir().unwrap();
     let repo = std::env::var("AIO_S12_REPO").unwrap_or_else(|_| "/tmp/aio-s12/repo".to_owned());
     let deb822 = "Types: deb\nURIs: file:///home/ubuntu/aio/repo\nSuites: trixie\nComponents: main\nArchitectures: amd64\nSigned-By: /home/ubuntu/aio/keyrings/debian-archive.asc\n";
-    apt::prepare_scratch(scratch.path(), deb822, &key).unwrap();
+    apt::prepare_scratch(scratch.path(), deb822, &key, "debian-archive").unwrap();
     let operation = "e".repeat(32);
     let installation = "f".repeat(32);
     let approved = vec!["desk-clock".to_owned(), "zenity".to_owned()];
@@ -380,7 +380,7 @@ fn unapproved_removals_unsatisfied_all_dependencies_and_changed_artifacts_are_re
 
     let attempt = |operation: &str, package: &str, version: &str, approved: Vec<String>, repo: &str| {
         let scratch = tempfile::tempdir().unwrap();
-        apt::prepare_scratch(scratch.path(), deb822, &key).unwrap();
+        apt::prepare_scratch(scratch.path(), deb822, &key, "debian-archive").unwrap();
         let mounts = [
             guest::InstallerMount {
                 source: scratch.path().to_path_buf(),
@@ -478,7 +478,7 @@ fn the_installed_entry_launches_from_the_derived_image() {
         .unwrap();
     let scratch = tempfile::tempdir().unwrap();
     let deb822 = "Types: deb\nURIs: file:///home/ubuntu/aio/repo\nSuites: trixie\nComponents: main\nArchitectures: amd64\nSigned-By: /home/ubuntu/aio/keyrings/debian-archive.asc\n";
-    apt::prepare_scratch(scratch.path(), deb822, &key).unwrap();
+    apt::prepare_scratch(scratch.path(), deb822, &key, "debian-archive").unwrap();
     let operation = "9".repeat(32);
     let installation = "8".repeat(32);
     let mounts = [

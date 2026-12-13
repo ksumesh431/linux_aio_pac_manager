@@ -310,6 +310,7 @@ async fn apply_apt_sync(source: &Source, plan: &CatalogSyncPlan) -> Result<(), F
     let definition = sources::normalize(&sources::definition_from_row(source))
         .map_err(|error| Failure::Known(error.code.to_owned()))?;
     let offers = match apt::sync_offers_parts(
+        &definition.profile,
         &definition.base_url,
         &definition.suite,
         &definition.components,
@@ -325,7 +326,14 @@ async fn apply_apt_sync(source: &Source, plan: &CatalogSyncPlan) -> Result<(), F
             return Err(Failure::Known(error.code.to_owned()));
         }
     };
-    let target = apt::target_id();
+    let profile =
+        apt::profile_for(&definition.profile).ok_or_else(|| Failure::Known("unsupported_source".to_owned()))?;
+    let target = apt::target_from_parts(
+        profile,
+        &definition.suite,
+        &definition.components,
+        &definition.architectures,
+    );
     let generation = generate_key();
     let source_id = source.id;
     for entry in &offers {
@@ -333,7 +341,9 @@ async fn apply_apt_sync(source: &Source, plan: &CatalogSyncPlan) -> Result<(), F
             "filename": entry.filename,
             "artifact_path": entry.filename,
             "depends": entry.depends,
-            "target_id": target,
+            "target_id": target.id.clone(),
+            "target_revision": target.revision(),
+            "profile_digest": target.profile_digest.clone(),
             "trust": apt::TRUST_SIGNED_SUITE,
             "suite": definition.suite,
             "source_revision": plan.source_revision,
@@ -342,7 +352,7 @@ async fn apply_apt_sync(source: &Source, plan: &CatalogSyncPlan) -> Result<(), F
         let app_key = tuple_hash(&[
             "single-v1",
             &plan.source_key,
-            "debian",
+            &definition.profile,
             &entry.package,
             &entry.architecture,
             &definition.suite,
@@ -350,7 +360,7 @@ async fn apply_apt_sync(source: &Source, plan: &CatalogSyncPlan) -> Result<(), F
         let offer_key = tuple_hash(&[
             "offer-v1",
             &plan.source_key,
-            "debian",
+            &definition.profile,
             &entry.package,
             &entry.version,
             &entry.architecture,
@@ -363,7 +373,7 @@ async fn apply_apt_sync(source: &Source, plan: &CatalogSyncPlan) -> Result<(), F
             offer_key,
             app_key,
             provider: "apt".to_owned(),
-            profile: sources::PROFILE_DEBIAN.to_owned(),
+            profile: definition.profile.clone(),
             native_id: entry.package.clone(),
             version: entry.version.clone(),
             arch: entry.architecture.clone(),
@@ -444,6 +454,8 @@ pub struct PreparedOffer {
     pub source_key: String,
     pub source_revision: i64,
     pub offer_key: String,
+    pub profile: String,
+    pub target: Option<String>,
 }
 
 /// Download one exact offer and stage its verified bytes for the portable planner.
@@ -460,7 +472,7 @@ pub async fn prepare_offer(
         .as_deref()
         .ok_or_else(|| SourceFailure::new("unknown_offer", "the generation is missing"))?;
     let rows = db::query!(
-        "SELECT o.offer_key, o.provider, o.display_name, o.artifact_pin, o.metadata_json,          o.generation, s.public_key AS source_key, s.label AS source_label, s.revision AS source_revision,          s.active_generation, s.enabled, s.retired_at, s.config_json          FROM offers o JOIN sources s ON s.id = o.source_id WHERE o.offer_key = {offer_key} LIMIT 1"
+        "SELECT o.offer_key, o.provider, o.display_name, o.artifact_pin, o.metadata_json,          o.generation, o.profile, s.public_key AS source_key, s.label AS source_label, s.revision AS source_revision,          s.active_generation, s.enabled, s.retired_at, s.config_json          FROM offers o JOIN sources s ON s.id = o.source_id WHERE o.offer_key = {offer_key} LIMIT 1"
     )
     .select()
     .await
@@ -482,6 +494,7 @@ pub async fn prepare_offer(
         ));
     }
     let provider: String = row.try_get("provider").map_err(db_failure)?;
+    let profile: String = row.try_get("profile").map_err(db_failure)?;
     let name: String = row.try_get("display_name").map_err(db_failure)?;
     let pin: String = row.try_get("artifact_pin").map_err(db_failure)?;
     let metadata_json: String = row.try_get("metadata_json").map_err(db_failure)?;
@@ -569,14 +582,16 @@ pub async fn prepare_offer(
             }
         }
         "apt" => {
+            let pinned = crate::services::packages::apt::profile_for(&profile)
+                .ok_or_else(|| SourceFailure::new("wrong_target", "the offer profile is no longer pinned"))?;
             let target = metadata
                 .get("target_id")
                 .and_then(|value| value.as_str())
                 .unwrap_or_default();
-            if target != crate::services::packages::apt::target_id() {
+            if target != crate::services::packages::apt::target_id_for(pinned) {
                 return Err(SourceFailure::new(
                     "wrong_target",
-                    "the offer was published for a different Debian target",
+                    "the offer was published for a different APT target",
                 ));
             }
             let inspected = crate::services::packages::apt::inspect(&staged)
@@ -595,6 +610,17 @@ pub async fn prepare_offer(
             ));
         }
     }
+    let target = if provider == "apt" {
+        Some(
+            metadata
+                .get("target_revision")
+                .and_then(|value| value.as_str())
+                .unwrap_or_default()
+                .to_owned(),
+        )
+    } else {
+        None
+    };
     Ok(PreparedOffer {
         intake_key,
         provider,
@@ -603,6 +629,8 @@ pub async fn prepare_offer(
         source_key,
         source_revision,
         offer_key: offer_key.to_owned(),
+        profile,
+        target,
     })
 }
 

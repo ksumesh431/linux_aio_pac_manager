@@ -269,6 +269,8 @@ function ActivityShow({ operation }: Props) {
                         <h2 className="text-base font-medium">Choose an option</h2>
                         <p className="mt-1 text-sm text-[#706f6c] dark:text-[#a1a09a]">
                             The plan needs one choice before it can be reviewed.
+                            {review.choices.some((choice) => choice.includes('@sha256:')) &&
+                                ' Each package target is bound to a pinned profile revision.'}
                         </p>
                         <Form action={`/activity/${operation.operationKey}/choices`} method="post" className="mt-4">
                             {({ processing }) => (
@@ -281,7 +283,7 @@ function ActivityShow({ operation }: Props) {
                                                 className="flex items-center gap-3 rounded-md border border-[#e3e3e0] px-3 py-2 text-sm dark:border-[#2a2a27]"
                                             >
                                                 <input type="radio" name="choice_id" value={choice} required />
-                                                {choice}
+                                                <span className="break-all font-mono text-xs">{choice}</span>
                                             </label>
                                         ))}
                                     </div>
@@ -391,18 +393,22 @@ function ActivityShow({ operation }: Props) {
 
                 {operation.deb && (
                     <section className="mb-6 rounded-xl border border-[#e3e3e0] bg-white p-5 dark:border-[#2a2a27] dark:bg-[#161615]">
-                        <h2 className="text-base font-medium">Debian details</h2>
+                        <h2 className="text-base font-medium">Package details</h2>
                         <dl className="mt-3 grid grid-cols-[9rem_1fr] gap-y-1 text-sm">
                             <dt className="text-[#706f6c] dark:text-[#a1a09a]">Package</dt>
                             <dd>
                                 {operation.deb.nativeId} {operation.deb.version} ({operation.deb.arch})
                             </dd>
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">Profile</dt>
+                            <dd className="font-mono text-xs">{operation.deb.profile}</dd>
                             <dt className="text-[#706f6c] dark:text-[#a1a09a]">Target</dt>
-                            <dd className="font-mono text-xs">{operation.deb.targetId}</dd>
+                            <dd className="break-all font-mono text-xs">{operation.deb.targetId}</dd>
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">Pinned revision</dt>
+                            <dd className="break-all font-mono text-xs">{operation.deb.targetRevision}</dd>
                             <dt className="text-[#706f6c] dark:text-[#a1a09a]">Trust</dt>
                             <dd>
                                 {operation.deb.trust === 'signed_suite'
-                                    ? 'Signed Debian suite'
+                                    ? 'Signed APT suite'
                                     : 'Local input (origin not verified)'}
                             </dd>
                             <dt className="text-[#706f6c] dark:text-[#a1a09a]">Declared dependencies</dt>

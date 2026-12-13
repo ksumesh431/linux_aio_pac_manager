@@ -72,6 +72,8 @@ pub struct NormalizedSource {
     pub public_key: String,
     pub fingerprint: String,
     pub endpoint_key: String,
+    #[serde(default)]
+    pub cache_key: String,
     pub config_json: String,
     pub verification_json: String,
     pub trust: String,
@@ -398,7 +400,7 @@ fn normalize_apt(definition: &SourceDefinition) -> Result<NormalizedSource, Sour
     let normalized = apt::normalize(&apt_definition).map_err(|error| SourceFailure::new(error.code, error.message))?;
     Ok(NormalizedSource {
         kind: KIND_APT.to_owned(),
-        profile: PROFILE_DEBIAN.to_owned(),
+        profile: normalized.profile.clone(),
         label: normalized.label.clone(),
         base_url: normalized.base_url.clone(),
         index_path: String::new(),
@@ -406,6 +408,7 @@ fn normalize_apt(definition: &SourceDefinition) -> Result<NormalizedSource, Sour
         public_key: normalized.public_key.clone(),
         fingerprint: normalized.fingerprint.clone(),
         endpoint_key: normalized.endpoint_key.clone(),
+        cache_key: normalized.cache_key.clone(),
         config_json: normalized.config_json.clone(),
         verification_json: normalized.verification_json.clone(),
         trust: TRUST_SIGNED_SUITE.to_owned(),
@@ -507,7 +510,8 @@ pub fn normalize(definition: &SourceDefinition) -> Result<NormalizedSource, Sour
         key_id,
         public_key,
         fingerprint,
-        endpoint_key,
+        endpoint_key: endpoint_key.clone(),
+        cache_key: endpoint_key,
         config_json,
         verification_json,
         trust: TRUST_PINNED.to_owned(),
@@ -634,6 +638,7 @@ pub async fn plan_change(intent: &Intent) -> Result<SourceChangePlan, SourceFail
                 validate_flatpak_definition(&normalized)?;
             }
             let effect_kind = normalized.kind.clone();
+            let effect_profile = normalized.profile.clone();
             Ok(SourceChangePlan {
                 action: action.to_owned(),
                 source_key: Some(source_key),
@@ -644,7 +649,7 @@ pub async fn plan_change(intent: &Intent) -> Result<SourceChangePlan, SourceFail
                 enabled: normalized.enabled,
                 current: None,
                 definition: Some(normalized),
-                effects: source_effects(action, definition.enabled, &effect_kind),
+                effects: source_effects(action, definition.enabled, &effect_kind, &effect_profile),
                 warnings: source_warnings(definition.enabled),
             })
         }
@@ -674,6 +679,7 @@ pub async fn plan_change(intent: &Intent) -> Result<SourceChangePlan, SourceFail
             }
             ensure_endpoint_available(&normalized, Some(&current.public_key)).await?;
             let effect_kind = normalized.kind.clone();
+            let effect_profile = normalized.profile.clone();
             Ok(SourceChangePlan {
                 action: action.to_owned(),
                 source_key: Some(current.public_key.clone()),
@@ -684,7 +690,7 @@ pub async fn plan_change(intent: &Intent) -> Result<SourceChangePlan, SourceFail
                 enabled: normalized.enabled,
                 current: Some(summary_from_row(&current)),
                 definition: Some(normalized),
-                effects: source_effects(action, definition.enabled, &effect_kind),
+                effects: source_effects(action, definition.enabled, &effect_kind, &effect_profile),
                 warnings: source_warnings(definition.enabled),
             })
         }
@@ -745,6 +751,7 @@ pub async fn apply_change(plan: &SourceChangePlan) -> Result<(), Failure> {
             } else if definition.kind == KIND_APT {
                 if definition.enabled {
                     crate::services::packages::apt::verify_source(
+                        &definition.profile,
                         &definition.base_url,
                         &definition.suite,
                         &definition.components,
@@ -826,6 +833,7 @@ pub async fn apply_change(plan: &SourceChangePlan) -> Result<(), Failure> {
             } else if definition.kind == KIND_APT {
                 if definition.enabled {
                     crate::services::packages::apt::verify_source(
+                        &definition.profile,
                         &definition.base_url,
                         &definition.suite,
                         &definition.components,
@@ -1166,17 +1174,24 @@ fn validate_entry(entry: &IndexEntry) -> Result<(), SourceFailure> {
     Ok(())
 }
 
-fn source_effects(action: &str, enabled: bool, kind: &str) -> Vec<String> {
+fn source_effects(action: &str, enabled: bool, kind: &str, profile: &str) -> Vec<String> {
     let apt = kind == KIND_APT;
+    let family = match profile {
+        "ubuntu" => "Ubuntu",
+        _ => "Debian",
+    };
     let mut effects = vec![
         if action == "add" {
             if apt {
-                "Create a Debian APT source definition".to_owned()
+                format!(
+                    "Create {} {family} APT source definition",
+                    if family == "Ubuntu" { "an" } else { "a" }
+                )
             } else {
                 "Create a portable source definition".to_owned()
             }
         } else if apt {
-            "Update the Debian APT source definition".to_owned()
+            format!("Update the {family} APT source definition")
         } else {
             "Update the portable source definition".to_owned()
         },

@@ -142,7 +142,7 @@ fn the_apt_source_emits_scoped_deb822_and_rejects_wrong_scope() {
     assert!(
         source
             .deb822
-            .contains("Signed-By: /home/ubuntu/.config/aio/apt/keyrings/debian-archive.asc")
+            .contains("Signed-By: /home/ubuntu/aio/keyrings/debian-archive.asc")
     );
     assert!(source.base_url.ends_with('/'));
     let mut wrong = definition.clone();
@@ -154,6 +154,26 @@ fn the_apt_source_emits_scoped_deb822_and_rejects_wrong_scope() {
     wrong = definition;
     wrong.base_url = "http://deb.debian.org/debian".to_owned();
     assert_eq!(apt::normalize(&wrong).unwrap_err().code, "invalid_url");
+}
+
+fn ubuntu_definition() -> AptDefinition {
+    AptDefinition {
+        kind: "apt".to_owned(),
+        profile: "ubuntu".to_owned(),
+        label: "Ubuntu main".to_owned(),
+        enabled: true,
+        base_url: "https://archive.ubuntu.com/ubuntu".to_owned(),
+        verification: AptVerification {
+            scheme: "profile".to_owned(),
+            key_id: "ubuntu-archive".to_owned(),
+            public_key: "fixture-key".to_owned(),
+        },
+        options: AptOptions {
+            suite: "noble".to_owned(),
+            components: vec!["main".to_owned(), "universe".to_owned()],
+            architectures: vec!["amd64".to_owned()],
+        },
+    }
 }
 
 #[allow(dead_code)]
@@ -252,6 +272,68 @@ fn the_debian_target_is_explicit_and_pinned() {
         app::services::packages::guest::profile_digest()
     );
     assert!(!apt::profile_trusts(&"0".repeat(40)));
+
+    let ubuntu = apt::normalize(&ubuntu_definition()).unwrap();
+    let ubuntu_target = apt::target(&ubuntu);
+    assert_eq!(ubuntu_target.id, "ubuntu:noble:amd64");
+    assert_eq!(ubuntu_target.family, "ubuntu");
+    assert_eq!(ubuntu_target.guest_arch, "amd64");
+    assert_eq!(ubuntu_target.profile, "ubuntu-noble-apt-test");
+    assert!(ubuntu_target.revision().starts_with("ubuntu:noble:amd64@sha256:"));
+    assert_eq!(
+        ubuntu_target.test_image_digest,
+        apt::profile_for("ubuntu").unwrap().verified_test_image_digest
+    );
+    assert_eq!(
+        ubuntu_target.profile_digest,
+        apt::profile_digest_for(apt::profile_for("ubuntu").unwrap())
+    );
+    assert_ne!(target.profile_digest, ubuntu_target.profile_digest);
+    assert_ne!(target.test_image_digest, ubuntu_target.test_image_digest);
+    assert_ne!(target.base_sha256, ubuntu_target.base_sha256);
+    assert!(apt::profile_trusts_for(
+        apt::profile_for("ubuntu").unwrap(),
+        "F6ECB3762474EDA9D21B7022871920D1991BC93C"
+    ));
+    assert!(!apt::profile_trusts_for(
+        apt::profile_for("ubuntu").unwrap(),
+        "B8E5F13176D2A7A75220028078DBA3BC47EF2265"
+    ));
+    assert!(!apt::profile_trusts_for(
+        apt::profile_for("debian").unwrap(),
+        "F6ECB3762474EDA9D21B7022871920D1991BC93C"
+    ));
+}
+
+#[test]
+fn the_two_apt_profiles_have_separate_cache_endpoints_keys_and_suites() {
+    let debian = apt::normalize(&accepted_definition()).unwrap();
+    let ubuntu = apt::normalize(&ubuntu_definition()).unwrap();
+    assert_ne!(debian.endpoint_key, ubuntu.endpoint_key);
+    assert_ne!(debian.cache_key, ubuntu.cache_key);
+    assert_ne!(debian.key_path, ubuntu.key_path);
+    assert_ne!(debian.deb822, ubuntu.deb822);
+    assert!(ubuntu.deb822.contains("Suites: noble"));
+    assert!(
+        ubuntu
+            .deb822
+            .contains("Signed-By: /home/ubuntu/aio/keyrings/ubuntu-archive.asc")
+    );
+    assert_eq!(ubuntu.profile, "ubuntu");
+
+    // The same URL and suite cannot be relabelled from Debian to Ubuntu.
+    let mut relabel = accepted_definition();
+    relabel.profile = "ubuntu".to_owned();
+    assert_eq!(apt::normalize(&relabel).unwrap_err().code, "wrong_suite");
+    let mut wrong_key = ubuntu_definition();
+    wrong_key.verification.key_id = "debian-archive".to_owned();
+    assert_eq!(apt::normalize(&wrong_key).unwrap_err().code, "unsupported_verification");
+    let mut wrong_suite = ubuntu_definition();
+    wrong_suite.options.suite = "trixie".to_owned();
+    assert_eq!(apt::normalize(&wrong_suite).unwrap_err().code, "wrong_suite");
+    let mut unknown = ubuntu_definition();
+    unknown.profile = "fedora".to_owned();
+    assert_eq!(apt::normalize(&unknown).unwrap_err().code, "unsupported_source");
 }
 
 #[test]
@@ -321,6 +403,30 @@ fn apt_sources_accept_a_pinned_key_or_the_debian_profile_only() {
     let mut wrong_suite = definition;
     wrong_suite.options.suite = "bookworm".to_owned();
     assert_eq!(sources::normalize(&wrong_suite).unwrap_err().code, "wrong_suite");
+
+    let ubuntu = SourceDefinition {
+        kind: "apt".to_owned(),
+        profile: "ubuntu".to_owned(),
+        label: "Ubuntu fixture".to_owned(),
+        enabled: false,
+        base_url: "https://fixture.example/ubuntu/".to_owned(),
+        verification: VerificationInput {
+            scheme: "pinned".to_owned(),
+            key_id: "ubuntu-fixture".to_owned(),
+            public_key: "ubuntu-fixture-key".to_owned(),
+        },
+        options: PortableOptions {
+            index_path: String::new(),
+            suite: "noble".to_owned(),
+            components: vec!["main".to_owned()],
+            architectures: vec!["amd64".to_owned()],
+        },
+    };
+    let normalized = sources::normalize(&ubuntu).unwrap();
+    assert_eq!(normalized.profile, "ubuntu");
+    assert_eq!(normalized.suite, "noble");
+    assert!(normalized.deb822.contains("Suites: noble"));
+    assert_ne!(normalized.endpoint_key, normalized.cache_key);
 }
 
 #[laravel::test]
@@ -337,6 +443,7 @@ async fn a_debian_package_preview_is_ready_for_the_explicit_target(_app: laravel
     assert_eq!(item.family, "deb");
     assert!(item.provider_available);
     assert!(item.message.contains("debian:trixie:amd64"));
+    assert!(item.message.contains("ubuntu:noble:amd64"));
     assert_eq!(item.reason_code, None);
 
     let bad = temp.path().join("arm.deb");
