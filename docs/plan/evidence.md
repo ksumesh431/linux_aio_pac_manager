@@ -704,3 +704,5 @@ Screenshots: `target/e2e/s12/apt-source-review.png`, `apt-source-saved.png`, `ap
 **X01 matrix.** M2 (Plasma Wayland), M1 (GNOME/Mutter Wayland) and M3 (GNOME/Mutter Xorg) ran the changed Repositories form natively in their real sessions: select the Debian kind, enter the pinned suite/key, review and apply the source change, and show the saved row. Screenshots: `apt-source-review-m1.png`, `apt-source-saved-m1.png`, `apt-source-review-m3.png`, `apt-source-saved-m3.png`. M4 (Plasma Xorg) was not re-run: the overlay has no Rust/GTK development toolchain, so the new binary could not be built there this session; the M4 manager layout is covered by the earlier S10 journey but the new form is not claimed for M4.
 
 **Still open.** X01 M4 for the changed form. The foreign-host run covers the adapter/transaction cells, not the manager UI. X05 remains deferred to S23 by D15; the X07 owner waiver remains and accessibility is not claimed.
+
+**Hosted CI (2026-12-13).** Commit `e46f9f8` run `49096443390` passed Rust and Frontend, including the Debian source/editor, intake, catalog and operation tests.
