@@ -1,6 +1,6 @@
 # AIO PAC Manager — current handoff
 
-**Last updated:** 2026-12-14 · **Phase:** S00–S15 implemented and verified locally; hosted CI pending · **Next planned:** commit S15, then S16 AUR.
+**Last updated:** 2026-12-14 · **Phase:** S00–S15 verified · **Next planned:** S16 AUR.
 **Repository state:** `main` at **`09d3878`** (S14 closed) plus the S15 working tree. Remote `git@github.com:ksumesh431/linux_aio_pac_manager.git`; no VM, container or manager-owned image is running.
 
 ## Read in this order
@@ -32,7 +32,7 @@
 | S12 | verified; X01 M4 owner-waived (current Plasma is Wayland-only); X05/X07 inherited deferrals | Debian trixie profile/target, signed offers, exact/local install with receipt, dpkg read-back, GTK/Qt launch |
 | S13 | verified | Ubuntu noble profile/image/keys, revision-bound targets, two-source isolation, target choice, native M1/M2/M3 source/offer journey; hosted CI `49107935463` and `49108972806` |
 | S14 | verified | Fedora 43 RPM parser, DNF5 source/query/stored transaction, package-signed trust, exact local/offer lifecycle, GTK+Qt native windows, noarch and negative cases; hosted CI `49143755297` |
-| S15 | implemented and verified locally; hosted CI pending | Arch rolling pacman profile, `.PKGINFO` parser, signed snapshot/database, exact transaction, GTK/Qt/any lifecycle, conflict/snapshot/AUR negatives |
+| S15 | verified | Arch rolling pacman profile, `.PKGINFO` parser, signed snapshot/database, exact transaction, GTK/Qt/any lifecycle, conflict/snapshot/AUR negatives; hosted CI `49160892204` |
 
 **Current checks (last run):** `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked` (**135 passed; the real lab cells are ignored**), `npm run types:check`, `npm run check`, `npm run build`, `npm run test:desktop`, the S06/S07 lifecycles, the S08 source UI check and both ignored lab tests pass; S09 has automated catalog coverage. S15 adds **8 Arch labs** and the Arch manager HTTP test; S12–S14 regressions (7 `dnf`, 7 `apt_lab`, 4 `deb_ubuntu`, 2 `deb_lifecycle`, 1 `deb_offer`, 2 `guest_runtime`) pass. Feature gate: `cargo clippy --features flatpak --all-targets -- -D warnings`, the parser test and **13 real Flatpak lab tests** pass under `/tmp/aio-s10` (source/offers, remote lifecycle, bundle, cancellation, native intake, GTK window/menu, bad signature, changed commit, external ref, branches, system lookalike, `.flatpakref`/`.flatpakrepo` routes, offline offer cache). Feature-enabled native UI journey passes with screenshots `flatpak-catalog/review/installed/library/removal-review/removed.png` and `flatpak-gtk-window.png`. Native screenshots: `target/e2e/desktop-shell.png`, `desktop-installed.png`, `desktop-activity.png`, `recovery-activity.png`, `native-drop-preview.png`, `appimage-installed.png`, `appimage-check-review.png`, `appimage-check-complete.png`, `appimage-removal-review.png`, `appimage-removed.png`, `appimage-activity-history.png`, `appimage-menu-launch.png`, `tar-menu-launch.png`, `tar-installed.png`, `tar-check-review.png`, `tar-check-complete.png`, `tar-removal-review.png`, `tar-removed.png`, `tar-activity-history.png`, `desktop-repositories.png`, `source-review.png`, `source-updated.png`, `source-repositories.png`, `source-retired.png`.
 
@@ -84,11 +84,11 @@
 - **Desktop e2e:** `tests/e2e/arch_lifecycle.py` runs the Arch source/offer journey; `AIO_S15_SOURCE_ONLY=1` runs the source form, `AIO_S15_QT=1` selects the Qt offer. Screenshots are in `target/e2e/s15/`.
 - Known quirk: the server logs `GET 499` for static assets even when they load; direct curl and screenshots prove delivery. Do not “fix” working assets from that log alone. Activity pages do not auto-refresh; reload to see a plan reach review.
 
-## Next exact action: commit S15, wait for hosted CI, then start S16 AUR
+## Next exact action: start S16 (AUR reviewed builds)
 
-S15 is implemented and verified locally: [S15-01](docs/plan/evidence.md#s15-01--arch-pacman-adapter-signed-snapshots-and-guest-lifecycle). The native `.PKGINFO` parser, signed sync database and exact transaction, GTK/Qt/`any` lifecycle, changed-snapshot and mismatched-base blocks, conflicts, invalid signatures and AUR-recipe routing pass. Native M2 ran the full GTK and Qt journeys; M1/M3 ran the Arch source form. M4 is skipped only under the owner's Plasma Xorg exception.
+S15 is closed: [S15-01](docs/plan/evidence.md#s15-01--arch-pacman-adapter-signed-snapshots-and-guest-lifecycle). Read the S16 card, [AUR](docs/plan/08-subsystems.md#aur), [E16](docs/plan/13-scenarios.md#e16), [trust](docs/plan/11-validation.md#trust-policy) and the adapter checklist before changing code. S16 adds `packages/aur.rs`, isolated F05 recipes and `tests/aur.rs`; AUR is never a pacman binary mirror, metadata sync never builds, and a reviewed build must run only in a separate disposable unprivileged builder with all reviewed bytes pinned.
 
-Commit and push this working tree, wait for hosted CI, then record the CI run and audit the S15 gate before starting S16. S16 must keep AUR recipes separate from pacman binary mirrors, bind reviewed recipe/source bytes to the plan, and build only in a disposable unprivileged builder. Do not claim X05 or accessibility; D15 defers X05 to S23 and the X07 waiver remains.
+Do not claim X05 or accessibility; D15 defers X05 to S23 and the X07 waiver remains. The shared Arch ownership slot is `pacman\0<name>\0<arch>`, and AUR-built output must reuse the S15 installer rather than installing directly.
 
 ## Update protocol
 
