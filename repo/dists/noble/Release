@@ -1,0 +1,23 @@
+Architectures: amd64
+Codename: noble
+Components: main
+Date: Sun, 13 Dec 2026 10:59:18 +0000
+Label: UbuntuFixture
+Origin: UbuntuFixture
+Suite: noble
+MD5Sum:
+ 39d2fc0e3d857c64a3ae9d26fe4ac7bd              148 Release
+ e7e15dcb847fa746e47dbc0a29d59708             1040 main/binary-amd64/Packages
+ 5fd95dcd2d05cf63efa2bc11ab22f422              521 main/binary-amd64/Packages.gz
+SHA1:
+ 8e90c41688ad0a1cc92e6aec6b74c657a142d053              148 Release
+ ea23ab857e5b66cb18fabe8463c53e41cf18da97             1040 main/binary-amd64/Packages
+ 98477db6586ce8df94e0477933f075f424a1bb78              521 main/binary-amd64/Packages.gz
+SHA256:
+ 1be55be8f92519df5af3e50272be93f76ed64e3e2659cc38c53856475ff5912d              148 Release
+ 96c54d1a6a59c06891b9fe9952f91bbf5b97dbb9241dbfab2ae5ab093ab0f2e8             1040 main/binary-amd64/Packages
+ 4fa839e430fe65a878c59e7a79fbc7679e8e46a7b1836d1dbc2445515b7cc57c              521 main/binary-amd64/Packages.gz
+SHA512:
+ aa41053ff94e94ac7d1b6cf964e7f80dbd8b5ca2f2bbc30aeb32c1f915896e9ea6aaab54550a98f1227cc88b7460009a4f9362e8b7cd9f46289a2e7e5c22a33e              148 Release
+ 7270d20483d3279eb57adfb147f91c4575a1011d858441b3af97d149253b68056847e2f02bede7ef02a08a62f4e2a7a103d4015ee29ef9b1e6f8dbb909a938cd             1040 main/binary-amd64/Packages
+ 532f331ae22b6ef869dd84a39fa9bdc262bfdfc193eb46a1b70da142a6685a03984badc8b967e6cb791700c93e3d326d60f4c0e99f7964edf12496c894cc949b              521 main/binary-amd64/Packages.gz
