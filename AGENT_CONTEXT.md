@@ -1,6 +1,6 @@
 # AIO PAC Manager — current handoff
 
-**Last updated:** 2026-12-13 · **Phase:** S00–S11 verified per their gates; S12 Debian adapter and real signed-repository lab pass · **Next planned:** wire the Debian source/target into the manager and close the recurring gate; S12 is not closed.
+**Last updated:** 2026-12-13 · **Phase:** S00–S11 verified per their gates; S12 Debian adapter, real signed-repository lab and hosted CI pass · **Next planned:** wire the Debian source/target into the manager and close the recurring gate; S12 is not closed.
 **Repository state:** checkpoint tag **`s00-s04`**; S05–S10 changes are in the working tree (no new commit/tag yet). This checkout has **no git remote**. Inspect `git status` for the S05–S09 diff.
 
 ## Read in this order

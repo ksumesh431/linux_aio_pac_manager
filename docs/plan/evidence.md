@@ -675,3 +675,5 @@ The reproducible fixture recipe is `tests/fixtures/apt/build-fixture.sh`: it gen
 **Default gate.** `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings` and `cargo test --locked` pass with **122 passed** (the S12 lab cells and earlier provider labs remain ignored). The Debian adapter adds no crate dependency. Release desktop binary `70,172,976 → 70,319,808 B (+146,832)** and no frontend change; the X05 idle series remains deferred to S23 by D15 and is not claimed.
 
 **Still open (S12 not closed).** The APT source is not yet wired into the reviewed source-definition/catalog path or the Repositories UI; there is no install plan/preparation/receipt/removal integration for a Debian target; the recurring E12/X01–X05/X07 gate is not complete, and the foreign-host launch cell has no desktop session. No S13 work has started.
+
+**Hosted CI (2026-12-13).** Commit `952bac4` run `49082938196` passed Rust and Frontend, including the new Debian adapter unit tests and the non-ignored guest checks.
