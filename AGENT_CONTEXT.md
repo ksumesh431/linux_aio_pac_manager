@@ -1,6 +1,6 @@
 # AIO PAC Manager — current handoff
 
-**Last updated:** 2026-12-14 · **Phase:** S00–S17.b implemented and verified locally; hosted CI pending · **Next planned:** commit S17.b, then S18.
+**Last updated:** 2026-12-14 · **Phase:** S00–S17.b verified · **Next planned:** S18.
 **Repository state:** `main` at **`3801fc8`** (S17.a closed) plus the S17.b working tree. Remote `git@github.com:ksumesh431/linux_aio_pac_manager.git`; no VM, container or manager-owned image is running.
 
 ## Read in this order
@@ -36,7 +36,7 @@
 | S16 | verified | AUR recipe source, split-output review, `reviewed_recipe` ack, disposable unprivileged builder, output validation, recipe provenance, cancel/interrupt/failed-build negatives; hosted CI `49172929504` |
 | S17 | verified | Alpine apk triplet/index parser, signed source and exact transaction, musl GTK/Qt/noarch guest lifecycle, native `apk` read-back, local/source/staleness/Android/ABI/key/dependency negatives; hosted CI `49249858730` |
 | S17.a | verified | Void XBPS props/files parser, pinned repodata and OpenSSH key fingerprint, `.sig2` package signatures, local one-package index, exact glibc guest transaction, native `xbps-query` read-back, GTK/Qt/noarch lifecycle, revision/signer/conflict/ABI negatives; hosted CI `49279456300` |
-| S17.b | implemented and verified locally; hosted CI pending | Slackware pkgtools tuple/parser, signed release tree and package `.asc`, `.tgz`/`.txz` local and offer installs, inert hooks, prerequisite/base-file checks, native package log/entry read-back, GTK/Qt/noarch lifecycle, missing/collision/signer/release negatives |
+| S17.b | verified | Slackware pkgtools tuple/parser, signed release tree and package `.asc`, `.tgz`/`.txz` local and offer installs, inert hooks, prerequisite/base-file checks, native package log/entry read-back, GTK/Qt/noarch lifecycle, missing/collision/signer/release negatives; hosted CI `49346824799` |
 
 **Current checks (last run):** `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked` (**143 passed; the real lab cells are ignored**), `npm run types:check`, `npm run check`, `npm run build`, `npm run test:desktop`, the S06/S07 lifecycles, the S08 source UI check and both ignored lab tests pass; S09 has automated catalog coverage. S15 adds **8 Arch labs** and the Arch manager HTTP test; S16 adds **7 AUR labs** and the AUR manager HTTP test; S17 adds **7 Alpine labs** and the Alpine manager HTTP test; S17.a adds **7 XBPS labs** and the Void manager HTTP test; S17.b adds **7 Slackware labs** and the Slackware manager HTTP test. The S14–S17.a fixture labs were not rerun after their `/tmp` fixtures were cleared (disclosed in evidence); their adapters are unchanged except the shared boxed plan payload. Feature gate: `cargo clippy --features flatpak --all-targets -- -D warnings`, the parser test and **13 real Flatpak lab tests** pass under `/tmp/aio-s10` (source/offers, remote lifecycle, bundle, cancellation, native intake, GTK window/menu, bad signature, changed commit, external ref, branches, system lookalike, `.flatpakref`/`.flatpakrepo` routes, offline offer cache). Feature-enabled native UI journey passes with screenshots `flatpak-catalog/review/installed/library/removal-review/removed.png` and `flatpak-gtk-window.png`. Native screenshots: `target/e2e/desktop-shell.png`, `desktop-installed.png`, `desktop-activity.png`, `recovery-activity.png`, `native-drop-preview.png`, `appimage-installed.png`, `appimage-check-review.png`, `appimage-check-complete.png`, `appimage-removal-review.png`, `appimage-removed.png`, `appimage-activity-history.png`, `appimage-menu-launch.png`, `tar-menu-launch.png`, `tar-installed.png`, `tar-check-review.png`, `tar-check-complete.png`, `tar-removal-review.png`, `tar-removed.png`, `tar-activity-history.png`, `desktop-repositories.png`, `source-review.png`, `source-updated.png`, `source-repositories.png`, `source-retired.png`.
 
@@ -105,11 +105,9 @@
 - **QEMU after `/tmp` cleanup:** if `/tmp/aio-qemu` is gone, extract `qemu-system-x86` and its dependencies with `apt-get download` (no root install); `-L` must point at `/usr/share/seabios` and `LD_LIBRARY_PATH` at the extracted lib directory.
 - Known quirk: the server logs `GET 499` for static assets even when they load; direct curl and screenshots prove delivery. Do not “fix” working assets from that log alone. Activity pages do not auto-refresh; reload to see a plan reach review.
 
-## Next exact action: commit S17.b, wait for hosted CI, then start S18
+## Next exact action: start S18
 
-S17.b is implemented and verified locally: [S17.b-01](docs/plan/evidence.md#s17b-01--slackware-pkgtools-release-tree-and-single-package-guest-install). The adapter adds one pinned pkgtools profile, signed release-tree/package verification, exact tuple parsing, inert hook review, prerequisite and base-file checks, native package-log read-back and shared launch/removal. No dependency solver, portable fallback or new route was added; D21 records the boundary.
-
-Commit and push this working tree, wait for hosted CI, then record the run and audit the S17.b gate before starting S18. Do not claim X05 or accessibility; D15 defers X05 to S23 and the X07 waiver remains.
+S17.b is closed: [S17.b-01](docs/plan/evidence.md#s17b-01--slackware-pkgtools-release-tree-and-single-package-guest-install). Read the S18 card and its linked sections before changing code. Do not claim X05 or accessibility; D15 defers X05 to S23 and the X07 waiver remains.
 
 ## Update protocol
 
