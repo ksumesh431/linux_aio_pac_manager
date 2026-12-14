@@ -1,6 +1,6 @@
 # AIO PAC Manager — current handoff
 
-**Last updated:** 2026-12-14 · **Phase:** S00–S17 implemented and verified locally; hosted CI pending · **Next planned:** commit S17, then S17.a Void.
+**Last updated:** 2026-12-14 · **Phase:** S00–S17 verified · **Next planned:** S17.a Void XBPS.
 **Repository state:** `main` at **`8442f73`** (S15 closed) plus the S16 working tree. Remote `git@github.com:ksumesh431/linux_aio_pac_manager.git`; no VM, container or manager-owned image is running.
 
 ## Read in this order
@@ -34,7 +34,7 @@
 | S14 | verified | Fedora 43 RPM parser, DNF5 source/query/stored transaction, package-signed trust, exact local/offer lifecycle, GTK+Qt native windows, noarch and negative cases; hosted CI `49143755297` |
 | S15 | verified | Arch rolling pacman profile, `.PKGINFO` parser, signed snapshot/database, exact transaction, GTK/Qt/any lifecycle, conflict/snapshot/AUR negatives; hosted CI `49160892204` |
 | S16 | verified | AUR recipe source, split-output review, `reviewed_recipe` ack, disposable unprivileged builder, output validation, recipe provenance, cancel/interrupt/failed-build negatives; hosted CI `49172929504` |
-| S17 | implemented and verified locally; hosted CI pending | Alpine apk triplet/index parser, signed source and exact transaction, musl GTK/Qt/noarch guest lifecycle, native `apk` read-back, local/source/staleness/Android/ABI/key/dependency negatives |
+| S17 | verified | Alpine apk triplet/index parser, signed source and exact transaction, musl GTK/Qt/noarch guest lifecycle, native `apk` read-back, local/source/staleness/Android/ABI/key/dependency negatives; hosted CI `49249858730` |
 
 **Current checks (last run):** `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked` (**139 passed; the real lab cells are ignored**), `npm run types:check`, `npm run check`, `npm run build`, `npm run test:desktop`, the S06/S07 lifecycles, the S08 source UI check and both ignored lab tests pass; S09 has automated catalog coverage. S15 adds **8 Arch labs** and the Arch manager HTTP test; S16 adds **7 AUR labs** and the AUR manager HTTP test; S17 adds **7 Alpine labs** and the Alpine manager HTTP test. S12–S16 adapter code is unchanged by S17 beyond the additive plan field; the S14/S15 fixture labs were not rerun after their `/tmp` fixtures were cleared (disclosed in S17 evidence). Feature gate: `cargo clippy --features flatpak --all-targets -- -D warnings`, the parser test and **13 real Flatpak lab tests** pass under `/tmp/aio-s10` (source/offers, remote lifecycle, bundle, cancellation, native intake, GTK window/menu, bad signature, changed commit, external ref, branches, system lookalike, `.flatpakref`/`.flatpakrepo` routes, offline offer cache). Feature-enabled native UI journey passes with screenshots `flatpak-catalog/review/installed/library/removal-review/removed.png` and `flatpak-gtk-window.png`. Native screenshots: `target/e2e/desktop-shell.png`, `desktop-installed.png`, `desktop-activity.png`, `recovery-activity.png`, `native-drop-preview.png`, `appimage-installed.png`, `appimage-check-review.png`, `appimage-check-complete.png`, `appimage-removal-review.png`, `appimage-removed.png`, `appimage-activity-history.png`, `appimage-menu-launch.png`, `tar-menu-launch.png`, `tar-installed.png`, `tar-check-review.png`, `tar-check-complete.png`, `tar-removal-review.png`, `tar-removed.png`, `tar-activity-history.png`, `desktop-repositories.png`, `source-review.png`, `source-updated.png`, `source-repositories.png`, `source-retired.png`.
 
@@ -95,11 +95,11 @@
 - **QEMU after `/tmp` cleanup:** if `/tmp/aio-qemu` is gone, extract `qemu-system-x86` and its dependencies with `apt-get download` (no root install); `-L` must point at `/usr/share/seabios` and `LD_LIBRARY_PATH` at the extracted lib directory.
 - Known quirk: the server logs `GET 499` for static assets even when they load; direct curl and screenshots prove delivery. Do not “fix” working assets from that log alone. Activity pages do not auto-refresh; reload to see a plan reach review.
 
-## Next exact action: commit S17, wait for hosted CI, then start S17.a (Void XBPS)
+## Next exact action: start S17.a (Void XBPS)
 
-S17 is implemented and verified locally: [S17-01](docs/plan/evidence.md#s17-01--alpine-apk-source-signed-index-and-musl-guest-install). The Alpine adapter adds one typed profile and index/package parser, preserves signed local/repository paths, reuses the shared catalog/journal/review/guest/launch/removal path, and proves native `apk` read-back plus GTK/Qt/noarch launch on a glibc host. No parallel router or dependency solver was added; D19 records the Alpine control-stream checksum/signature semantics.
+S17 is closed: [S17-01](docs/plan/evidence.md#s17-01--alpine-apk-source-signed-index-and-musl-guest-install). Read the S17.a card, [Void XBPS](docs/plan/08-subsystems.md#void-xbps), [E17.a](docs/plan/13-scenarios.md#e17a), [archive dispatch](docs/plan/07-intake.md#archive-dispatch) and the adapter checklist. S17.a adds `packages/xbps.rs`, a pinned glibc Void profile and `tests/xbps.rs`: verify `props.plist`/`files.plist` as data, bind the exact `_revision`, build an isolated one-package local index, verify signed repodata/package signatures and resolve from approved repositories. Install in the guest, compare native `xbps-query` state, launch and remove the exact image; stop if an exact version or dependency origin cannot be proved.
 
-Commit and push this working tree, wait for hosted CI, then record the run and audit the S17 gate before starting S17.a. S17.a adds Void XBPS with a glibc profile, local `.xbps` and signed offers; it must stop if an exact version or dependency origin cannot be proved. Do not claim X05 or accessibility; D15 defers X05 to S23 and the X07 waiver remains.
+Do not claim X05 or accessibility; D15 defers X05 to S23 and the X07 waiver remains.
 
 ## Update protocol
 
