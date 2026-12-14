@@ -52,6 +52,7 @@ function SourceFields({ definition }: { definition?: SourceDefinition }) {
     const isPacman = kind === 'pacman';
     const isApk = kind === 'apk';
     const isXbps = kind === 'xbps';
+    const isSlackware = kind === 'slackware';
     const isAur = kind === 'aur';
     const isUbuntu = aptProfile === 'ubuntu';
     return (
@@ -70,6 +71,7 @@ function SourceFields({ definition }: { definition?: SourceDefinition }) {
                     <option value="pacman">Arch pacman repository</option>
                     <option value="apk">Alpine apk repository</option>
                     <option value="xbps">Void XBPS repository</option>
+                    <option value="slackware">Slackware release tree</option>
                     <option value="aur">AUR recipe source (metadata only)</option>
                 </select>
             </label>
@@ -96,9 +98,11 @@ function SourceFields({ definition }: { definition?: SourceDefinition }) {
                           ? 'HTTPS Alpine mirror root'
                           : isXbps
                             ? 'HTTPS Void mirror root'
-                            : isAur
-                              ? 'HTTPS AUR metadata origin'
-                              : 'Base URL'}
+                            : isSlackware
+                              ? 'HTTPS Slackware mirror root'
+                              : isAur
+                                ? 'HTTPS AUR metadata origin'
+                                : 'Base URL'}
                 <input
                     name="base_url"
                     type="url"
@@ -321,6 +325,89 @@ function SourceFields({ definition }: { definition?: SourceDefinition }) {
                     <p className="text-xs text-[#706f6c] dark:text-[#a1a09a] sm:col-span-2">
                         Void packages are glibc binaries and run only inside the pinned Void guest. The repodata SHA-256
                         and native package signatures are checked before apply.
+                    </p>
+                </>
+            ) : isSlackware ? (
+                <>
+                    <input type="hidden" name="profile" value="slackware" />
+                    <label className="text-sm">
+                        Release
+                        <input
+                            name="release"
+                            defaultValue={
+                                definition?.kind === 'slackware' ? definition.options.release : 'slackware64-15.0'
+                            }
+                            required
+                            maxLength={32}
+                            className={fieldClass}
+                        />
+                    </label>
+                    <label className="text-sm">
+                        Architecture
+                        <input
+                            name="architectures"
+                            defaultValue={definition?.options.architectures.join(' ') ?? 'x86_64'}
+                            required
+                            maxLength={32}
+                            className={fieldClass}
+                        />
+                    </label>
+                    <label className="text-sm">
+                        Key trust
+                        <select
+                            name="scheme"
+                            defaultValue={definition?.verification.scheme === 'profile' ? 'profile' : 'pinned'}
+                            className={fieldClass}
+                        >
+                            <option value="pinned">Explicitly pinned release key</option>
+                            <option value="profile">Pinned Slackware release key</option>
+                        </select>
+                    </label>
+                    <label className="text-sm">
+                        Key ID
+                        <input
+                            name="key_id"
+                            defaultValue={definition?.verification.key_id ?? 'slackware-release'}
+                            required
+                            maxLength={128}
+                            className={fieldClass}
+                        />
+                    </label>
+                    <label className="text-sm">
+                        CHECKSUMS.md5 SHA-256 pin
+                        <input
+                            name="repodata"
+                            defaultValue={definition?.options.repodata ?? ''}
+                            required
+                            minLength={64}
+                            maxLength={64}
+                            className={`${fieldClass} font-mono`}
+                        />
+                    </label>
+                    <label className="text-sm">
+                        PACKAGES.TXT SHA-256 pin
+                        <input
+                            name="index_path"
+                            defaultValue={definition?.options.index_path ?? ''}
+                            required
+                            minLength={64}
+                            maxLength={64}
+                            className={`${fieldClass} font-mono`}
+                        />
+                    </label>
+                    <label className="text-sm sm:col-span-2">
+                        Slackware release key (armored)
+                        <textarea
+                            name="public_key"
+                            defaultValue={definition?.verification.public_key ?? ''}
+                            required
+                            rows={5}
+                            className={`${fieldClass} font-mono`}
+                        />
+                    </label>
+                    <p className="text-xs text-[#706f6c] dark:text-[#a1a09a] sm:col-span-2">
+                        Slackware pkgtools has no dependency solver. Only the single reviewed package on the pinned
+                        release tree is supported; hooks run only in the private guest after confirmation.
                     </p>
                 </>
             ) : isAur ? (
@@ -552,9 +639,11 @@ function SourceFields({ definition }: { definition?: SourceDefinition }) {
                         ? 'Enabled (verifies the signed Alpine index now; unchecked saves a draft offline)'
                         : isXbps
                           ? 'Enabled (verifies the pinned Void repodata now; unchecked saves a draft offline)'
-                          : isAur
-                            ? 'Enabled (fetches bounded AUR recipe metadata now; unchecked saves a draft offline)'
-                            : 'Enabled (verifies the signed index now; unchecked saves a draft offline)'}
+                          : isSlackware
+                            ? 'Enabled (verifies the signed Slackware release tree now; unchecked saves a draft offline)'
+                            : isAur
+                              ? 'Enabled (fetches bounded AUR recipe metadata now; unchecked saves a draft offline)'
+                              : 'Enabled (verifies the signed index now; unchecked saves a draft offline)'}
             </label>
         </div>
     );

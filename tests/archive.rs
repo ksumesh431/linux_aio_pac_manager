@@ -622,7 +622,7 @@ async fn f09_package_archives_route_as_documented(app: Application) -> laravel::
     let expected = [
         ("tar", true, None),
         ("tar", true, None),
-        ("slackware", false, Some("provider_unavailable")),
+        ("slackware", false, Some("no_entrypoint")),
         ("xbps", false, Some("invalid_package")),
         ("ambiguous", false, Some("ambiguous_archive")),
         ("ambiguous", false, Some("ambiguous_archive")),

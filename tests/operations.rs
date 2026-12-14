@@ -227,6 +227,7 @@ async fn manager_counts_are_projected_for_the_shell(app: Application) -> laravel
         pacman: None,
         apk: None,
         xbps: None,
+        slackware: None,
         recipe: None,
     };
     Operation::factory()
@@ -264,6 +265,7 @@ async fn confirmations_must_match_required_acknowledgements(_app: Application) -
         pacman: None,
         apk: None,
         xbps: None,
+        slackware: None,
         recipe: None,
     };
     let plan_json = serde_json::to_string(&plan).unwrap();

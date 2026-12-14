@@ -33,6 +33,7 @@ pub async fn store(
         "pacman" => "pacman",
         "apk" => "apk",
         "xbps" => "xbps",
+        "slackware" => "slackware",
         "aur" => "aur",
         _ => return Ok(Redirect::back().with("status", "This file has no available installer.")),
     };

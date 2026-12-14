@@ -143,6 +143,7 @@ async fn apply(
             pacman: None,
             apk: None,
             xbps: None,
+            slackware: None,
             recipe: None,
         })
         .await

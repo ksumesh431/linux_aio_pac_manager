@@ -198,6 +198,7 @@ async fn a_local_void_package_moves_through_plan_apply_observe_and_remove(
         pacman: None,
         apk: None,
         xbps: Some(Box::new(plan.clone())),
+        slackware: None,
         recipe: None,
     };
     let provider = AppImageProvider::new(data.path(), applications.path());
@@ -255,6 +256,7 @@ async fn a_local_void_package_moves_through_plan_apply_observe_and_remove(
         pacman: None,
         apk: None,
         xbps: None,
+        slackware: None,
         recipe: None,
     };
     assert_eq!(
@@ -336,7 +338,7 @@ async fn prepare_xbps_offer(
     use app::services::operations::Intent;
     let offer = offers
         .iter()
-        .find(|offer| offer.name == name)
+        .find(|offer| offer.name == name && offer.source_key == source.public_key)
         .expect("the requested Void offer exists")
         .clone();
     let prepare = Intent {
@@ -443,6 +445,7 @@ async fn a_signed_void_source_syncs_and_installs_an_exact_package(_app: laravel:
             kind: "install".to_owned(),
             marker: plan.display_name.clone(),
             xbps: Some(Box::new(plan.clone())),
+            slackware: None,
             ..app::services::operations::Plan::default()
         };
         std::thread::Builder::new()
@@ -504,6 +507,7 @@ async fn a_signed_void_source_syncs_and_installs_an_exact_package(_app: laravel:
         pacman: None,
         apk: None,
         xbps: Some(Box::new(plan.clone())),
+        slackware: None,
         recipe: None,
     };
     assert_eq!(
@@ -578,6 +582,7 @@ async fn a_signed_void_source_syncs_and_installs_an_exact_package(_app: laravel:
         pacman: None,
         apk: None,
         xbps: None,
+        slackware: None,
         recipe: None,
     };
     assert_eq!(
@@ -715,6 +720,7 @@ async fn install_local_xbps(
         pacman: None,
         apk: None,
         xbps: Some(Box::new(plan.clone())),
+        slackware: None,
         recipe: None,
     };
     assert_eq!(
@@ -847,6 +853,7 @@ async fn paired_void_gtk_qt_and_noarch_images_launch_and_remove_independently(
             pacman: None,
             apk: None,
             xbps: None,
+            slackware: None,
             recipe: None,
         };
         assert_eq!(provider.apply(&removal).await.unwrap(), Observation::Absent);
@@ -878,6 +885,7 @@ async fn paired_void_gtk_qt_and_noarch_images_launch_and_remove_independently(
                 pacman: None,
                 apk: None,
                 xbps: Some(Box::new(qt.clone())),
+                slackware: None,
                 recipe: None,
             })
             .await,
@@ -912,6 +920,7 @@ async fn paired_void_gtk_qt_and_noarch_images_launch_and_remove_independently(
         pacman: None,
         apk: None,
         xbps: None,
+        slackware: None,
         recipe: None,
     };
     assert_eq!(provider.apply(&removal).await.unwrap(), Observation::Absent);

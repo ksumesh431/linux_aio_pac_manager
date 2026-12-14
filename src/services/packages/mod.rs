@@ -9,6 +9,7 @@ pub mod flatpak;
 pub mod guest;
 pub mod openpgp;
 pub mod pacman;
+pub mod slackware;
 pub mod xbps;
 
 pub use appimage::{

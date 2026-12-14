@@ -84,6 +84,7 @@ impl SourceInput {
                     || self.kind == "pacman"
                     || self.kind == "apk"
                     || self.kind == "xbps"
+                    || self.kind == "slackware"
                 {
                     match self.scheme.as_deref() {
                         Some("pinned") => "pinned",

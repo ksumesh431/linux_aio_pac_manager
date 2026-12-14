@@ -153,6 +153,7 @@ async fn a_local_arch_package_moves_through_plan_apply_observe_and_remove(
         pacman: Some(plan.clone()),
         apk: None,
         xbps: None,
+        slackware: None,
         recipe: None,
     };
     let provider = AppImageProvider::new(data.path(), applications.path());
@@ -215,6 +216,7 @@ async fn a_local_arch_package_moves_through_plan_apply_observe_and_remove(
         pacman: None,
         apk: None,
         xbps: None,
+        slackware: None,
         recipe: None,
     };
     assert_eq!(
@@ -401,6 +403,7 @@ async fn a_signed_arch_source_syncs_and_installs_an_exact_package(_app: laravel:
         pacman: Some(plan.clone()),
         apk: None,
         xbps: None,
+        slackware: None,
         recipe: None,
     };
     assert_eq!(
@@ -467,6 +470,7 @@ async fn a_signed_arch_source_syncs_and_installs_an_exact_package(_app: laravel:
         pacman: None,
         apk: None,
         xbps: None,
+        slackware: None,
         recipe: None,
     };
     assert_eq!(
@@ -675,6 +679,7 @@ async fn install_local_pacman(
         pacman: Some(plan.clone()),
         apk: None,
         xbps: None,
+        slackware: None,
         recipe: None,
     };
     assert_eq!(
@@ -811,6 +816,7 @@ async fn paired_gtk_qt_and_any_images_launch_and_remove_independently(
             pacman: None,
             apk: None,
             xbps: None,
+            slackware: None,
             recipe: None,
         };
         assert_eq!(provider.apply(&removal).await.unwrap(), Observation::Absent);
@@ -851,6 +857,7 @@ async fn paired_gtk_qt_and_any_images_launch_and_remove_independently(
         pacman: None,
         apk: None,
         xbps: None,
+        slackware: None,
         recipe: None,
     };
     assert_eq!(provider.apply(&removal).await.unwrap(), Observation::Absent);

@@ -495,6 +495,7 @@ async fn a_deb_target_choice_renders_and_persists_through_the_review_pages(app: 
             pacman: None,
             apk: None,
             xbps: None,
+            slackware: None,
             recipe: None,
         })
         .await
@@ -606,6 +607,7 @@ async fn a_local_rpm_reaches_review_and_installs_through_the_queue(app: Applicat
             pacman: None,
             apk: None,
             xbps: None,
+            slackware: None,
             recipe: None,
         })
         .await
@@ -720,6 +722,7 @@ async fn a_local_arch_package_reaches_review_and_installs_through_the_queue(app:
             pacman: None,
             apk: None,
             xbps: None,
+            slackware: None,
             recipe: None,
         })
         .await
@@ -832,6 +835,7 @@ async fn a_local_alpine_package_reaches_review_and_installs_through_the_queue(ap
             pacman: None,
             apk: None,
             xbps: None,
+            slackware: None,
             recipe: None,
         })
         .await
@@ -944,10 +948,129 @@ async fn a_local_void_package_reaches_review_and_installs_through_the_queue(app:
             pacman: None,
             apk: None,
             xbps: None,
+            slackware: None,
             recipe: None,
         })
         .await
         .expect("the Void removal applies");
+    assert!(!app::services::packages::guest::image_exists(&image_id).await);
+    Ok(())
+}
+
+#[ignore = "lab: needs rootless Podman, the Slackware image and the fixture"]
+#[laravel::test]
+async fn a_local_slackware_package_reaches_review_and_installs_through_the_queue(
+    app: Application,
+) -> laravel::Result<()> {
+    let temp = tempdir().unwrap();
+    let data = temp.path().join("data");
+    let applications = temp.path().join("applications");
+    let fake = TauriFake::new().with_data_dir(&data);
+    let _tauri = app.swap(fake.handle());
+    let package = std::env::var("AIO_S17B_PACKAGE")
+        .unwrap_or_else(|_| "/tmp/aio-s17b/out/local/desk-clock-1.2-x86_64-2.txz".to_owned());
+    fake.script_open_files(Some(vec![std::path::PathBuf::from(package)]));
+
+    let response = app.post("/file-selections").await;
+    response.assert_redirect();
+    let location = response.header("location").expect("redirect location").to_owned();
+    let batch_key = location.trim_start_matches("/intake/").to_owned();
+    let page = app.get(&location).await;
+    page.assert_ok()
+        .assert_inertia()
+        .component("Intake/Preview")
+        .equals("batch.items.0.family", "slackware")
+        .equals("batch.items.0.providerAvailable", true);
+    let intake_key = page
+        .assert_inertia()
+        .prop("batch.items.0.intakeKey")
+        .and_then(|value| value.as_str())
+        .expect("intake key")
+        .to_owned();
+    let message = page
+        .assert_inertia()
+        .prop("batch.items.0.message")
+        .and_then(|value| value.as_str())
+        .expect("intake message")
+        .to_owned();
+    assert!(message.contains("slackware:15.0:x86_64"), "{message}");
+
+    let response = app
+        .post(format!("/intake/{batch_key}/installations"))
+        .form([("request_key", generate_key()), ("intake_key", intake_key)])
+        .await;
+    response.assert_redirect();
+    let operation_key = response
+        .header("location")
+        .expect("activity location")
+        .trim_start_matches("/activity/")
+        .to_owned();
+    let provider = AppImageProvider::new(&data, &applications);
+    app::services::operations::run_until_idle(&provider, 8).await.unwrap();
+    let planned = find_operation(&operation_key).await;
+    assert_eq!(planned.state, "awaiting_review");
+    let page = app.get(format!("/activity/{operation_key}")).await;
+    page.assert_ok()
+        .assert_inertia()
+        .component("Activity/Show")
+        .equals("operation.review.slackware.targetId", "slackware:15.0:x86_64")
+        .equals("operation.review.slackware.profile", "slackware-150-pkgtools-test")
+        .equals("operation.review.slackware.version", "1.2")
+        .equals("operation.review.slackware.build", "2")
+        .equals("operation.review.slackware.trust", "local_origin");
+    app.post(format!("/activity/{operation_key}/confirmations"))
+        .form([
+            ("revision", planned.revision.to_string()),
+            ("plan_digest", planned.plan_digest.clone().unwrap()),
+        ])
+        .await
+        .assert_redirect();
+    app::services::operations::run_until_idle(&provider, 8).await.unwrap();
+    assert_eq!(find_operation(&operation_key).await.state, "succeeded");
+    let installation = Installation::query().first().await?.unwrap();
+    assert_eq!(installation.profile, "slackware-150-pkgtools-test");
+    assert_eq!(installation.channel, "slackware:15.0:x86_64");
+    let receipt: serde_json::Value = serde_json::from_str(installation.receipt_json.as_deref().unwrap())?;
+    assert_eq!(
+        receipt["locator"]["packageIdentity"],
+        "slackware:desk-clock-1.2-x86_64-2"
+    );
+    let image_id = receipt["locator"]["imageId"].as_str().unwrap().to_owned();
+    let remove = app::services::installations::plan_remove(
+        &app::services::installations::paths_for(&data),
+        &applications,
+        &installation.public_key,
+        &generate_key(),
+        installation.revision,
+        "remove",
+    )
+    .await
+    .expect("the Slackware removal plan builds");
+    provider
+        .apply(&Plan {
+            operation_key: remove.operation_key.clone(),
+            kind: "remove".to_owned(),
+            marker: installation.display_name,
+            choices: Vec::new(),
+            choice: None,
+            required_acknowledgements: Vec::new(),
+            install: None,
+            tar: None,
+            removal: Some(remove),
+            check: None,
+            source: None,
+            catalog: None,
+            flatpak: None,
+            deb: None,
+            dnf: None,
+            pacman: None,
+            apk: None,
+            xbps: None,
+            slackware: None,
+            recipe: None,
+        })
+        .await
+        .expect("the Slackware removal applies");
     assert!(!app::services::packages::guest::image_exists(&image_id).await);
     Ok(())
 }
@@ -1071,6 +1194,7 @@ async fn an_aur_snapshot_reaches_recipe_review_and_builds_after_acknowledgement(
             pacman: None,
             apk: None,
             xbps: None,
+            slackware: None,
             recipe: None,
         })
         .await

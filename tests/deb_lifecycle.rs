@@ -86,6 +86,7 @@ async fn a_local_deb_moves_through_plan_apply_launch_check_and_remove(_app: Appl
         pacman: None,
         apk: None,
         xbps: None,
+        slackware: None,
         recipe: None,
     };
     let observed = provider.apply(&install_plan).await.expect("the Debian install applies");
@@ -185,6 +186,7 @@ async fn a_local_deb_moves_through_plan_apply_launch_check_and_remove(_app: Appl
         pacman: None,
         apk: None,
         xbps: None,
+        slackware: None,
         recipe: None,
     };
     assert_eq!(

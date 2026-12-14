@@ -134,6 +134,7 @@ async fn a_signed_debian_source_syncs_and_installs_an_exact_offer(_app: Applicat
         pacman: None,
         apk: None,
         xbps: None,
+        slackware: None,
         recipe: None,
     };
     let provider = AppImageProvider::new(data.path(), applications.path());
@@ -182,6 +183,7 @@ async fn a_signed_debian_source_syncs_and_installs_an_exact_offer(_app: Applicat
         pacman: None,
         apk: None,
         xbps: None,
+        slackware: None,
         recipe: None,
     };
     assert_eq!(

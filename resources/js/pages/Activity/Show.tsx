@@ -42,6 +42,7 @@ function ActivityShow({ operation }: Props) {
         review?.pacman?.effects ??
         review?.apk?.effects ??
         review?.xbps?.effects ??
+        review?.slackware?.effects ??
         review?.recipe?.effects ??
         review?.removal?.effects ??
         review?.check?.effects ??
@@ -57,6 +58,7 @@ function ActivityShow({ operation }: Props) {
         review?.pacman?.warnings ??
         review?.apk?.warnings ??
         review?.xbps?.warnings ??
+        review?.slackware?.warnings ??
         review?.recipe?.warnings ??
         review?.removal?.warnings ??
         review?.check?.warnings ??
@@ -691,6 +693,64 @@ function ActivityShow({ operation }: Props) {
                         {operation.xbps.warnings.length > 0 && (
                             <ul className="mt-3 list-inside list-disc text-xs text-[#7a2e1f] dark:text-[#f0b9a9]">
                                 {operation.xbps.warnings.map((warning) => (
+                                    <li key={warning}>{warning}</li>
+                                ))}
+                            </ul>
+                        )}
+                    </section>
+                )}
+
+                {operation.slackware && (
+                    <section className="mb-6 rounded-xl border border-[#e3e3e0] bg-white p-5 dark:border-[#2a2a27] dark:bg-[#161615]">
+                        <h2 className="text-base font-medium">Slackware pkgtools details</h2>
+                        <dl className="mt-3 grid grid-cols-[9rem_1fr] gap-y-1 text-sm">
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">Package</dt>
+                            <dd className="break-all font-mono text-xs">{operation.slackware.packageName}</dd>
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">Profile</dt>
+                            <dd className="font-mono text-xs">{operation.slackware.profile}</dd>
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">Target</dt>
+                            <dd className="break-all font-mono text-xs">{operation.slackware.targetId}</dd>
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">Pinned revision</dt>
+                            <dd className="break-all font-mono text-xs">{operation.slackware.targetRevision}</dd>
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">Release tree</dt>
+                            <dd className="break-all font-mono text-xs">
+                                {operation.slackware.snapshot} · {operation.slackware.snapshotDigest.slice(0, 19)}…
+                            </dd>
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">Trust</dt>
+                            <dd>
+                                {operation.slackware.trust === 'signed_release_tree'
+                                    ? 'Signed Slackware release tree and package signature checked'
+                                    : 'Local input (origin not verified)'}
+                            </dd>
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">Requirements</dt>
+                            <dd className="break-all font-mono text-xs">
+                                {operation.slackware.declaredDependencies.length > 0
+                                    ? operation.slackware.declaredDependencies.join(', ')
+                                    : 'none'}
+                            </dd>
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">Hooks</dt>
+                            <dd className="break-all font-mono text-xs">
+                                {operation.slackware.scripts.length > 0
+                                    ? operation.slackware.scripts.map((script) => script.name).join(', ')
+                                    : 'none'}
+                            </dd>
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">Interpreter</dt>
+                            <dd className="break-all font-mono text-xs">
+                                {operation.slackware.interpreter ?? 'script / none'}
+                            </dd>
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">Entry</dt>
+                            <dd className="break-all font-mono text-xs">{operation.slackware.executable.join(' ')}</dd>
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">Artifact</dt>
+                            <dd className="break-all font-mono text-xs">{operation.slackware.sourceSha256}</dd>
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">Runtime</dt>
+                            <dd className="break-all font-mono text-xs">
+                                {operation.slackware.runtimeReference} @{' '}
+                                {operation.slackware.runtimeDigest.slice(0, 19)}…
+                            </dd>
+                        </dl>
+                        {operation.slackware.warnings.length > 0 && (
+                            <ul className="mt-3 list-inside list-disc text-xs text-[#7a2e1f] dark:text-[#f0b9a9]">
+                                {operation.slackware.warnings.map((warning) => (
                                     <li key={warning}>{warning}</li>
                                 ))}
                             </ul>

@@ -211,10 +211,12 @@ pub const KIND_PACMAN: &str = "pacman";
 pub const KIND_AUR: &str = "aur";
 pub const KIND_APK: &str = "apk";
 pub const KIND_XBPS: &str = "xbps";
+pub const KIND_SLACKWARE: &str = "slackware";
 pub const PROFILE_FEDORA: &str = "fedora";
 pub const PROFILE_ARCH: &str = "arch";
 pub const PROFILE_ALPINE: &str = "alpine";
 pub const PROFILE_VOID: &str = "void";
+pub const PROFILE_SLACKWARE: &str = "slackware";
 pub const TRUST_PACKAGE_SIGNED: &str = "package_signed";
 pub const PROFILE_DEBIAN: &str = "debian";
 pub const TRUST_SIGNED_SUITE: &str = "signed_suite";
@@ -593,6 +595,55 @@ fn normalize_apk(definition: &SourceDefinition) -> Result<NormalizedSource, Sour
     })
 }
 
+fn normalize_slackware(definition: &SourceDefinition) -> Result<NormalizedSource, SourceFailure> {
+    use crate::services::packages::slackware;
+    let slack_definition = slackware::SlackwareSource {
+        kind: definition.kind.clone(),
+        profile: definition.profile.clone(),
+        label: definition.label.clone(),
+        enabled: definition.enabled,
+        base_url: definition.base_url.clone(),
+        verification: slackware::SlackVerification {
+            scheme: definition.verification.scheme.clone(),
+            key_id: definition.verification.key_id.clone(),
+            public_key: definition.verification.public_key.clone(),
+        },
+        options: slackware::SlackOptions {
+            release: definition.options.release.clone(),
+            architectures: definition.options.architectures.clone(),
+            checksums: definition.options.repodata.clone(),
+            packages: definition.options.index_path.clone(),
+        },
+    };
+    let normalized =
+        slackware::normalize(&slack_definition).map_err(|error| SourceFailure::new(error.code, error.message))?;
+    Ok(NormalizedSource {
+        kind: KIND_SLACKWARE.to_owned(),
+        profile: PROFILE_SLACKWARE.to_owned(),
+        label: normalized.label.clone(),
+        base_url: normalized.base_url.clone(),
+        index_path: normalized.packages.clone(),
+        key_id: normalized.key_id.clone(),
+        public_key: normalized.public_key.clone(),
+        fingerprint: normalized.fingerprint.clone(),
+        endpoint_key: normalized.endpoint_key.clone(),
+        cache_key: normalized.cache_key.clone(),
+        config_json: normalized.config_json.clone(),
+        verification_json: normalized.verification_json.clone(),
+        trust: normalized.trust.clone(),
+        enabled: normalized.enabled,
+        suite: String::new(),
+        components: Vec::new(),
+        architectures: normalized.architectures.clone(),
+        deb822: String::new(),
+        key_path: normalized.key_path.clone(),
+        scheme: definition.verification.scheme.clone(),
+        release: normalized.release.clone(),
+        repo_id: String::new(),
+        repo_file: normalized.checksums.clone(),
+    })
+}
+
 fn normalize_xbps(definition: &SourceDefinition) -> Result<NormalizedSource, SourceFailure> {
     use crate::services::packages::xbps;
     let xbps_definition = xbps::XbpsSource {
@@ -707,7 +758,7 @@ fn endpoint_label_for(definition: &SourceDefinition) -> String {
             definition.options.repo_id,
             definition.options.architectures.join(" ")
         )
-    } else if definition.kind == KIND_XBPS {
+    } else if definition.kind == KIND_XBPS || definition.kind == KIND_SLACKWARE {
         format!(
             "{}{} [{}]",
             definition.base_url.trim_end_matches('/'),
@@ -753,7 +804,7 @@ fn normalized_endpoint_label(definition: &NormalizedSource) -> String {
             definition.repo_id,
             definition.architectures.join(" ")
         )
-    } else if definition.kind == KIND_XBPS {
+    } else if definition.kind == KIND_XBPS || definition.kind == KIND_SLACKWARE {
         format!(
             "{}{} [{}]",
             definition.base_url.trim_end_matches('/'),
@@ -825,6 +876,32 @@ pub fn pacman_definition(definition: &NormalizedSource) -> crate::services::pack
         key_path: definition.key_path.clone(),
         trust: definition.trust.clone(),
         metadata_trust: crate::services::packages::pacman::METADATA_SIGNED.to_owned(),
+    }
+}
+
+/// Rebuild the native Slackware view of a normalized source row.
+pub fn slackware_definition(
+    definition: &NormalizedSource,
+) -> crate::services::packages::slackware::NormalizedSlackwareSource {
+    crate::services::packages::slackware::NormalizedSlackwareSource {
+        profile: definition.profile.clone(),
+        label: definition.label.clone(),
+        enabled: definition.enabled,
+        base_url: definition.base_url.clone(),
+        release: definition.release.clone(),
+        architectures: definition.architectures.clone(),
+        key_id: definition.key_id.clone(),
+        public_key: definition.public_key.clone(),
+        fingerprint: definition.fingerprint.clone(),
+        endpoint_key: definition.endpoint_key.clone(),
+        cache_key: definition.cache_key.clone(),
+        config_json: definition.config_json.clone(),
+        verification_json: definition.verification_json.clone(),
+        checksums: definition.repo_file.clone(),
+        packages: definition.index_path.clone(),
+        key_path: definition.key_path.clone(),
+        trust: definition.trust.clone(),
+        metadata_trust: crate::services::packages::slackware::METADATA_SIGNED_CHECKSUMS.to_owned(),
     }
 }
 
@@ -925,6 +1002,9 @@ pub fn normalize(definition: &SourceDefinition) -> Result<NormalizedSource, Sour
     }
     if definition.kind == KIND_XBPS {
         return normalize_xbps(definition);
+    }
+    if definition.kind == KIND_SLACKWARE {
+        return normalize_slackware(definition);
     }
     if definition.kind != KIND_PORTABLE || definition.profile != PROFILE_PORTABLE {
         return Err(SourceFailure::new(
@@ -1158,6 +1238,11 @@ pub async fn plan_change(intent: &Intent) -> Result<SourceChangePlan, SourceFail
                             "Void glibc packages run only inside the pinned Void guest; the repodata and every package signature are pinned."
                                 .to_owned(),
                         );
+                    } else if definition.kind == KIND_SLACKWARE {
+                        warnings.push(
+                            "Slackware pkgtools has no dependency solver; only the single reviewed package on the pinned base is supported."
+                                .to_owned(),
+                        );
                     }
                     warnings
                 },
@@ -1226,6 +1311,11 @@ pub async fn plan_change(intent: &Intent) -> Result<SourceChangePlan, SourceFail
                     } else if definition.kind == KIND_XBPS {
                         warnings.push(
                             "Void glibc packages run only inside the pinned Void guest; the repodata and every package signature are pinned."
+                                .to_owned(),
+                        );
+                    } else if definition.kind == KIND_SLACKWARE {
+                        warnings.push(
+                            "Slackware pkgtools has no dependency solver; only the single reviewed package on the pinned base is supported."
                                 .to_owned(),
                         );
                     }
@@ -1311,6 +1401,13 @@ pub async fn apply_change(plan: &SourceChangePlan) -> Result<(), Failure> {
             } else if definition.kind == KIND_XBPS {
                 if definition.enabled {
                     crate::services::packages::xbps::verify_source(&xbps_definition(definition))
+                        .await
+                        .map_err(|error| Failure::Known(error.code.to_owned()))?;
+                }
+                None
+            } else if definition.kind == KIND_SLACKWARE {
+                if definition.enabled {
+                    crate::services::packages::slackware::verify_source(&slackware_definition(definition))
                         .await
                         .map_err(|error| Failure::Known(error.code.to_owned()))?;
                 }
@@ -1428,6 +1525,13 @@ pub async fn apply_change(plan: &SourceChangePlan) -> Result<(), Failure> {
             } else if definition.kind == KIND_XBPS {
                 if definition.enabled {
                     crate::services::packages::xbps::verify_source(&xbps_definition(definition))
+                        .await
+                        .map_err(|error| Failure::Known(error.code.to_owned()))?;
+                }
+                None
+            } else if definition.kind == KIND_SLACKWARE {
+                if definition.enabled {
+                    crate::services::packages::slackware::verify_source(&slackware_definition(definition))
                         .await
                         .map_err(|error| Failure::Known(error.code.to_owned()))?;
                 }
@@ -1791,6 +1895,7 @@ fn source_effects(action: &str, enabled: bool, kind: &str, profile: &str) -> Vec
         "arch" => "Arch",
         "alpine" => "Alpine",
         "void" => "Void",
+        "slackware" => "Slackware",
         _ => "Debian",
     };
     let mut effects = vec![
@@ -1805,6 +1910,8 @@ fn source_effects(action: &str, enabled: bool, kind: &str, profile: &str) -> Vec
                 "Create an Alpine apk source definition".to_owned()
             } else if kind == KIND_XBPS {
                 "Create a Void XBPS source definition".to_owned()
+            } else if kind == KIND_SLACKWARE {
+                "Create a Slackware release-tree source definition".to_owned()
             } else if apt {
                 format!(
                     "Create {} {family} APT source definition",
@@ -1823,6 +1930,8 @@ fn source_effects(action: &str, enabled: bool, kind: &str, profile: &str) -> Vec
             "Update the Alpine apk source definition".to_owned()
         } else if kind == KIND_XBPS {
             "Update the Void XBPS source definition".to_owned()
+        } else if kind == KIND_SLACKWARE {
+            "Update the Slackware release-tree source definition".to_owned()
         } else if apt {
             format!("Update the {family} APT source definition")
         } else {
@@ -1842,6 +1951,8 @@ fn source_effects(action: &str, enabled: bool, kind: &str, profile: &str) -> Vec
             "Verify the signed Alpine index and record its exact package checksums".to_owned()
         } else if kind == KIND_XBPS {
             "Verify the pinned Void repodata and record exact package versions and hashes".to_owned()
+        } else if kind == KIND_SLACKWARE {
+            "Verify the signed Slackware release tree and record exact package hashes".to_owned()
         } else if apt {
             "Fetch and verify the signed InRelease and suite scope before enabling".to_owned()
         } else {
