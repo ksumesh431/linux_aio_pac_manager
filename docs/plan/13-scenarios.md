@@ -167,6 +167,87 @@ Try unrelated SquashFS, an AppImage, orphan or conflicting assertions, a renamed
 
 Make Snap the fastest, only or fully cached offer. Require explicit selection and zero automatic probes. Try a different publisher, moved channel, bad native digest, unsupported architecture, interrupted refresh and a disabled source between review and confirmation. Preserve last-good data, reject stale plans and never change the selected revision silently. Retire the source with an installed app; verify the receipt, launch and safe removal. Repeat E22/E23 on the extended candidate with R27 and the full X matrix before release.
 
+## Common update journey
+
+Use F11 in the applicable native environment. Run each adapter's supported signed-source and independently proved local replacement path separately. Record the installation key, registered/observed version, immutable pin, receipt generation/digest, provider locator, slot, files, data sentinel, menu entry, provider inventory and exact source/profile before each run.
+
+1. Install A normally and launch it from the menu with the manager closed; prove the actual version/backend. Install or inventory a different-format namesake and an unmanaged or conflicting copy. Publish B only on the intended stream. **Check for updates** must show the exact target from A to B, using no changes to launcher, payload, native package DB, user data or original input during check.
+2. Open **Review update**. Assert old/new IDs, source/profile, full dependency/runtime and permission effects, trust, available space and retained data. Cancel and prove A still runs. Try update while A is running and require `in_use` with no provider effect. Stop A and confirm a fresh plan twice from synchronized clients; exactly one effect. Test changed source, receipt/locator or signed candidate between the review and worker claim. Revalidation may stop/replan; no retarget or fallback.
+3. Independently query the backend. B has the exact recorded artifact/commit/native package and reviewed dependencies, same installed key/directory/home and stable launcher, receipt generation +1, one owned row and one completed operation. Observe both menu and manager launch of B and version in the real GTK/Qt fixture. Compare namesake, unmanaged app, system/host inventory, source definitions, user data and original input to their baseline. Next check shows no newer release within the fresh same stream. Later removal affects only B and preserves data.
+4. Use X03 at this adapter's prepare/commit/publish/cleanup boundaries; repeat restart. Only verified old state, verified new state or explicit repair is acceptable. No new provider call to retry an uncertain effect and no second app, duplicate launcher or disappearance of unowned data. Record status for every required cell, including disabled capability and unsupported paths as applicable.
+
+## E27
+
+**Availability · R28.** Use F11 and an unchanged S23 receipt. Install signed portable A `1.9.0`, place signed `1.10.0` in a complete newer generation, and include a higher unrelated or other-format namesake, beta, wrong architecture and changed signer. Check one row then the displayed rows: only the matching stream may report B; no package artifact download, code execution, timer, launch or provider mutation. Validate source refresh coalescing and exact key/revision binding. Verify same-origin equal digest reports current; compare an older-only generation, same version/new bytes, missing legacy binding and unknown version. Reject a forged candidate request, stale row, disabled source/retarget and browser preview. Disconnect/restart: show timestamped stale or unknown, never false current. Roll back the catalog sync in a lab and compare receipts and exported files byte-for-byte.
+
+## E28
+
+**Portable manual update · R28/R29.** Run [common update journey](#common-update-journey) for signed AppImage and tar and for a provable local replacement. Verify `1.9.0 → 1.10.0`, executable inventory/hash, older valid receipt, stable menu key and digest-derived slot change. Try a signed `tar` payload that is actually Slackware, mismatched slot bytes, unverifiable dropped AppImage identity, an unsigned stand-in for signed B, changed local file, extra document in old payload, modified export and low disk. Then race an install of the next digest, the same update twice, removal, and fast-path launch. Force process stop around reservation, each publication rename/export, SQL pointer and retirement; prove both old/new slot protection and only authorized owned cleanup. No uninstall/reinstall or user data reset.
+
+## E29
+
+**Flatpak manual update · R28/R29.** With real signed F03/F11, advance the exact app ref to a forward commit with the same display version. Query user/system ref+commit, branch, origin, permissions, shared runtime and exported entry independently. Keep an unrelated user ref, system same-ref, beta branch, remote and shared runtime unchanged. Try an unsigned or stale head, replay/unknown ancestry, changed resolved commit, unexpected related update/removal or existing shared runtime change; require block/review with no unrelated effect. Use a competing native client and a stopped commit; record proved attribution or `needs_repair` without a second call. Check live running app, new permission review and stripped build/unbound bundle reasons. Complete common update journey.
+
+## E30
+
+**Debian guest update · R28/R29.** Complete common update journey with a signed APT candidate and selected local `.deb` on a non-DEB host. Native comparison must order `1:1.0-1 > 9.0-9`, `1.0~rc1-1 < 1.0-1`; independently use `dpkg-query`, package-owned executable, image ID/labels and dependencies. Add a permitted private dependency in the new image; reject removal/base change/unsatisfied dependency. Interrupt a real image commit and then publication, proving retained home and cleanup of only proved old/new resources. Same-name host and other-profile guests are unchanged.
+
+## E30.a
+
+**Ubuntu update · R28/R29.** Run E30 in Ubuntu `noble` (or its currently supported pinned successor) with a Debian same-name sentinel offering a numerically newer version. Match Ubuntu Release pin, keys, suite/profile revision and native Ubuntu package read-back; never mix source cache. A local newer `.deb` with two viable install targets stays on the existing Ubuntu copy. Try a stale Ubuntu suite/disabled source and an incompatible local version; refuse or re-review without switching to Debian. Verify Debian original image and data remain unchanged.
+
+## E30.b
+
+**Fedora update · R28/R29.** Use exact full EVR/NEVRA (including nonzero epoch and `noarch` case) and the pinned DNF5 transaction. Negative cases: changed repodata/transaction, wrong signature, obsoletes/erasure and same name in a different repo. Verify RPM installed identity and file owner in a fresh guest; prove held old image via X03 and no signing trust upgrade for transport-only metadata. Complete common update journey for signed-package offers and a valid local replacement.
+
+## E30.c
+
+**Arch binary update · R28/R29.** In the pinned coherent profile, compare epoch and `pkgrel` with `vercmp`, update from signed DB/package and proved local input, then query exact Arch package, origin and executable. Supply mixed snapshot/base, bad detached signature and a newer AUR recipe for the same output. Block conflicts and all unexpected system/base changes without falling back to recipe; keep AUR receipt/history separate. Complete common update journey.
+
+## E30.d
+
+**Alpine update · R28/R29.** Advance native `-r9` to `-r10` or another independently ordered pair in the same musl branch. Verify signed index/control/data pins, native `apk` database, entry and GTK/Qt version. Use a valid local apk and Android ZIP, a changed key/index, incompatible dependencies and different branch; rejected variants leave old image and host alone. Complete common update journey on a glibc host.
+
+## E30.e
+
+**Void update · R28/R29.** Advance `_9` to `_10` in the same glibc ABI. Independently verify repodata hash, native key/`.sig2`, `xbps-query` output and entry. Plan a checked local `_10` while `_11` exists remotely; require `_10` then and prove `_11` only through a separate eligible pinned plan. Try moved repodata, different valid signer, musl ABI and unexpected dependency change; stop before apply. Complete common update journey.
+
+## E30.f
+
+**Slackware update · R28/R29.** Advance `1.2.0-x86_64-9_slack15.0` to `1.2.0-x86_64-10_slack15.0` in the same verified tree/series. Exercise `.tgz` and `.txz` and the separate portable alias, verify native log/entry and a hook present only inside the confirmed guest. Try changed tag/tree/signature, incomparable build number, missing prerequisite, collision and a portable lookalike. No host code or solver. Complete common update journey, compare both portable and foreign-guest sentinels.
+
+## E31
+
+**AUR manual update · R28/R29.** A higher recipe version on the same proven package base and selected split output reports a candidate with manual graph review. Check and cancel without a build. Change a patch/input, omit the required acknowledgement, choose a different output or provide a pacman package; all fail without substitution. Confirm exact reviewed graph only, observe new output bytes, pacman metadata and private image with unchanged home/slot. Kill builder/installer and verify old copy plus known private cleanup; test failed build independently. Run native launch and removal. Attempt to submit auto authorization for the recipe via request and require rejection.
+
+## E32
+
+**Advisory/lifecycle · R31.** Publish F12 sequence A with a guest CVE interval, exact Flatpak/portable known-bad build, EOL/deprecation dates and documented coverage. Test the exact fixed boundary, Debian vs Ubuntu or unrelated same name, proved source-to-binary mapping vs absent mapping, unsupported version and same display version/different commit. Display appropriate installed/candidate status and authoritative reference, retaining successful local launch/removal. Confirm required acknowledgement for eligible manual-only warnings; a known-bad candidate is blocked even by direct confirmation. Advance date and apply a higher sequence adding/withdrawing a warning after review; require invalidation on material change. Try bad signature/purpose, malformed/oversized data, duplicate selectors/IDs, rollback, 304/expiry, key rotation, offline/missing coverage; last-good view remains with stale indication and a prior active block is not silently cleared. Verify no user inventory leaves the machine. Repeat with real release-publisher data and clean-client evidence of a scoped authoritative advisory/lifecycle fact and a correction/withdrawal path.
+
+## E33
+
+**Automatic update scope and timing · R30.** Start with two same-name, different-format installations and a third eligible control, all with genuine newer candidates. Migrate existing policies and show zero automatic work by default. Enable `notify` on one: it checks once and only shows candidate. Enable `automatic` explicitly for a supported exact Flatpak key, keep guest/portable namesakes off, pass due time and verify only the Flatpak ref/version and receipt advance. Repeat for each advertised signed portable and any enabled guest auto stream. Keep independent native before/after dumps and Activity authorization/candidate pins. Use a deterministic clock for thresholds/coalescing and a real deployment run for the effect. Exercise policy turn-off between claim and commit; newer/moved source or advisory, stale coverage, local/AUR/manual-only/system, metered/offline/unknown network, rate limit, running, low space, due caps, restart/suspend and missed deadlines. No automatic review bypass, force, package-call retry, startup storm or idle background work with all policies off.
+
+## E34
+
+**CLI reads · R32.** Run the actual binary with no `DISPLAY`/desktop service, arbitrary CWD and isolated F13 data. `--help`/`--version` and invalid input do not create app state; reading an uninitialized or unsupported schema yields a stable handled error. Compare search and exact-source pins, installed keys/location, update/advisory findings, recipes, Popular and activity/wait to the same persisted desktop state. Hold GUI writer lock and query; no second process opens a writer. Check deadline and input-needed state of `wait`. Validate JSON/exit (including parse errors), redaction and pagination with an independent parser; no stdout log, network request, socket listener or WebView. Launch an existing entry via its original `--launch <key>` in a native session.
+
+## E34.a
+
+**CLI journal and package lifecycle · R33.** `init` in a clean isolated root, then upgrade a real old DB with verified backup. Inspect mixed valid/invalid paths without any effect to the originals, then plan from local file, offer and recipe surfaces. Across separate invocations get a choice/review, assert its provider and exact stamp, choose if needed and confirm. Duplicate same request/stamp causes one provider effect; changed intent for same key, edited plan, wrong acknowledgement, expired/staged-different input fail. For one real portable and one nonportable copy, independently inspect receipts and native state, launch, check and review/remove while preserving data. Test SIGINT on a safe stage, competing CLI/GUI writers, interrupted effect with later CLI/GUI reconciliation and invalid commands that cannot fall into GUI/preview routes. Keep logs/JSON, process/lock records and before/after inventory.
+
+## E34.b
+
+**CLI operations and automation parity · R32/R33.** Run the installed `aio-pac` PATH entry. Import typed source JSON, confirm/edit/enable/disable/retire it, refresh catalogs, refresh/add an exact Popular preset and check local-edit precedence. Validate malformed JSON, duplicate/unknown fields and stale edits. Refresh and read verified advisories, show a blocked candidate, then manually check/plan/confirm an eligible exact update from separate invocations. Check resulting Activity/receipt in reopened GUI. Set policy by exact copy/revision; when due run `maintenance run` with GUI closed twice, proving one intended effect, then `busy` when GUI owns the lock. Test offline read/no-effect, transient exits and recovery outcome. Record command→GUI parity coverage for every shipping action and explicit native requirements for session/authorization.
+
+## E35
+
+**File-manager Open With · R34.** Install the real candidate on M1–M4. In Nautilus/Dolphin select the installed handler for each supported type in the [registration table](19-open-with.md#registration-on-linux) (including generic archives via the chooser). Run cold then warm. Assert one window/writer, exactly one accepted preview per input, correct byte-based classification, preserved review/edits in warm cases and no network, app launch, source or package mutation. Record actual MIME/portal/session, menu entry `Exec`, preview and startup cost. Try valid+invalid/missing/duplicate batch, spaces/Unicode/percent, relative/URI/symlink/device, expired grant, over-limit/low disk, unavailable provider, second cold launch, CLI-owned lock, wrong-peer relay, lost acknowledgement and focus denial. An independently accepted batch holds the real descriptor across portal path expiry. Verify safe errors, original hashes and no accidental extra process/preview. Upgrade/remove handler, compare unrelated MIME/defaults and exercise old private launch entry. If Snap is already shipped, test same-batch `.snap` + `.assert` both orders and an orphan assertion without mutation.
+
+## E36
+
+**Phase 2 candidate · R28–R34 and previous release scope.** Run E22 packaging/upgrade and affected E23 journeys on the frozen signed Phase 2 artifact in a clean user and in N−1 historical state, with all affected E27–E35 variants and X01–X08. Include same-name Flatpak/portable/guest update isolation, all advertised manual and automatic streams, no opt-in migration, real advisory publisher/coverage, a headless script that plans/inspects/confirms and reopens GUI, real Open With registrations and prior-provider/feature-off regression. Demonstrate DB and locator restore/roll-forward after an update and report unmatched external state without overwriting it. Check actual desktop/provider cells and same-session S23 resource deltas. If Snap shipped, repeat its affected release checks, provider-managed status and no-daemon regression. Release only with recorded hash, build/version provenance, owners, exact supported compatibility table and go/no-go.
+
 ## X01
 
 **Desktop interoperability.** For each applicable M1–M4 cell record actual session and client backend, GPU/scale, file manager and portal. Start via menu with and without tray, open, cancel picker, drop, confirm, launch GTK and Qt fixtures, interact with a dialog, save/reopen a test document, switch focus, resize, close/reopen, remove and check menu disappearance. Test XWayland-only fixture separately on M1/M2. Verify a picker success does not mask failed OS drag. A compositor restart must not lose durable state.
@@ -189,6 +270,8 @@ Make Snap the fastest, only or fully cached offer. Require explicit selection an
 | Directory rename / export / SQL publication | No partially launchable app. Publish missing owned projection only with matching provider and receipt. |
 | Removal withdrawal / provider removal / cleanup | Restore unchanged entry if effect never took place, finish exact proven cleanup, or preserve both sides for repair. |
 | Source mutation / generation swap | Old complete generation or verified new one, never partial; check external remote and source revision. |
+| S28–S33 update reservation, private candidate/native effect, each publication step and cleanup | Follow [update recovery](16-updates.md#interruption-and-recovery). At most one committed receipt generation, exact stable key/home, proved old or new or held-for-repair state. No silent automatic or CLI replay. |
+| S34.a/S35 review handoff, owned file handles and activation receipt | Recover complete staged bytes with untouched review or ask to reselect. A held/lost descriptor or relay acknowledgement cannot start provider apply or create a second writer. |
 | Out of space, busy database, second UI or worker panic | No corrupt success, lost acknowledgement of uncertain work or unrelated mutation. Recover on next launch. |
 
 ## X04

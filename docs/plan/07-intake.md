@@ -6,6 +6,8 @@
 
 The entry point takes a native selection and a `Drop` or `Picker` origin. A catalog download starts from a verified offer and joins at the private staged-file boundary. No arbitrary URL, local path, destination or executable is accepted from page code.
 
+Phase 2 [terminal file commands](18-cli.md#command-map) and [file-manager Open With](19-open-with.md#native-activation-and-intake) join the same native handle/staging path. All origin modes use the same classifier and explicit review. [File replacement](16-updates.md#manual-file-replacements) also needs an explicit, owned installation target.
+
 1. Verify the desktop is ready and the initiating window is `main`. Apply the batch count and queue limits before opening files. Allocate a batch ID and one operation key per item; keep each item's safe basename and outcome. A cancelled picker creates no item. An empty/oversized batch yields a clear intake error.
 2. Move the selection to a bounded native task. Accept absolute local regular files only, including readable portal-granted files. Reject ambiguous lossy path conversions, unsupported URIs, directories, devices, pipes and links. Open without following the final link or blocking on special files, then check metadata on the opened handle. A portal permission may disappear quickly: retain the handle immediately, not a path to reopen later.
 3. Keep `operationKey → owned handle` in a bounded in-process map until the worker takes it. Reserve the handle before waking the worker. On DB failure close it and remove the entry. A restart loses unconsumed handles; ask for re-selection if verified staging never completed. Never log parent directories.

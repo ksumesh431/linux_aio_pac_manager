@@ -97,6 +97,8 @@ The diagram shows the main paths. The following transition table is normative, i
 | `reconciling` | `succeeded`, `failed`, `needs_repair` | Prove the result, prove no effect, or keep it unresolved. Only complete missing, provably owned projections of a previously confirmed change. Any different destructive action requires a new reviewed plan. |
 | `failed`, `cancelled`, `succeeded` | none | A new retry is a new request linked to its predecessor, never a reset of history. |
 
+**Phase 2 deltas apply on their owning cards:** [S27–S28](work/06-updates.md#s27) add `update_check` / `update` and [update recovery](16-updates.md#interruption-and-recovery); S32 adds `advisory_sync` as a metadata refresh. Only [S33's journaled policy](16-updates.md#automatic-updates) permits automatic authorization for a narrowly eligible `update`; all install/remove confirmations retain their original rules. [CLI review handoff](18-cli.md#execution-and-locks) preserves an untouched unconfirmed plan between invocations, without replaying confirmed effects.
+
 ## Scheduling and contention
 
 1. Use one UI process lock and one worker task in its Laravel application scope. Create the wake primitive before accepting requests; coalesce wake-ups. The **row** is the work; a notification is just a hint. Startup drains recovery before enabling new changes. Do not depend on `laravel dev`'s separate queue process.

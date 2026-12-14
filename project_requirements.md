@@ -29,3 +29,12 @@
 ## MOST IMPORTANT!!!
 Must have some agent instructions/agent context file which MUST be constantly updating with important decisions and contexts, so that with new chat sessions, the llm understands important decisons, context and progress so far.
 ALso must keep the project as lightweight as possible while trying to implement various features.
+
+
+
+# PHASE 2 requirements
+- available app updates shown.
+- automatic/manual app updates handled, with clear separation of one format apps form other. Like flatpak chrome updating just flatpak chrome nd not other packaged chrome etc. Plan this smartly.
+- advisory/lifecycle metadata: CVEs, EOL status, deprecation, or "this version is known-bad
+- i wanna implement CLI commands too so that everything can be handled from terminal as well , focused on automation
+- "open with" for supported formats, with good exception handling.

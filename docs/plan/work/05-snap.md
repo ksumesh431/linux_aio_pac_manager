@@ -44,3 +44,5 @@ These are sequential **post-S23** cards. Start each with its predecessor's evide
 5. Complete the live Store journey and local regression on a clean candidate. Repeat [S22 packaging](04-completion.md#s22) and [S23 certification](04-completion.md#s23) for the extended scope, including upgrade from the per-user release, an offline launch and a supported host with no daemon.
 
 **Gate:** E26, common journey and X01–X08. An index-only demo or a download that launches a different revision fails. Require candidate evidence for R01–R27 before shipping Snap; record remaining limitations and the release decision in the ledger.
+
+If this track is scheduled after verified Phase 2, preserve the earlier release scope too: re-run the affected S27–S36 checks (including provider-managed update status, CLI capability and Open With for asserted inputs) on the Snap candidate. [Phase 2 track order](../README.md#phase-2) does not change Q11 or grant authority for system refresh.

@@ -96,6 +96,7 @@ Review at each relevant card. `H/M/L` are initial qualitative likelihood and imp
 - **Severity 3:** recoverable noncritical issue outside a required acceptance. Record owner, workaround and fix target. A failed required acceptance stays blocking regardless of severity.
 - **Per-user release gate (S23):** R01–R26 mapped to current candidate evidence, including E07.a, E17.a and E17.b. All required cells pass; budgets, ownership, backup/restore and new-user install verified; no open severity 1/2; release and support owners recorded. Start with internal fixture users, then opted-in pilot machines, then general availability. Advance only after the same artifact hash passes, not after rebuilding an untested candidate.
 - **Snap extension gate (S26):** repeat packaging, upgrade and release checks on the new artifact for R01–R27. Require the Q11 decision, E24–E26, real desktop and data restore results, working per-user providers with snapd absent and an explicit supported-host table. A blocked extension confers no Snap claim on the S23 artifact.
+- **Phase 2 gate (S36):** repeat signed native packaging on one candidate with CLI and Open With installed. Prove R28–R34 and earlier advertised workflows with E27–E36, including each lettered case and X01–X08. Record N−1/legacy receipt evidence, installed-copy isolation, manual/automatic/provider-managed support by format, advisory publisher/coverage/expiry maintenance, CLI schema/exit compatibility and file-manager association results. Rehearse restore/roll-forward with actual old and new provider state; a DB restore does not roll back app bytes. If Snap is shipped on this candidate, include Q11 and Snap compatibility/upgrade/restore evidence.
 - **Incident triage:** get version, OS/session, provider version, operation reference and sanitized last phase. Reproduce from a disposable fixture. Classify before proposing recovery. Never ask for raw application keys, user home archives, complete DB dumps or unredacted launch URLs. Write an incident note with observable impact, timeline, repair evidence and a prevention card.
 - **Maintenance:** review stale profile releases, package-manager compatibility, certificate/verification roots and popular presets on a regular release cadence. Re-test oldest supported Xorg and current Wayland combinations after WebView/runtime changes. Remove an advertised configuration only through an explicit product decision and a migration/support note.
 
@@ -107,6 +108,7 @@ Host packages and supported CPU, distro, desktop, toolkit and profile versions:
 Build toolchain, lockfiles, SBOM and provenance references:
 E00–E23 including E07.a, E17.a, E17.b; X01–X08 evidence by candidate and environment:
 For a Snap candidate: Q11 decision, E24–E26, supported snapd range and retention proof:
+For a Phase 2 candidate: E27–E36 incl. suffixes, update support and policy, advisory coverage/owner, CLI schema and packaged Open With evidence:
 Performance vs B0 and previous release; disk cost of each provider:
 Schema + receipt versions, oldest supported upgrade, recovery rehearsal:
 Open issues and mitigations; stop/rollback triggers and responsible owner:
