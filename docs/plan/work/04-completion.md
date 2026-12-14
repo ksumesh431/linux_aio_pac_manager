@@ -4,7 +4,7 @@
 
 ## S18
 
-**Popular repository directory · R17, R18 · after S17.b.** End result: one action adds a verified currently published preset; local edits remain local.
+**Popular repository directory · R17, R18 · deferred to the final card after S36 by the owner decision on 2026-12-15.** End result: one action adds a verified currently published preset; local edits remain local. The client implementation and lab fixture exist; the production publisher (owner as publisher, Option 1) is deferred with this card. Do not start this card before S36, and do not claim R18 in S23 or S36.
 
 **Read:** [signed data](../09-repositories.md#signed-documents), [directory](../09-repositories.md#popular-directory), [Q8](../01-requirements.md#decision-checkpoints), [E18](../13-scenarios.md#e18).
 
@@ -17,7 +17,7 @@
 
 ## S19
 
-**Cross-source grouping and toggle · R20 · after S18.** End result: one app can show its verified alternatives without merging unrelated namesakes.
+**Cross-source grouping and toggle · R20 · after S17.b; S18 deferred.** End result: one app can show its verified alternatives without merging unrelated namesakes. Use manually configured sources; do not read `directory_state` or require the Popular publisher.
 
 **Read:** [identity](../10-discovery.md#identity), [search UX](../05-experience.md#search-and-sources), [page shapes](../06-contracts.md#page-projections), [E19](../13-scenarios.md#e19).
 
@@ -77,4 +77,4 @@
 3. Walk the release/incident runbook with another operator. Triage failures and record required remediation. A candidate code change produces a new hash and requires affected feature/regression verification plus the candidate gate. Do not dismiss a failing case by shrinking the matrix.
 4. Record release notes, real compatibility table, known limits, artifact verification, pilot results, support responsibilities and go/no-go in the [release record](../14-delivery.md#release-record-template). Use only the authenticated release channel and authorized release process. Update root context to the actual decision and next maintenance action.
 
-**Gate:** E23 and all X suites. Resolve every failed in-scope requirement or mark release blocked. Only a verified artifact with real evidence can be described as released. [S24](05-snap.md#s24) opens the separate R27 scope decision after this gate.
+**Gate:** E23 and all X suites. Resolve every failed in-scope requirement or mark release blocked. Only a verified artifact with real evidence can be described as released. After verification, record the [post-S23 track choice](../README.md#phase-2) between the optional Snap scope decision and Phase 2.

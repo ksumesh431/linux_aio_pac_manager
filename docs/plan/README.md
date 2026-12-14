@@ -1,6 +1,6 @@
 # AIO PAC Manager · implementation plan
 
-**Status: proposed design based on [project_requirements.md](../../project_requirements.md), 2026-12-12.** This is a build sequence and acceptance contract. Check [AGENT_CONTEXT.md](../../AGENT_CONTEXT.md) for what actually exists and [evidence.md](evidence.md) for what passed.
+**Status: proposed design based on [project_requirements.md](../../project_requirements.md), with the [Phase 2 additions](#phase-2) planned on 2026-12-15.** This is a build sequence and acceptance contract. Check [AGENT_CONTEXT.md](../../AGENT_CONTEXT.md) for what actually exists and [evidence.md](evidence.md) for what passed.
 
 The product is a lightweight, per-user Linux application. Drop a package on **Applications** or find it by name, see what will be installed and where, then launch or remove it from the same library. A Fedora, Ubuntu or Arch program can run on another distribution without mixing those distributions' package databases. Opening a catalog or inspecting a file never installs it.
 
@@ -8,7 +8,7 @@ The product is a lightweight, per-user Linux application. Drop a package on **Ap
 
 ## How to use this plan
 
-For a new coding session, read the root handoff, the original brief, **one** `## Snn` section, and the specific subsections it links. Each `E` number matches its work card. `X` cases are shared cross-cutting tests. Follow the [common gate](12-testing.md#card-gate) and [handoff form](evidence.md#record-template). Use heading search or the links; the rest is reference material. Do not load the entire plan into every session.
+For a new coding session, read the root handoff, the product brief, **one** `## Snn` section, and the specific subsections it links. Each `E` number matches its work card. `X` cases are shared cross-cutting tests. Follow the [common gate](12-testing.md#card-gate) and [handoff form](evidence.md#record-template). Use heading search or the links; the rest is reference material. Do not load the entire plan into every session.
 
 From the project root, these optional read-only commands extract just one card and one scenario for a small context window. Replace both IDs with the current pair, including any suffix (e.g. `S17.a` and `E17.a`). For S12–S17.b also read the [shared adapter steps](work/03-distros.md#common-adapter-checklist).
 
@@ -33,12 +33,18 @@ awk -v id=E00 '/^## / {show=($2==id)} show' docs/plan/13-scenarios.md
 | What must be tested and measured? | [12 · test strategy, fixtures, environments and budgets](12-testing.md) · [13 · executable acceptance scenarios](13-scenarios.md) |
 | How does a change ship and how is it repaired? | [14 · change control, CI, release, incident and support procedures](14-delivery.md) |
 | How could Snap work with a system daemon? | [15 · Snap scope decision, assertions, transactions and recovery](15-snap.md) |
+| How does only the intended installed copy update? | [16 · availability, manual replacement, provider rules and opt-in automation](16-updates.md) |
+| Where do CVEs, EOL, deprecation and known-bad notices come from? | [17 · advisory provenance, exact matching and update policy](17-advisories.md) |
+| How do users automate from a terminal? | [18 · CLI commands, shared lifecycle, JSON and exit codes](18-cli.md) |
+| What happens when a package is opened from a file manager? | [19 · Open With registration, native activation and errors](19-open-with.md) |
 
 ## Delivery order
 
-The preceding row is a hard prerequisite. Insert a corrective sub-card under the current number for a failed gate; do not skip it. Each card gives a limited read set, change locations, ordered work, checks and a stopping condition. A row describes a deliverable, not a claim of completion.
+The preceding row in the selected track is a hard prerequisite. Insert a corrective sub-card under the current number for a failed gate; do not skip it. Each card gives a limited read set, change locations, ordered work, checks and a stopping condition. A row describes a deliverable, not a claim of completion.
 
-Read in table order. Lettered cards have their own gates and preserve the original IDs. S07.a separates portable bundles from future guest packages **before** catalog intake. The two guest installers follow Alpine. S23 certifies the per-user release; the [Snap extension](15-snap.md#scope-gate) follows it because system-wide changes require a decision and real `snapd` evidence.
+Read S00–S23 in table order. Lettered cards have their own gates and preserve the original IDs. S07.a separates portable bundles from future guest packages **before** catalog intake. The two guest installers follow Alpine. S23 certifies the per-user release. The optional [Snap extension](15-snap.md#scope-gate) still follows S23 and keeps its own scope and real `snapd` gates; see the track selection below.
+
+**Owner decision 2026-12-15:** S18 (Popular directory) is deferred to the final card after S36. S19–S23 proceed with manually configured sources. R18 is excluded from the current and Phase 2 release scopes until S18 is implemented; S23 and S36 must record that deferral rather than claim R18. When S18 resumes, the project owner will be the publisher (Option 1).
 
 | Card | Demonstrable result | Acceptance |
 |---|---|---|
@@ -63,7 +69,6 @@ Read in table order. Lettered cards have their own gates and preserve the origin
 | [S17](work/03-distros.md#s17) | Another package family: Alpine `apk` | [E17](13-scenarios.md#e17) |
 | [S17.a](work/03-distros.md#s17a) | Void Linux: signed XBPS repositories and local `.xbps` | [E17.a](13-scenarios.md#e17a) |
 | [S17.b](work/03-distros.md#s17b) | Slackware: verified release tree and pkgtools `.tgz` / `.txz` | [E17.b](13-scenarios.md#e17b) |
-| [S18](work/04-completion.md#s18) | Fresh, signed, editable one-click popular repositories | [E18](13-scenarios.md#e18) |
 | [S19](work/04-completion.md#s19) | Group proven equivalents and toggle sources | [E19](13-scenarios.md#e19) |
 | [S20](work/04-completion.md#s20) | Fast, local fuzzy search with icons | [E20](13-scenarios.md#e20) |
 | [S21](work/04-completion.md#s21) | Default Install chooses using current network measurements | [E21](13-scenarios.md#e21) |
@@ -72,6 +77,36 @@ Read in table order. Lettered cards have their own gates and preserve the origin
 | [S24](work/05-snap.md#s24) | Snap scope decision and real system `snapd` feasibility proof | [E24](13-scenarios.md#e24) |
 | [S25](work/05-snap.md#s25) | Asserted local `.snap`: inspect, install, launch, remove and recover | [E25](13-scenarios.md#e25) |
 | [S26](work/05-snap.md#s26) | Public Snap Store offers, explicit selection and extension release checks | [E26](13-scenarios.md#e26) |
+
+## Phase 2
+
+**Entry gate: verified S23.** S19–S23 keep their existing order and release scope; S18 is deferred to after S36 by the owner decision above. R18 is therefore not in the Phase 2 release scope until the deferred S18 card passes. Phase 2 does not start during the current card or revise evidence from a prior card.
+
+At S23 handoff record one next track in the ledger and root context. Proposed default: if Q11 is open or Snap is deferred, start **S27** after verified S23 and keep S24–S26 dormant. If the owner schedules Snap first, do **S24 → S25 → S26**, then **S27**; S24 retains Q11 and its feasibility gate. An active blocked card stays active until fixed or the owner explicitly changes the plan and records the blocker and disposition. Keep only one track active. If Snap ships before Phase 2, preserve its proved system scope and report its update status as provider-managed; if Snap ships later, rerun relevant Phase 2 compatibility checks before shipping it.
+
+Phase 2 cards use [R28–R34](01-requirements.md#phase-2-traceability). The same `awk` commands above work for a lettered card such as `S30.e` / `E30.e`.
+
+| Card | Demonstrable result | Acceptance |
+|---|---|---|
+| [S27](work/06-updates.md#s27) | Read-only update availability on exact installed copies | [E27](13-scenarios.md#e27) |
+| [S28](work/06-updates.md#s28) | Reviewed AppImage and tar updates with stable identity and recovery | [E28](13-scenarios.md#e28) |
+| [S29](work/06-updates.md#s29) | Exact user Flatpak ref/commit update with unrelated copies preserved | [E29](13-scenarios.md#e29) |
+| [S30](work/06-updates.md#s30) | Private guest image replacement and Debian updates | [E30](13-scenarios.md#e30) |
+| [S30.a](work/06-updates.md#s30a) | Ubuntu APT updates isolated from Debian | [E30.a](13-scenarios.md#e30a) |
+| [S30.b](work/06-updates.md#s30b) | Fedora DNF5/RPM updates for the pinned NEVRA | [E30.b](13-scenarios.md#e30b) |
+| [S30.c](work/06-updates.md#s30c) | Coherent signed Arch/pacman binary updates | [E30.c](13-scenarios.md#e30c) |
+| [S30.d](work/06-updates.md#s30d) | Alpine `apk` updates in a matching musl profile | [E30.d](13-scenarios.md#e30d) |
+| [S30.e](work/06-updates.md#s30e) | Void XBPS updates with exact native revision and signed artifacts | [E30.e](13-scenarios.md#e30e) |
+| [S30.f](work/06-updates.md#s30f) | Slackware pkgtools updates with exact release/tree/build tuple | [E30.f](13-scenarios.md#e30f) |
+| [S31](work/06-updates.md#s31) | Reviewed AUR updates with fresh graph and split-output proof | [E31](13-scenarios.md#e31) |
+| [S32](work/06-updates.md#s32) | Attributable CVE, EOL, deprecation and known-bad metadata | [E32](13-scenarios.md#e32) |
+| [S33](work/06-updates.md#s33) | Saved, opt-in automatic policy for each eligible installed copy | [E33](13-scenarios.md#e33) |
+| [S34](work/07-terminal-intake.md#s34) | Headless read-only CLI and versioned machine output | [E34](13-scenarios.md#e34) |
+| [S34.a](work/07-terminal-intake.md#s34a) | CLI plans, confirmation, package lifecycle and recovery | [E34.a](13-scenarios.md#e34a) |
+| [S34.b](work/07-terminal-intake.md#s34b) | CLI source/update/advisory parity and one-shot maintenance | [E34.b](13-scenarios.md#e34b) |
+| [S35](work/07-terminal-intake.md#s35) | File-manager Open With into the shared package preview | [E35](13-scenarios.md#e35) |
+| [S36](work/07-terminal-intake.md#s36) | Signed Phase 2 candidate, compatibility matrix and upgrade proof | [E36](13-scenarios.md#e36) |
+| [S18](work/04-completion.md#s18) | **Deferred final card:** fresh, signed, editable one-click popular repositories | [E18](13-scenarios.md#e18) |
 
 ## Coding-agent prompt
 

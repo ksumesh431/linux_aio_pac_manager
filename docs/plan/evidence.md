@@ -961,3 +961,21 @@ M4 (Plasma Xorg) was not run under the owner's Plasma Xorg exception: current Pl
 **CI.** Hosted run `49362287654` on `7413e28` passed the Rust (default and Flatpak-feature clippy, Flatpak parser, feature-enabled desktop build) and Frontend jobs. Docs-only closure `49363132177` on `18a7fdf` also passed.
 
 **Other limits.** X05 remains deferred to S23 by D15; X07 remains owner-waived and accessibility is not claimed. X06 is covered by the fresh migration and the existing recovery suite; a prior-release upgrade rehearsal remains S22. No VM, container, builder or manager-owned image remained after the runs.
+
+### Phase 2 planning extension
+
+2026-12-15 · baseline inspected at `39f2b7a` with the expanded product brief in the working tree · **documentation only; S27–S36 planned** · [R28–R34](01-requirements.md#phase-2-traceability), [D23–D27](02-architecture.md#phase-2-proposals).
+
+- Added [update](16-updates.md), [advisory](17-advisories.md), [CLI](18-cli.md) and [Open With](19-open-with.md) contracts; [ordered cards](README.md#phase-2), paired [scenarios](13-scenarios.md#e27), fixtures F11–F13 and candidate checks. No application, provider, desktop or release verification is claimed by this entry.
+- S18/Q8 remains the current publisher gate; S19–S23 retain their prerequisites. At verified S23 record the single next track. Snap keeps Q11 and E24–E26; a future S32 requires its own advisory publisher and authority inputs (Q13).
+- Documentation checks: all 18 Phase 2 cards resolve to a matching gated acceptance scenario, new local links and anchors resolve, and `git diff --check` passes.
+
+### S18-02 · Owner decision: defer Popular to the final card
+
+2026-12-15 · actor: owner decision recorded by builder agent · status: **S18 deferred; R18 excluded from the current and Phase 2 release scopes** · card: S18
+
+The owner chose **Option 1** for the eventual publisher: the project owner will operate the production publisher, using a release-hosted signed list and a private key kept in release signing custody, not in the repository. S18 is moved to the final card after S36. The client implementation, migration and lab fixture remain in the tree but are unconfigured by default (`AIO_DIRECTORY_URL` absent), so the Popular section shows an explicit unconfigured state and manual source setup remains the supported path.
+
+S19–S23 proceed with manually configured sources. S23 and S36 must record R18 as deferred and must not claim the Popular directory. When S18 resumes, it must re-run E18 against the real publisher and pass its own gate before any release claims R18. This decision does not alter the package adapters, catalog, search or install paths.
+
+No code was removed. The S18 implementation remains [S18-01](evidence.md#s18-01--signed-popular-directory-one-click-add-and-local-edit-precedence).

@@ -13,6 +13,8 @@
 
 **Additional slots.** S07.a keeps the portable `tar` slot regardless of the compression alias. S17.a/S17.b use the guest slot with the target profile's ABI and architecture, not the package's `noarch` spelling. A new XBPS revision or Slackware build does not create a second slot. At S25, Snap uses system scope and the canonical instance name across all channels, revisions and origins. A private SQLite constraint cannot coordinate other OS users; require [S24's external ownership proof](15-snap.md#scope-gate) too.
 
+**Phase 2 delta (S28):** the installation key and common directory remain stable. For a reviewed portable update only, preserve ownership of both payload-derived slots through the [update transaction](16-updates.md#update-transaction) and switch the active slot only with verified publication. No change to Phase 1 install or duplicate handling.
+
 ## Paths
 
 `D` = desktop data directory for `com.kp.aiopacmanager`, normally `${XDG_DATA_HOME:-$HOME/.local/share}/com.kp.aiopacmanager`. Resolve using the same policy at UI startup and launch, pass the chosen value to the desktop runner, and assert `Tauri::data_dir()` agrees. `C` = corresponding app directory under `${XDG_CACHE_HOME:-$HOME/.cache}`. Ignore relative XDG values. Use an injected private root in tests.

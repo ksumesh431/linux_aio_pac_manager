@@ -1,6 +1,6 @@
 # 01 · Requirements and acceptance baseline
 
-[Plan](README.md) · [Original brief](../../project_requirements.md) · [Acceptance cases](13-scenarios.md)
+[Plan](README.md) · [Product brief](../../project_requirements.md) · [Acceptance cases](13-scenarios.md)
 
 ## Product outcome
 
@@ -35,7 +35,7 @@ Line numbers refer to the 31-line brief at `44f39cf`. **M** = explicit must or s
 | R15 | 18 M | Every managed install has one predictable directory, a launch entry, a receipt and an accurate backend locator accessible from the library. | S02, S05, each provider | E02, E05, X03 |
 | R16 | 20 M | Built-in Remove button and drag-to-remove target, clear impact, cancel, safe cleanup and useful recovery on partial failure. | S05, S06, each provider | E06, X03, X07 |
 | R17 | 23 M | Add, inspect, refresh, edit, enable, disable and retire supported custom sources, including Arch, AUR, Fedora and Ubuntu. Changes have a target and cannot rewrite other managers' sources. | S08–S17.b, S26 | E08, E10, E12–E17.b, E26 |
-| R18 | 23 M | Latest verified web directory with freshness, one-action add for ready presets, editing, deduplication and last-known-good behavior. | S18 | E18, X04 |
+| R18 | 23 M | Latest verified web directory with freshness, one-action add for ready presets, editing, deduplication and last-known-good behavior. **Owner decision 2026-12-15: deferred to the final S18 card after S36; excluded from the current and Phase 2 release scopes until then.** | S18 (deferred) | E18, X04 |
 | R19 | 25 M | Search by name, ID, alias or typo; stable local ordering, icons, fallback, loading, empty and stale states. | S09, S20 | E09, E20, X05 |
 | R20 | 25 M | Toggle sources without losing query/position. Show provider, repo, version, target and suitability. Explicit selections stay pinned. | S19 | E19, E21 |
 | R21 | 25 M | Default Install uses current network observations for equivalent eligible offers. Explain fallback, ties and offline behavior. Revalidate the exact choice at commit. | S21 | E21, X04 |
@@ -45,6 +45,22 @@ Line numbers refer to the 31-line brief at `44f39cf`. **M** = explicit must or s
 | R25 | Extension · 12 | Drop a Void `.xbps` or choose a signed XBPS offer on a non-Void host. Run the exact reviewed revision in a matching Void guest and remove only its image. | S07.a, S17.a | E07.a, E17.a, E23 |
 | R26 | Extension · 12–13 | Install Slackware `.tgz` and `.txz` desktop packages from files and a verified tree. Run package scripts only in the confirmed Slackware guest. Preserve ordinary portable bundles. | S07.a, S17.b | E07.a, E17.b, E23 |
 | R27 | Extension · after S23 | Inspect an asserted local `.snap` or explicitly select a Snap Store revision, disclose system scope, install through an authorized existing `snapd`, launch and safely remove only the proved installation with recoverable data. Subject to Q11. | S24–S26 | E24–E26, X01–X08 |
+
+## Phase 2 traceability
+
+Brief lines below refer to the Phase 2 section added to [project_requirements.md](../../project_requirements.md#phase-2-requirements). The original IDs and S23 scope stay as written. [Phase 2 entry](README.md#phase-2) requires a verified per-user release; an optional shipped Snap uses its own Q11 scope. R01–R05 and R22–R24 apply as before.
+
+| ID | Brief | Observable acceptance criterion | Primary cards | Proof |
+|---|---|---|---|---|
+| R28 | 36 M | List available updates per installed copy with current/candidate version, format, origin, target and freshness; check exact rows. Offline/stale, unknown, unbound and provider-managed states are distinct from current. | S27–S31 | E27–E31, X04/X05 |
+| R29 | 37 M | Manually review and apply a verified successor by installation key, preserving same key, path, data and other-format copies. Support signed/native successors and provable local replacement where possible, with explicit reasons for unsupported cases and exact restart recovery. AUR always requires a new recipe review. | S28–S31 | E28–E31, X02/X03/X06 |
+| R30 | 37 M | Per-copy opt-in controls notification or unattended application; default manual. Automatic applies only fresh, covered and narrowly verified successors. Changed policy, risk, bytes or source stop before effect. A Flatpak update cannot select a guest or portable namesake. | S33 | E33, X02–X06 |
+| R31 | 38 M | Installed and candidate builds show attributable CVE, EOL, deprecation and known-bad facts with scoped version matching, freshness and unknown coverage. Changed findings can block or require fresh review; the feed cannot change an installed app. | S32, S33 | E32/E33, X02/X04 |
+| R32 | 39 M | Terminal reads for real installed/catalog/source/advisory/update/activity state with bounded stable machine output and exit codes. Works headless and with GUI open; no new server. | S34 | E34, X02/X05/X06 |
+| R33 | 39 M | Terminal equivalents for inspection, installation, exact updates/removal, launch, choices and recovery, source changes, preferences and one-shot maintenance. Scripts can review and confirm in separate processes with full journal/idempotence protections. | S34.a/S34.b | E34.a/E34.b, X02–X06 |
+| R34 | 40 M | Choose AIO PAC Manager from real file-manager Open With for supported package files. A closed or running manager shows a safe preview, with per-file errors, preserved originals, no duplicate writer and no default association takeover. | S35 | E35, X01–X04/X07 |
+
+**Release proof:** S36/E36 recheck these journeys and the advertised prior provider/desktop matrix on one signed candidate. An update-supported format can still have manual-only or unbound copies; publish the actual per-format trust and capability distinctions. Snap updates remain provider-managed under the current system scope. See [update provider rules](16-updates.md#identity-and-version-order).
 
 ## Scope by artifact
 
@@ -86,10 +102,14 @@ The brief leaves these choices open. Defaults make work reproducible; they are p
 | Q5 · S10 | Full distribution builds use the system Flatpak library; a developer build can omit this adapter. Standard user installation, never system scope. | Prove the Rust/GLib binding and packaging combination with the locked GTK stack. If incompatible, record a revised adapter decision before coding an alternative. |
 | Q6 · S11 | APX is a behavioral reference. Use optional rootless Podman directly, isolating each app's changes and sharing base layers. No host-native or administrator path. | Validate disk cost and real Wayland/X11 launch. If an actual APX dependency, shared subsystems or native host mutations are required, revise D05 and repeat affected tests. |
 | Q7 · S12–S17.b | Debian, Ubuntu, Fedora, Arch, Alpine, Void and Slackware are distinct targets. Start Void with glibc and Slackware with one stable x86-64 release. | Pin release or rolling snapshot, ABI, image digest, signing policy and package-manager version for each target. Add the next profile using the [extension checklist](08-subsystems.md#add-a-family). |
-| Q8 · S18 | “Popular” is a maintained web list, not executable recipes scraped from arbitrary pages. An owner must supply a production HTTPS location, publisher, public verification root and freshness/rotation procedure. | Use local signed fixtures until these exist. S18 remains blocked for production acceptance without a real publish/fetch/edit cycle. |
+| Q8 · S18 | “Popular” is a maintained web list, not executable recipes scraped from arbitrary pages. An owner must supply a production HTTPS location, publisher, public verification root and freshness/rotation procedure. | Use local signed fixtures until these exist. S18 remains blocked for production acceptance without a real publish/fetch/edit cycle. **Owner decision 2026-12-15:** defer S18 to the final card after S36; the project owner will be the publisher (Option 1: GitHub-hosted signed list with the private key in release signing custody). |
 | Q9 · S19–S21 | “Best network” means least estimated download time among compatible, comparable, trusted choices at click time, never price, package popularity or blindly fastest host. | Confirm with the worked examples; if the owner wants pure throughput, change the formula and E21 together. |
 | Q10 · S22 | Native Linux packages using the system WebView, starting with the documented Debian-family environment. Publish only artifacts actually installed in clean test machines. | Release owner supplies distribution channels, supported host list and signing infrastructure. Do not claim universal portability from a build on one host. |
 | Q11 · S24 · open | Does the owner accept an optional **system-wide Snap only** exception to Q3/Q6, using an already configured `snapd` and OS authorization? The format request alone grants no such exception. | Record the decision and tested host limits. Without approval or proof of exact effects, ownership and data retention, block S24. Do not change host policy, elevate the manager or weaken the other providers. |
+| Q12 · S27–S33 | Updates keep the installed provider, origin, profile and release line. Preserve app data and exact ownership. Manual review is the default; auto is per copy for release-reviewed, verified and fully covered streams. Local, AUR, ambiguous identity and optional system Snap have explicit limits. | Use these planned defaults unless revised. Changing origin/channel/profile, adoption, downgrade or system refresh requires a separate reviewed contract and evidence. |
+| Q13 · S32 · open | Release owner supplies authoritative vendor inputs, scoped coverage, HTTPS advisory publisher, separate public roots and maintenance/withdrawal/rotation process. Propose one bounded, signed normalized snapshot. | Verify fixtures locally; a clean client must fetch real release data for S32. Record honest coverage gaps and restrict auto eligibility. This is a future gate, independent of S18's Popular publisher. |
+| Q14 · S34 | Local CLI on the same user registry; reads can coexist, writer commands use the existing exclusive lock, and closed-manager automation runs headless. | Record documented busy behavior. A requirement for concurrent desktop and CLI writes needs an approved single-writer routing design. No dual writer or public port. |
+| Q15 · S35 | “Open With” means file-manager package files into the manager's safe preview, with opt-in user selection and no default takeover. | Prove real chooser discovery for every advertised family. Opening arbitrary documents in an installed app would need a separate file-grant and launcher design. |
 
 ## Quality requirements
 
