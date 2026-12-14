@@ -982,7 +982,7 @@ No code was removed. The S18 implementation remains [S18-01](evidence.md#s18-01-
 
 ### S19-01 · Reviewed cross-source grouping and exact-source disclosure
 
-2026-12-15 · revision: working tree on `34731cf` plus S19 changes · actor: builder agent · status: **implemented and locally verified; hosted CI pending** · card: S19
+2026-12-15 · revision: `aa2993b` · actor: builder agent · status: **implemented and locally verified; hosted CI `49385630373` success** · card: S19
 
 **Scope.** Added `services/catalog_identity.rs`, the `offers` group projection and `catalog_state.identity_version`, SQL grouping before pagination, source filters, a simple local name/native-id query, `show_sources` expansion, exact per-source actions, in-app offer drag and installed-copy associations. The Discover page now shows one reviewed group per canonical app; it does not read `directory_state` or require the deferred Popular publisher.
 
@@ -994,4 +994,4 @@ No code was removed. The S18 implementation remains [S18-01](evidence.md#s18-01-
 
 **Desktop evidence.** M2 (Plasma Wayland) ran the full grouping journey: add Debian and Ubuntu fixture sources, sync both, see one `Desk Clock` group with two sources, expand to exact Debian/Ubuntu offers, search, filter by Debian, clear, drag the Debian offer to an exact review, cancel, and use the Ubuntu button to an exact review, cancel. M1 (GNOME/Mutter Wayland) and M3 (GNOME/Mutter Xorg) ran the grouping, expansion, query and source-filter portion. Their guest image set lacks the Debian/Ubuntu test images, so the exact APT review was not run there; the exact drag/button path was verified on M2. Screenshots: `target/e2e/s19/catalog-grouped.png`, `catalog-expanded.png`, `catalog-query.png`, `catalog-source-filter.png`, `catalog-drag-review.png`, `catalog-exact-review.png`, `catalog-resized.png`, plus `*-m1.png` and `*-m3.png`. M4 was not run under the Plasma Xorg exception.
 
-**Limits.** S19 uses manually configured sources; the deferred S18 Popular publisher is not involved. X05 remains deferred to S23 by D15; X07 remains owner-waived and accessibility is not claimed. A hosted CI run is still required before closing the card.
+**Limits.** S19 uses manually configured sources; the deferred S18 Popular publisher is not involved. X05 remains deferred to S23 by D15; X07 remains owner-waived and accessibility is not claimed. Hosted CI run `49385630373` on `aa2993b` passed the Frontend and Rust jobs (formatting, clippy, tests, Flatpak-feature checks and feature-enabled desktop build).
