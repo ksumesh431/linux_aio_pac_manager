@@ -18,6 +18,7 @@ interface SourceDefinition {
         architectures: string[];
         release: string;
         repo_id: string;
+        repodata: string;
     };
 }
 
@@ -50,6 +51,7 @@ function SourceFields({ definition }: { definition?: SourceDefinition }) {
     const isDnf = kind === 'dnf';
     const isPacman = kind === 'pacman';
     const isApk = kind === 'apk';
+    const isXbps = kind === 'xbps';
     const isAur = kind === 'aur';
     const isUbuntu = aptProfile === 'ubuntu';
     return (
@@ -67,6 +69,7 @@ function SourceFields({ definition }: { definition?: SourceDefinition }) {
                     <option value="dnf">Fedora DNF repository</option>
                     <option value="pacman">Arch pacman repository</option>
                     <option value="apk">Alpine apk repository</option>
+                    <option value="xbps">Void XBPS repository</option>
                     <option value="aur">AUR recipe source (metadata only)</option>
                 </select>
             </label>
@@ -91,9 +94,11 @@ function SourceFields({ definition }: { definition?: SourceDefinition }) {
                         ? 'HTTPS Arch mirror root'
                         : isApk
                           ? 'HTTPS Alpine mirror root'
-                          : isAur
-                            ? 'HTTPS AUR metadata origin'
-                            : 'Base URL'}
+                          : isXbps
+                            ? 'HTTPS Void mirror root'
+                            : isAur
+                              ? 'HTTPS AUR metadata origin'
+                              : 'Base URL'}
                 <input
                     name="base_url"
                     type="url"
@@ -246,6 +251,76 @@ function SourceFields({ definition }: { definition?: SourceDefinition }) {
                     <p className="text-xs text-[#706f6c] dark:text-[#a1a09a] sm:col-span-2">
                         Alpine packages are musl binaries and run only inside the pinned Alpine guest. The signed index
                         and each package signature are verified with the pinned RSA key.
+                    </p>
+                </>
+            ) : isXbps ? (
+                <>
+                    <input type="hidden" name="profile" value="void" />
+                    <label className="text-sm">
+                        Release
+                        <input
+                            name="release"
+                            defaultValue={definition?.kind === 'xbps' ? definition.options.release : 'current'}
+                            required
+                            maxLength={32}
+                            className={fieldClass}
+                        />
+                    </label>
+                    <label className="text-sm">
+                        Architecture
+                        <input
+                            name="architectures"
+                            defaultValue={definition?.options.architectures.join(' ') ?? 'x86_64'}
+                            required
+                            maxLength={32}
+                            className={fieldClass}
+                        />
+                    </label>
+                    <label className="text-sm">
+                        Key trust
+                        <select
+                            name="scheme"
+                            defaultValue={definition?.verification.scheme === 'profile' ? 'profile' : 'pinned'}
+                            className={fieldClass}
+                        >
+                            <option value="pinned">Explicitly pinned Void key</option>
+                            <option value="profile">Pinned Void profile key and repodata</option>
+                        </select>
+                    </label>
+                    <label className="text-sm">
+                        Key ID
+                        <input
+                            name="key_id"
+                            defaultValue={definition?.verification.key_id ?? 'void-linux'}
+                            required
+                            maxLength={128}
+                            className={fieldClass}
+                        />
+                    </label>
+                    <label className="text-sm sm:col-span-2">
+                        Repodata SHA-256 pin
+                        <input
+                            name="repodata"
+                            defaultValue={definition?.options.repodata ?? ''}
+                            required
+                            minLength={64}
+                            maxLength={64}
+                            className={`${fieldClass} font-mono`}
+                        />
+                    </label>
+                    <label className="text-sm sm:col-span-2">
+                        Void signing key (PEM)
+                        <textarea
+                            name="public_key"
+                            defaultValue={definition?.verification.public_key ?? ''}
+                            required
+                            rows={5}
+                            className={`${fieldClass} font-mono`}
+                        />
+                    </label>
+                    <p className="text-xs text-[#706f6c] dark:text-[#a1a09a] sm:col-span-2">
+                        Void packages are glibc binaries and run only inside the pinned Void guest. The repodata SHA-256
+                        and native package signatures are checked before apply.
                     </p>
                 </>
             ) : isAur ? (
@@ -475,9 +550,11 @@ function SourceFields({ definition }: { definition?: SourceDefinition }) {
                       ? 'Enabled (verifies the signed Arch sync database now; unchecked saves a draft offline)'
                       : isApk
                         ? 'Enabled (verifies the signed Alpine index now; unchecked saves a draft offline)'
-                        : isAur
-                          ? 'Enabled (fetches bounded AUR recipe metadata now; unchecked saves a draft offline)'
-                          : 'Enabled (verifies the signed index now; unchecked saves a draft offline)'}
+                        : isXbps
+                          ? 'Enabled (verifies the pinned Void repodata now; unchecked saves a draft offline)'
+                          : isAur
+                            ? 'Enabled (fetches bounded AUR recipe metadata now; unchecked saves a draft offline)'
+                            : 'Enabled (verifies the signed index now; unchecked saves a draft offline)'}
             </label>
         </div>
     );

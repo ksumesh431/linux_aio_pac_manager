@@ -142,6 +142,7 @@ async fn apply(
             dnf: None,
             pacman: None,
             apk: None,
+            xbps: None,
             recipe: None,
         })
         .await
@@ -311,6 +312,7 @@ fn apt_definition(profile: &str, label: &str, base: &str, suite: &str, key: Stri
             architectures: vec!["amd64".to_owned()],
             release: String::new(),
             repo_id: String::new(),
+            repodata: String::new(),
         },
     }
 }

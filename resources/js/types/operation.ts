@@ -267,6 +267,50 @@ export interface ApkPlan {
     warnings: string[];
 }
 
+export interface XbpsTarget {
+    name: string;
+    version: string;
+    arch: string;
+    filename: string;
+}
+
+export interface XbpsPlan {
+    installationKey: string;
+    operationKey: string;
+    intakeKey: string;
+    provider: string;
+    profile: string;
+    targetId: string;
+    targetRevision: string;
+    nativeId: string;
+    version: string;
+    arch: string;
+    packageName: string;
+    channel: string;
+    displayName: string;
+    sourceLabel: string;
+    sourceSha256: string;
+    sourceSize: number;
+    trust: string;
+    metadataTrust: string;
+    sourceKey: string | null;
+    sourceRevision: number | null;
+    offerKey: string | null;
+    offerGeneration: string | null;
+    declaredDependencies: string[];
+    resolved: XbpsTarget[];
+    installedBytes: number;
+    entryId: string;
+    executable: string[];
+    runtimeReference: string;
+    runtimeDigest: string;
+    locationLabel: string;
+    snapshot: string;
+    snapshotDigest: string;
+    effects: string[];
+    warnings: string[];
+}
+
 export interface RecipeFile {
     path: string;
     sha256: string;
@@ -388,6 +432,7 @@ export interface OperationReview {
     dnf: RpmPlan | null;
     pacman: PacmanPlan | null;
     apk: ApkPlan | null;
+    xbps: XbpsPlan | null;
     recipe: RecipePlan | null;
     removal: RemovePlan | null;
     check: CheckPlan | null;
@@ -418,6 +463,7 @@ export interface OperationDetail extends OperationRow {
     dnf: RpmPlan | null;
     pacman: PacmanPlan | null;
     apk: ApkPlan | null;
+    xbps: XbpsPlan | null;
     recipe: RecipePlan | null;
     removal: RemovePlan | null;
     check: CheckPlan | null;

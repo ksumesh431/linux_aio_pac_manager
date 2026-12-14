@@ -62,6 +62,8 @@ pub struct PortableOptions {
     pub release: String,
     #[serde(default)]
     pub repo_id: String,
+    #[serde(default)]
+    pub repodata: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -208,9 +210,11 @@ pub const KIND_DNF: &str = "dnf";
 pub const KIND_PACMAN: &str = "pacman";
 pub const KIND_AUR: &str = "aur";
 pub const KIND_APK: &str = "apk";
+pub const KIND_XBPS: &str = "xbps";
 pub const PROFILE_FEDORA: &str = "fedora";
 pub const PROFILE_ARCH: &str = "arch";
 pub const PROFILE_ALPINE: &str = "alpine";
+pub const PROFILE_VOID: &str = "void";
 pub const TRUST_PACKAGE_SIGNED: &str = "package_signed";
 pub const PROFILE_DEBIAN: &str = "debian";
 pub const TRUST_SIGNED_SUITE: &str = "signed_suite";
@@ -589,6 +593,54 @@ fn normalize_apk(definition: &SourceDefinition) -> Result<NormalizedSource, Sour
     })
 }
 
+fn normalize_xbps(definition: &SourceDefinition) -> Result<NormalizedSource, SourceFailure> {
+    use crate::services::packages::xbps;
+    let xbps_definition = xbps::XbpsSource {
+        kind: definition.kind.clone(),
+        profile: definition.profile.clone(),
+        label: definition.label.clone(),
+        enabled: definition.enabled,
+        base_url: definition.base_url.clone(),
+        verification: xbps::XbpsVerification {
+            scheme: definition.verification.scheme.clone(),
+            key_id: definition.verification.key_id.clone(),
+            public_key: definition.verification.public_key.clone(),
+        },
+        options: xbps::XbpsOptions {
+            release: definition.options.release.clone(),
+            architectures: definition.options.architectures.clone(),
+            repodata: definition.options.repodata.clone(),
+        },
+    };
+    let normalized =
+        xbps::normalize(&xbps_definition).map_err(|error| SourceFailure::new(error.code, error.message))?;
+    Ok(NormalizedSource {
+        kind: KIND_XBPS.to_owned(),
+        profile: PROFILE_VOID.to_owned(),
+        label: normalized.label.clone(),
+        base_url: normalized.base_url.clone(),
+        index_path: String::new(),
+        key_id: normalized.key_id.clone(),
+        public_key: normalized.public_key.clone(),
+        fingerprint: normalized.fingerprint.clone(),
+        endpoint_key: normalized.endpoint_key.clone(),
+        cache_key: normalized.cache_key.clone(),
+        config_json: normalized.config_json.clone(),
+        verification_json: normalized.verification_json.clone(),
+        trust: normalized.trust.clone(),
+        enabled: normalized.enabled,
+        suite: String::new(),
+        components: Vec::new(),
+        architectures: normalized.architectures.clone(),
+        deb822: String::new(),
+        key_path: normalized.key_path.clone(),
+        scheme: definition.verification.scheme.clone(),
+        release: normalized.release.clone(),
+        repo_id: String::new(),
+        repo_file: normalized.repodata.clone(),
+    })
+}
+
 fn normalize_aur(definition: &SourceDefinition) -> Result<NormalizedSource, SourceFailure> {
     use crate::services::packages::aur;
     let aur_definition = aur::AurSource {
@@ -655,6 +707,13 @@ fn endpoint_label_for(definition: &SourceDefinition) -> String {
             definition.options.repo_id,
             definition.options.architectures.join(" ")
         )
+    } else if definition.kind == KIND_XBPS {
+        format!(
+            "{}{} [{}]",
+            definition.base_url.trim_end_matches('/'),
+            definition.options.release,
+            definition.options.architectures.join(" ")
+        )
     } else if definition.kind == KIND_DNF {
         format!(
             "{}/{} {} [{}]",
@@ -692,6 +751,13 @@ fn normalized_endpoint_label(definition: &NormalizedSource) -> String {
             definition.base_url.trim_end_matches('/'),
             definition.release,
             definition.repo_id,
+            definition.architectures.join(" ")
+        )
+    } else if definition.kind == KIND_XBPS {
+        format!(
+            "{}{} [{}]",
+            definition.base_url.trim_end_matches('/'),
+            definition.release,
             definition.architectures.join(" ")
         )
     } else if definition.kind == KIND_DNF {
@@ -759,6 +825,29 @@ pub fn pacman_definition(definition: &NormalizedSource) -> crate::services::pack
         key_path: definition.key_path.clone(),
         trust: definition.trust.clone(),
         metadata_trust: crate::services::packages::pacman::METADATA_SIGNED.to_owned(),
+    }
+}
+
+/// Rebuild the native XBPS view of a normalized source row.
+pub fn xbps_definition(definition: &NormalizedSource) -> crate::services::packages::xbps::NormalizedXbpsSource {
+    crate::services::packages::xbps::NormalizedXbpsSource {
+        profile: definition.profile.clone(),
+        label: definition.label.clone(),
+        enabled: definition.enabled,
+        base_url: definition.base_url.clone(),
+        release: definition.release.clone(),
+        architectures: definition.architectures.clone(),
+        key_id: definition.key_id.clone(),
+        public_key: definition.public_key.clone(),
+        fingerprint: definition.fingerprint.clone(),
+        endpoint_key: definition.endpoint_key.clone(),
+        cache_key: definition.cache_key.clone(),
+        config_json: definition.config_json.clone(),
+        verification_json: definition.verification_json.clone(),
+        repodata: definition.repo_file.clone(),
+        key_path: definition.key_path.clone(),
+        trust: definition.trust.clone(),
+        metadata_trust: crate::services::packages::xbps::METADATA_PINNED.to_owned(),
     }
 }
 
@@ -833,6 +922,9 @@ pub fn normalize(definition: &SourceDefinition) -> Result<NormalizedSource, Sour
     }
     if definition.kind == KIND_APK {
         return normalize_apk(definition);
+    }
+    if definition.kind == KIND_XBPS {
+        return normalize_xbps(definition);
     }
     if definition.kind != KIND_PORTABLE || definition.profile != PROFILE_PORTABLE {
         return Err(SourceFailure::new(
@@ -952,6 +1044,12 @@ pub fn definition_from_row(source: &Source) -> SourceDefinition {
                 .and_then(|value| value.as_str())
                 .unwrap_or_default()
                 .to_owned(),
+            repodata: config
+                .get("options")
+                .and_then(|value| value.get("repodata"))
+                .and_then(|value| value.as_str())
+                .unwrap_or_default()
+                .to_owned(),
             components: config
                 .get("options")
                 .and_then(|value| value.get("components"))
@@ -1055,6 +1153,11 @@ pub async fn plan_change(intent: &Intent) -> Result<SourceChangePlan, SourceFail
                             "Alpine is musl-based; packages run only inside the pinned Alpine guest, never on the glibc host."
                                 .to_owned(),
                         );
+                    } else if definition.kind == KIND_XBPS {
+                        warnings.push(
+                            "Void glibc packages run only inside the pinned Void guest; the repodata and every package signature are pinned."
+                                .to_owned(),
+                        );
                     }
                     warnings
                 },
@@ -1118,6 +1221,11 @@ pub async fn plan_change(intent: &Intent) -> Result<SourceChangePlan, SourceFail
                     } else if definition.kind == KIND_APK {
                         warnings.push(
                             "Alpine is musl-based; packages run only inside the pinned Alpine guest, never on the glibc host."
+                                .to_owned(),
+                        );
+                    } else if definition.kind == KIND_XBPS {
+                        warnings.push(
+                            "Void glibc packages run only inside the pinned Void guest; the repodata and every package signature are pinned."
                                 .to_owned(),
                         );
                     }
@@ -1196,6 +1304,13 @@ pub async fn apply_change(plan: &SourceChangePlan) -> Result<(), Failure> {
             } else if definition.kind == KIND_APK {
                 if definition.enabled {
                     crate::services::packages::apk::verify_source(&apk_definition(definition))
+                        .await
+                        .map_err(|error| Failure::Known(error.code.to_owned()))?;
+                }
+                None
+            } else if definition.kind == KIND_XBPS {
+                if definition.enabled {
+                    crate::services::packages::xbps::verify_source(&xbps_definition(definition))
                         .await
                         .map_err(|error| Failure::Known(error.code.to_owned()))?;
                 }
@@ -1306,6 +1421,13 @@ pub async fn apply_change(plan: &SourceChangePlan) -> Result<(), Failure> {
             } else if definition.kind == KIND_APK {
                 if definition.enabled {
                     crate::services::packages::apk::verify_source(&apk_definition(definition))
+                        .await
+                        .map_err(|error| Failure::Known(error.code.to_owned()))?;
+                }
+                None
+            } else if definition.kind == KIND_XBPS {
+                if definition.enabled {
+                    crate::services::packages::xbps::verify_source(&xbps_definition(definition))
                         .await
                         .map_err(|error| Failure::Known(error.code.to_owned()))?;
                 }
@@ -1668,6 +1790,7 @@ fn source_effects(action: &str, enabled: bool, kind: &str, profile: &str) -> Vec
         "fedora" => "Fedora",
         "arch" => "Arch",
         "alpine" => "Alpine",
+        "void" => "Void",
         _ => "Debian",
     };
     let mut effects = vec![
@@ -1680,6 +1803,8 @@ fn source_effects(action: &str, enabled: bool, kind: &str, profile: &str) -> Vec
                 "Create an AUR recipe source (never a binary pacman mirror)".to_owned()
             } else if kind == KIND_APK {
                 "Create an Alpine apk source definition".to_owned()
+            } else if kind == KIND_XBPS {
+                "Create a Void XBPS source definition".to_owned()
             } else if apt {
                 format!(
                     "Create {} {family} APT source definition",
@@ -1696,6 +1821,8 @@ fn source_effects(action: &str, enabled: bool, kind: &str, profile: &str) -> Vec
             "Update the AUR recipe source (never a binary pacman mirror)".to_owned()
         } else if kind == KIND_APK {
             "Update the Alpine apk source definition".to_owned()
+        } else if kind == KIND_XBPS {
+            "Update the Void XBPS source definition".to_owned()
         } else if apt {
             format!("Update the {family} APT source definition")
         } else {
@@ -1713,6 +1840,8 @@ fn source_effects(action: &str, enabled: bool, kind: &str, profile: &str) -> Vec
             "Fetch bounded AUR recipe metadata; every package remains manual review only".to_owned()
         } else if kind == KIND_APK {
             "Verify the signed Alpine index and record its exact package checksums".to_owned()
+        } else if kind == KIND_XBPS {
+            "Verify the pinned Void repodata and record exact package versions and hashes".to_owned()
         } else if apt {
             "Fetch and verify the signed InRelease and suite scope before enabling".to_owned()
         } else {

@@ -127,7 +127,9 @@ pub struct Plan {
     #[serde(default)]
     pub pacman: Option<crate::services::installations::PacmanInstallPlan>,
     #[serde(default)]
-    pub apk: Option<crate::services::installations::ApkInstallPlan>,
+    pub apk: Option<Box<crate::services::installations::ApkInstallPlan>>,
+    #[serde(default)]
+    pub xbps: Option<Box<crate::services::installations::XbpsInstallPlan>>,
     #[serde(default)]
     pub recipe: Option<crate::services::installations::RecipePlan>,
 }
@@ -760,7 +762,39 @@ async fn plan_apk_branch(
     match outcome {
         Ok(alpine) => {
             plan.marker = alpine.display_name.clone();
-            plan.apk = Some(alpine);
+            plan.apk = Some(Box::new(alpine));
+            Ok(false)
+        }
+        Err(failure) => {
+            finish(
+                operation,
+                STATE_FAILED,
+                Some(failure.code),
+                None,
+                json!({ "reason": failure.message }),
+            )
+            .await?;
+            Ok(true)
+        }
+    }
+}
+
+async fn plan_xbps_branch(
+    operation: &Operation,
+    plan: &mut Plan,
+    workspace: &std::path::Path,
+    intent: &Intent,
+) -> Result<bool, OperationError> {
+    let outcome = crate::services::installations::plan_xbps_install(
+        &crate::services::installations::paths_for(workspace),
+        &operation.public_key,
+        intent,
+    )
+    .await;
+    match outcome {
+        Ok(void) => {
+            plan.marker = void.display_name.clone();
+            plan.xbps = Some(Box::new(void));
             Ok(false)
         }
         Err(failure) => {
@@ -870,6 +904,7 @@ async fn plan_operation(
             dnf: None,
             pacman: None,
             apk: None,
+            xbps: None,
             recipe: None,
         };
         finish_choice(&operation, &plan).await?;
@@ -894,6 +929,7 @@ async fn plan_operation(
         dnf: None,
         pacman: None,
         apk: None,
+        xbps: None,
         recipe: None,
     };
 
@@ -972,6 +1008,7 @@ async fn plan_operation(
                 let is_dnf = prepared.provider == "dnf";
                 let is_pacman = prepared.provider == "pacman";
                 let is_apk = prepared.provider == "apk";
+                let is_xbps = prepared.provider == "xbps";
                 let mut inner = intent.clone();
                 inner.intake_key = Some(prepared.intake_key);
                 inner.source_name = Some(prepared.source_name);
@@ -998,6 +1035,11 @@ async fn plan_operation(
                     Ok(())
                 } else if is_apk {
                     if plan_apk_branch(&operation, &mut plan, workspace, &inner).await? {
+                        return Ok(());
+                    }
+                    Ok(())
+                } else if is_xbps {
+                    if plan_xbps_branch(&operation, &mut plan, workspace, &inner).await? {
                         return Ok(());
                     }
                     Ok(())
@@ -1083,6 +1125,11 @@ async fn plan_operation(
             Ok(())
         } else if intent.provider.as_deref() == Some("apk") {
             if plan_apk_branch(&operation, &mut plan, workspace, &intent).await? {
+                return Ok(());
+            }
+            Ok(())
+        } else if intent.provider.as_deref() == Some("xbps") {
+            if plan_xbps_branch(&operation, &mut plan, workspace, &intent).await? {
                 return Ok(());
             }
             Ok(())

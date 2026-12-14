@@ -456,11 +456,42 @@ fn stage_one(root: &Path, path: &Path) -> Preview {
             Err(error) => (false, Some(error.code), error.message),
         }
     } else if family == Family::Xbps {
-        (
-            false,
-            Some("provider_unavailable"),
-            "Void Linux (XBPS) package recognized. The XBPS guest provider is not available yet.".to_owned(),
-        )
+        match crate::services::packages::xbps::inspect(&target) {
+            Ok(package) => {
+                let target_id = crate::services::packages::xbps::target_id();
+                let entry = package.entry_command.is_some()
+                    || package
+                        .files
+                        .iter()
+                        .any(|path| path == &format!("/usr/bin/{}", package.name));
+                if !package.compatible_with(&crate::services::packages::guest::void_profile().guest_arch) {
+                    (
+                        false,
+                        Some("incompatible_arch"),
+                        format!(
+                            "{} {} is built for {}, not the {target_id} glibc target.",
+                            package.name, package.version, package.arch
+                        ),
+                    )
+                } else if !entry {
+                    (
+                        false,
+                        Some("no_entrypoint"),
+                        "The Void package has no desktop entry or package executable.".to_owned(),
+                    )
+                } else {
+                    (
+                        true,
+                        None,
+                        format!(
+                            "Void {} {} ({}) is ready to review for {target_id}. Nothing has run yet.",
+                            package.name, package.version, package.arch
+                        ),
+                    )
+                }
+            }
+            Err(error) => (false, Some(error.code), error.message),
+        }
     } else if family == Family::Slackware {
         (
             false,

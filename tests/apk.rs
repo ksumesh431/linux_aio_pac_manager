@@ -186,7 +186,8 @@ async fn a_local_alpine_package_moves_through_plan_apply_observe_and_remove(
         deb: None,
         dnf: None,
         pacman: None,
-        apk: Some(plan.clone()),
+        apk: Some(Box::new(plan.clone())),
+        xbps: None,
         recipe: None,
     };
     let provider = AppImageProvider::new(data.path(), applications.path());
@@ -243,6 +244,7 @@ async fn a_local_alpine_package_moves_through_plan_apply_observe_and_remove(
         dnf: None,
         pacman: None,
         apk: None,
+        xbps: None,
         recipe: None,
     };
     assert_eq!(
@@ -275,6 +277,7 @@ fn alpine_definition(base: &str) -> app::services::sources::SourceDefinition {
             architectures: vec!["x86_64".to_owned()],
             release: "v3.22".to_owned(),
             repo_id: "main".to_owned(),
+            repodata: String::new(),
         },
     }
 }
@@ -445,7 +448,8 @@ async fn a_signed_alpine_source_syncs_and_installs_an_exact_package(_app: larave
         deb: None,
         dnf: None,
         pacman: None,
-        apk: Some(plan.clone()),
+        apk: Some(Box::new(plan.clone())),
+        xbps: None,
         recipe: None,
     };
     assert_eq!(
@@ -507,6 +511,7 @@ async fn a_signed_alpine_source_syncs_and_installs_an_exact_package(_app: larave
         dnf: None,
         pacman: None,
         apk: None,
+        xbps: None,
         recipe: None,
     };
     assert_eq!(
@@ -639,7 +644,8 @@ async fn install_local_alpine(
         deb: None,
         dnf: None,
         pacman: None,
-        apk: Some(plan.clone()),
+        apk: Some(Box::new(plan.clone())),
+        xbps: None,
         recipe: None,
     };
     assert_eq!(
@@ -771,6 +777,7 @@ async fn paired_alpine_gtk_qt_and_noarch_images_launch_and_remove_independently(
             dnf: None,
             pacman: None,
             apk: None,
+            xbps: None,
             recipe: None,
         };
         assert_eq!(provider.apply(&removal).await.unwrap(), Observation::Absent);
@@ -809,6 +816,7 @@ async fn paired_alpine_gtk_qt_and_noarch_images_launch_and_remove_independently(
         dnf: None,
         pacman: None,
         apk: None,
+        xbps: None,
         recipe: None,
     };
     assert_eq!(provider.apply(&removal).await.unwrap(), Observation::Absent);

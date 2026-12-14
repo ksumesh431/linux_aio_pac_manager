@@ -119,6 +119,7 @@ async fn a_local_rpm_moves_through_plan_apply_observe_and_remove(_app: laravel::
         dnf: Some(plan.clone()),
         pacman: None,
         apk: None,
+        xbps: None,
         recipe: None,
     };
     let provider = AppImageProvider::new(data.path(), applications.path());
@@ -180,6 +181,7 @@ async fn a_local_rpm_moves_through_plan_apply_observe_and_remove(_app: laravel::
         dnf: None,
         pacman: None,
         apk: None,
+        xbps: None,
         recipe: None,
     };
     assert_eq!(
@@ -212,6 +214,7 @@ fn fedora_definition(key: String) -> app::services::sources::SourceDefinition {
             architectures: vec!["x86_64".to_owned()],
             release: "43".to_owned(),
             repo_id: "fixture".to_owned(),
+            repodata: String::new(),
         },
     }
 }
@@ -342,6 +345,7 @@ async fn a_signed_fedora_source_syncs_and_installs_exact_rpms(_app: laravel::App
         dnf: Some(plan.clone()),
         pacman: None,
         apk: None,
+        xbps: None,
         recipe: None,
     };
     assert_eq!(
@@ -414,6 +418,7 @@ async fn a_signed_fedora_source_syncs_and_installs_exact_rpms(_app: laravel::App
         dnf: None,
         pacman: None,
         apk: None,
+        xbps: None,
         recipe: None,
     };
     assert_eq!(
@@ -560,6 +565,7 @@ async fn install_local_rpm(
         dnf: Some(plan.clone()),
         pacman: None,
         apk: None,
+        xbps: None,
         recipe: None,
     };
     assert_eq!(
@@ -692,6 +698,7 @@ async fn paired_gtk_qt_and_noarch_images_launch_and_remove_independently(
             dnf: None,
             pacman: None,
             apk: None,
+            xbps: None,
             recipe: None,
         };
         assert_eq!(provider.apply(&removal).await.unwrap(), Observation::Absent);
@@ -731,6 +738,7 @@ async fn paired_gtk_qt_and_noarch_images_launch_and_remove_independently(
         dnf: None,
         pacman: None,
         apk: None,
+        xbps: None,
         recipe: None,
     };
     assert_eq!(provider.apply(&removal).await.unwrap(), Observation::Absent);

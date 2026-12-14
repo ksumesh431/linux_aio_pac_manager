@@ -341,7 +341,7 @@ async fn f09_preview_shows_package_families_without_install_actions(app: Applica
         .equals("batch.items.0.providerAvailable", true)
         .equals("batch.items.1.family", "xbps")
         .equals("batch.items.1.providerAvailable", false)
-        .equals("batch.items.1.reasonCode", "provider_unavailable")
+        .equals("batch.items.1.reasonCode", "invalid_package")
         .equals("batch.items.2.family", "slackware")
         .equals("batch.items.2.providerAvailable", false)
         .equals("batch.items.3.family", "ambiguous")
@@ -494,6 +494,7 @@ async fn a_deb_target_choice_renders_and_persists_through_the_review_pages(app: 
             dnf: None,
             pacman: None,
             apk: None,
+            xbps: None,
             recipe: None,
         })
         .await
@@ -604,6 +605,7 @@ async fn a_local_rpm_reaches_review_and_installs_through_the_queue(app: Applicat
             dnf: None,
             pacman: None,
             apk: None,
+            xbps: None,
             recipe: None,
         })
         .await
@@ -717,6 +719,7 @@ async fn a_local_arch_package_reaches_review_and_installs_through_the_queue(app:
             dnf: None,
             pacman: None,
             apk: None,
+            xbps: None,
             recipe: None,
         })
         .await
@@ -828,10 +831,123 @@ async fn a_local_alpine_package_reaches_review_and_installs_through_the_queue(ap
             dnf: None,
             pacman: None,
             apk: None,
+            xbps: None,
             recipe: None,
         })
         .await
         .expect("the Alpine removal applies");
+    assert!(!app::services::packages::guest::image_exists(&image_id).await);
+    Ok(())
+}
+
+#[ignore = "lab: needs rootless Podman, the Void image and the fixture"]
+#[laravel::test]
+async fn a_local_void_package_reaches_review_and_installs_through_the_queue(app: Application) -> laravel::Result<()> {
+    let temp = tempdir().unwrap();
+    let data = temp.path().join("data");
+    let applications = temp.path().join("applications");
+    let fake = TauriFake::new().with_data_dir(&data);
+    let _tauri = app.swap(fake.handle());
+    let package = std::env::var("AIO_S17A_PACKAGE")
+        .unwrap_or_else(|_| "/tmp/aio-s17a/out/local/desk-clock-1.2_3.x86_64.xbps".to_owned());
+    fake.script_open_files(Some(vec![std::path::PathBuf::from(package)]));
+
+    let response = app.post("/file-selections").await;
+    response.assert_redirect();
+    let location = response.header("location").expect("redirect location").to_owned();
+    let batch_key = location.trim_start_matches("/intake/").to_owned();
+    let page = app.get(&location).await;
+    page.assert_ok()
+        .assert_inertia()
+        .component("Intake/Preview")
+        .equals("batch.items.0.family", "xbps")
+        .equals("batch.items.0.providerAvailable", true);
+    let intake_key = page
+        .assert_inertia()
+        .prop("batch.items.0.intakeKey")
+        .and_then(|value| value.as_str())
+        .expect("intake key")
+        .to_owned();
+    let message = page
+        .assert_inertia()
+        .prop("batch.items.0.message")
+        .and_then(|value| value.as_str())
+        .expect("intake message")
+        .to_owned();
+    assert!(message.contains("void:rolling:x86_64"), "{message}");
+
+    let response = app
+        .post(format!("/intake/{batch_key}/installations"))
+        .form([("request_key", generate_key()), ("intake_key", intake_key)])
+        .await;
+    response.assert_redirect();
+    let operation_key = response
+        .header("location")
+        .expect("activity location")
+        .trim_start_matches("/activity/")
+        .to_owned();
+    let provider = AppImageProvider::new(&data, &applications);
+    app::services::operations::run_until_idle(&provider, 8).await.unwrap();
+    let planned = find_operation(&operation_key).await;
+    assert_eq!(planned.state, "awaiting_review");
+    let page = app.get(format!("/activity/{operation_key}")).await;
+    page.assert_ok()
+        .assert_inertia()
+        .component("Activity/Show")
+        .equals("operation.review.xbps.targetId", "void:rolling:x86_64")
+        .equals("operation.review.xbps.profile", "void-rolling-xbps-test")
+        .equals("operation.review.xbps.version", "1.2_3")
+        .equals("operation.review.xbps.trust", "local_origin");
+    app.post(format!("/activity/{operation_key}/confirmations"))
+        .form([
+            ("revision", planned.revision.to_string()),
+            ("plan_digest", planned.plan_digest.clone().unwrap()),
+        ])
+        .await
+        .assert_redirect();
+    app::services::operations::run_until_idle(&provider, 8).await.unwrap();
+    assert_eq!(find_operation(&operation_key).await.state, "succeeded");
+    let installation = Installation::query().first().await?.unwrap();
+    assert_eq!(installation.profile, "void-rolling-xbps-test");
+    assert_eq!(installation.channel, "void:rolling:x86_64");
+    let receipt: serde_json::Value = serde_json::from_str(installation.receipt_json.as_deref().unwrap())?;
+    assert_eq!(receipt["locator"]["packageIdentity"], "xbps:desk-clock-1.2_3-x86_64");
+    let image_id = receipt["locator"]["imageId"].as_str().unwrap().to_owned();
+    let remove = app::services::installations::plan_remove(
+        &app::services::installations::paths_for(&data),
+        &applications,
+        &installation.public_key,
+        &generate_key(),
+        installation.revision,
+        "remove",
+    )
+    .await
+    .expect("the Void removal plan builds");
+    let remove_key = remove.operation_key.clone();
+    provider
+        .apply(&Plan {
+            operation_key: remove_key,
+            kind: "remove".to_owned(),
+            marker: installation.display_name,
+            choices: Vec::new(),
+            choice: None,
+            required_acknowledgements: Vec::new(),
+            install: None,
+            tar: None,
+            removal: Some(remove),
+            check: None,
+            source: None,
+            catalog: None,
+            flatpak: None,
+            deb: None,
+            dnf: None,
+            pacman: None,
+            apk: None,
+            xbps: None,
+            recipe: None,
+        })
+        .await
+        .expect("the Void removal applies");
     assert!(!app::services::packages::guest::image_exists(&image_id).await);
     Ok(())
 }
@@ -954,6 +1070,7 @@ async fn an_aur_snapshot_reaches_recipe_review_and_builds_after_acknowledgement(
             dnf: None,
             pacman: None,
             apk: None,
+            xbps: None,
             recipe: None,
         })
         .await

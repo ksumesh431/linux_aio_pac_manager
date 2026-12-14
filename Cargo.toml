@@ -26,7 +26,9 @@ getrandom = "0.3"
 laravel-rust = { version = "0.3", default-features = false, features = ["database-sqlite", "inertia", "minijinja"] }
 laravel-rust-tauri = { path = "crates/laravel-rust-tauri", features = ["database-sqlite"] }
 libflatpak = { version = "0.7", optional = true }
+md-5 = "0.11"
 mimalloc = "0.1"
+plist = "1"
 rusqlite = { version = "0.43", default-features = false }
 rustix = { version = "1.1", features = ["fs", "process"] }
 serde = { version = "1", features = ["derive"] }

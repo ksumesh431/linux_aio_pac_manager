@@ -623,7 +623,7 @@ async fn f09_package_archives_route_as_documented(app: Application) -> laravel::
         ("tar", true, None),
         ("tar", true, None),
         ("slackware", false, Some("provider_unavailable")),
-        ("xbps", false, Some("provider_unavailable")),
+        ("xbps", false, Some("invalid_package")),
         ("ambiguous", false, Some("ambiguous_archive")),
         ("ambiguous", false, Some("ambiguous_archive")),
         ("pacman", false, Some("invalid_version")),

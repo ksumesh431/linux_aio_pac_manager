@@ -152,6 +152,7 @@ async fn a_local_arch_package_moves_through_plan_apply_observe_and_remove(
         dnf: None,
         pacman: Some(plan.clone()),
         apk: None,
+        xbps: None,
         recipe: None,
     };
     let provider = AppImageProvider::new(data.path(), applications.path());
@@ -213,6 +214,7 @@ async fn a_local_arch_package_moves_through_plan_apply_observe_and_remove(
         dnf: None,
         pacman: None,
         apk: None,
+        xbps: None,
         recipe: None,
     };
     assert_eq!(
@@ -243,6 +245,7 @@ fn arch_definition(base: &str, key: String) -> app::services::sources::SourceDef
             architectures: vec!["x86_64".to_owned()],
             release: "rolling".to_owned(),
             repo_id: "fixture".to_owned(),
+            repodata: String::new(),
         },
     }
 }
@@ -397,6 +400,7 @@ async fn a_signed_arch_source_syncs_and_installs_an_exact_package(_app: laravel:
         dnf: None,
         pacman: Some(plan.clone()),
         apk: None,
+        xbps: None,
         recipe: None,
     };
     assert_eq!(
@@ -462,6 +466,7 @@ async fn a_signed_arch_source_syncs_and_installs_an_exact_package(_app: laravel:
         dnf: None,
         pacman: None,
         apk: None,
+        xbps: None,
         recipe: None,
     };
     assert_eq!(
@@ -669,6 +674,7 @@ async fn install_local_pacman(
         dnf: None,
         pacman: Some(plan.clone()),
         apk: None,
+        xbps: None,
         recipe: None,
     };
     assert_eq!(
@@ -804,6 +810,7 @@ async fn paired_gtk_qt_and_any_images_launch_and_remove_independently(
             dnf: None,
             pacman: None,
             apk: None,
+            xbps: None,
             recipe: None,
         };
         assert_eq!(provider.apply(&removal).await.unwrap(), Observation::Absent);
@@ -843,6 +850,7 @@ async fn paired_gtk_qt_and_any_images_launch_and_remove_independently(
         dnf: None,
         pacman: None,
         apk: None,
+        xbps: None,
         recipe: None,
     };
     assert_eq!(provider.apply(&removal).await.unwrap(), Observation::Absent);

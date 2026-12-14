@@ -65,6 +65,7 @@ fn aur_definition() -> app::services::sources::SourceDefinition {
             architectures: Vec::new(),
             release: "snapshots".to_owned(),
             repo_id: String::new(),
+            repodata: String::new(),
         },
     }
 }
@@ -308,6 +309,7 @@ async fn a_reviewed_aur_recipe_builds_installs_launches_and_removes(_app: larave
                 dnf: None,
                 pacman: None,
                 apk: None,
+                xbps: None,
                 recipe: None,
             })
             .await

@@ -9,6 +9,7 @@ pub mod flatpak;
 pub mod guest;
 pub mod openpgp;
 pub mod pacman;
+pub mod xbps;
 
 pub use appimage::{
     AppImageError, AppImageInfo, DesktopMetadata, FUSE_DEVICE, ImageKind, exec_allowed, filesystem_allows_exec,

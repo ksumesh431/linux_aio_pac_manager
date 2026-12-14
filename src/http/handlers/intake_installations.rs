@@ -32,10 +32,11 @@ pub async fn store(
         "rpm" => "dnf",
         "pacman" => "pacman",
         "apk" => "apk",
+        "xbps" => "xbps",
         "aur" => "aur",
         _ => return Ok(Redirect::back().with("status", "This file has no available installer.")),
     };
-    if item.sha256.is_empty() {
+    if item.sha256.is_empty() || !item.provider_available {
         return Ok(Redirect::back().with("status", "This file is not ready to install."));
     }
 

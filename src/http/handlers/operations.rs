@@ -60,6 +60,7 @@ pub struct Review {
     pub dnf: Option<crate::services::installations::RpmInstallPlan>,
     pub pacman: Option<crate::services::installations::PacmanInstallPlan>,
     pub apk: Option<crate::services::installations::ApkInstallPlan>,
+    pub xbps: Option<crate::services::installations::XbpsInstallPlan>,
     pub recipe: Option<crate::services::installations::RecipePlan>,
     pub removal: Option<crate::services::installations::RemovePlan>,
     pub check: Option<crate::services::installations::CheckPlan>,
@@ -96,6 +97,7 @@ pub struct OperationDetail {
     pub dnf: Option<crate::services::installations::RpmInstallPlan>,
     pub pacman: Option<crate::services::installations::PacmanInstallPlan>,
     pub apk: Option<crate::services::installations::ApkInstallPlan>,
+    pub xbps: Option<crate::services::installations::XbpsInstallPlan>,
     pub recipe: Option<crate::services::installations::RecipePlan>,
     pub removal: Option<crate::services::installations::RemovePlan>,
     pub check: Option<crate::services::installations::CheckPlan>,
@@ -150,7 +152,8 @@ pub async fn show(Params(key): Params<OperationKey>) -> laravel::Result<Page> {
             deb: plan.deb.clone(),
             dnf: plan.dnf.clone(),
             pacman: plan.pacman.clone(),
-            apk: plan.apk.clone(),
+            apk: plan.apk.as_deref().cloned(),
+            xbps: plan.xbps.as_deref().cloned(),
             recipe: plan.recipe.clone(),
             removal: plan.removal.clone(),
             check: plan.check.clone(),
@@ -166,7 +169,8 @@ pub async fn show(Params(key): Params<OperationKey>) -> laravel::Result<Page> {
     let deb = plan.as_ref().and_then(|plan| plan.deb.clone());
     let dnf = plan.as_ref().and_then(|plan| plan.dnf.clone());
     let pacman = plan.as_ref().and_then(|plan| plan.pacman.clone());
-    let apk = plan.as_ref().and_then(|plan| plan.apk.clone());
+    let apk = plan.as_ref().and_then(|plan| plan.apk.as_deref().cloned());
+    let xbps = plan.as_ref().and_then(|plan| plan.xbps.as_deref().cloned());
     let recipe = plan.as_ref().and_then(|plan| plan.recipe.clone());
     let removal = plan.as_ref().and_then(|plan| plan.removal.clone());
     let check = plan.as_ref().and_then(|plan| plan.check.clone());
@@ -182,6 +186,7 @@ pub async fn show(Params(key): Params<OperationKey>) -> laravel::Result<Page> {
         .or_else(|| dnf.as_ref().map(|plan| plan.installation_key.clone()))
         .or_else(|| pacman.as_ref().map(|plan| plan.installation_key.clone()))
         .or_else(|| apk.as_ref().map(|plan| plan.installation_key.clone()))
+        .or_else(|| xbps.as_ref().map(|plan| plan.installation_key.clone()))
         .or_else(|| recipe.as_ref().map(|plan| plan.installation_key.clone()))
         .or_else(|| removal.as_ref().map(|plan| plan.installation_key.clone()))
         .or_else(|| check.as_ref().map(|plan| plan.installation_key.clone()));
@@ -218,6 +223,7 @@ pub async fn show(Params(key): Params<OperationKey>) -> laravel::Result<Page> {
         dnf,
         pacman,
         apk,
+        xbps,
         recipe,
         removal,
         check,

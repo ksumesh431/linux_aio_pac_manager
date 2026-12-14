@@ -58,6 +58,8 @@ pub struct SourceInput {
     pub architectures: Option<String>,
     #[validate(max_length(128))]
     pub key_id: Option<String>,
+    #[validate(max_length(128))]
+    pub repodata: Option<String>,
     #[validate(max_length(1048576))]
     pub public_key: Option<String>,
     #[validate(max_length(8))]
@@ -77,7 +79,12 @@ impl SourceInput {
             verification: VerificationInput {
                 scheme: if self.kind == "aur" {
                     "recipe"
-                } else if self.kind == "apt" || self.kind == "dnf" || self.kind == "pacman" || self.kind == "apk" {
+                } else if self.kind == "apt"
+                    || self.kind == "dnf"
+                    || self.kind == "pacman"
+                    || self.kind == "apk"
+                    || self.kind == "xbps"
+                {
                     match self.scheme.as_deref() {
                         Some("pinned") => "pinned",
                         _ => "profile",
@@ -94,6 +101,7 @@ impl SourceInput {
                 suite: self.suite.as_deref().unwrap_or_default().trim().to_owned(),
                 release: self.release.as_deref().unwrap_or_default().trim().to_owned(),
                 repo_id: self.repo_id.as_deref().unwrap_or_default().trim().to_owned(),
+                repodata: self.repodata.as_deref().unwrap_or_default().trim().to_owned(),
                 components: self
                     .components
                     .as_deref()

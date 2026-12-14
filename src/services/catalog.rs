@@ -270,6 +270,12 @@ pub async fn plan_sync(intent: &crate::services::operations::Intent) -> Result<C
             "Record exact package versions, architectures and index checksums".to_owned(),
             "Publish the offers as a complete invisible generation, then swap it atomically".to_owned(),
         ]
+    } else if source.kind == sources::KIND_XBPS {
+        vec![
+            "Verify the pinned Void repodata SHA-256 and advertised signing key".to_owned(),
+            "Record exact package versions, architectures and package hashes".to_owned(),
+            "Publish the offers as a complete invisible generation, then swap it atomically".to_owned(),
+        ]
     } else {
         vec![
             "Fetch and verify the signed portable index".to_owned(),
@@ -312,6 +318,9 @@ pub async fn apply_sync(plan: &CatalogSyncPlan) -> Result<(), Failure> {
     }
     if source.kind == sources::KIND_APK {
         return apply_apk_sync(&source, plan).await;
+    }
+    if source.kind == sources::KIND_XBPS {
+        return apply_xbps_sync(&source, plan).await;
     }
     let verified = match sources::validate_remote(&definition).await {
         Ok(verified) => verified,
@@ -743,6 +752,124 @@ async fn apply_apk_sync(source: &Source, plan: &CatalogSyncPlan) -> Result<(), F
             aliases_json: "[]".to_owned(),
             icon_digest: None,
             artifact_pin: entry.checksum.clone(),
+            download_bytes: Some(entry.size),
+            installed_bytes: Some(entry.installed_size),
+            metadata_json: metadata,
+            created_at: laravel::now(),
+        })
+        .await
+        {
+            let _ = delete_generation(source_id, &generation).await;
+            record_error(&plan.source_key, "offer_insert_failed").await;
+            return Err(Failure::Known(format!("database:{error}")));
+        }
+    }
+    let source_key = plan.source_key.clone();
+    let generation_for_update = generation.clone();
+    let revision = plan.source_revision;
+    let swapped = db::transaction(async |_| {
+        let updated = db::query!(
+            "UPDATE sources SET active_generation = {generation_for_update}, last_attempt_at = CURRENT_TIMESTAMP, \
+             last_success_at = CURRENT_TIMESTAMP, last_error_code = NULL, updated_at = CURRENT_TIMESTAMP \
+             WHERE public_key = {source_key} AND revision = {revision} AND enabled = TRUE AND retired_at IS NULL"
+        )
+        .update()
+        .await?;
+        if updated > 0 {
+            db::query!("UPDATE catalog_state SET revision = revision + 1, updated_at = CURRENT_TIMESTAMP WHERE id = 1")
+                .update()
+                .await?;
+            let generation = generation.clone();
+            db::query!("DELETE FROM offers WHERE source_id = {source_id} AND generation <> {generation}")
+                .update()
+                .await?;
+        }
+        Ok::<u64, laravel::Error>(updated)
+    })
+    .await
+    .map_err(|error| Failure::Known(format!("database:{error}")))?;
+    if swapped == 0 {
+        let _ = delete_generation(source_id, &generation).await;
+        record_error(&plan.source_key, "stale").await;
+        return Err(Failure::Known("stale".to_owned()));
+    }
+    Ok(())
+}
+
+async fn apply_xbps_sync(source: &Source, plan: &CatalogSyncPlan) -> Result<(), Failure> {
+    use crate::services::packages::xbps;
+    let definition = sources::normalize(&sources::definition_from_row(source))
+        .map_err(|error| Failure::Known(error.code.to_owned()))?;
+    let native = sources::xbps_definition(&definition);
+    let snapshot = match xbps::fetch_snapshot(&native).await {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            record_error(&plan.source_key, error.code).await;
+            return Err(Failure::Known(error.code.to_owned()));
+        }
+    };
+    let target = xbps::target(&native);
+    let generation = generate_key();
+    let source_id = source.id;
+    for entry in &snapshot.offers {
+        let metadata = json!({
+            "filename": entry.filename,
+            "location": format!("{}/{}", entry.release, entry.filename),
+            "arch": entry.arch,
+            "depends": entry.depends,
+            "conflicts": entry.conflicts,
+            "replaces": entry.replaces,
+            "provides": entry.provides,
+            "shlib_requires": entry.shlib_requires,
+            "release": entry.release,
+            "snapshot": snapshot.snapshot,
+            "snapshot_digest": snapshot.digest,
+            "target_id": target.id,
+            "target_revision": target.revision(),
+            "profile_digest": target.profile_digest,
+            "trust": native.trust,
+            "metadata_trust": native.metadata_trust,
+            "source_revision": plan.source_revision,
+        })
+        .to_string();
+        let app_key = tuple_hash(&[
+            "single-v1",
+            &plan.source_key,
+            "void",
+            &entry.name,
+            &entry.arch,
+            &target.id,
+        ]);
+        let offer_key = tuple_hash(&[
+            "offer-v1",
+            &plan.source_key,
+            "void",
+            &entry.name,
+            &entry.version,
+            &entry.arch,
+            &target.id,
+            &entry.sha256,
+        ]);
+        if let Err(error) = create!(Offer {
+            source_id,
+            generation: generation.clone(),
+            offer_key,
+            app_key,
+            provider: "xbps".to_owned(),
+            profile: "void".to_owned(),
+            native_id: entry.name.clone(),
+            version: entry.version.clone(),
+            arch: entry.arch.clone(),
+            channel: target.id.clone(),
+            display_name: entry.name.clone(),
+            summary: if entry.description.is_empty() {
+                None
+            } else {
+                Some(entry.description.clone())
+            },
+            aliases_json: "[]".to_owned(),
+            icon_digest: None,
+            artifact_pin: entry.sha256.clone(),
             download_bytes: Some(entry.size),
             installed_bytes: Some(entry.installed_size),
             metadata_json: metadata,
@@ -1258,6 +1385,59 @@ pub async fn prepare_offer(
                     "the downloaded Alpine package identity does not match the reviewed offer",
                 ));
             }
+        }
+        "xbps" => {
+            let target_revision = metadata
+                .get("target_revision")
+                .and_then(|value| value.as_str())
+                .unwrap_or_default();
+            if target_revision != crate::services::packages::xbps::target_revision() {
+                return Err(SourceFailure::new(
+                    "wrong_target",
+                    "the offer was published for a different Void target",
+                ));
+            }
+            let inspected = crate::services::packages::xbps::inspect(&staged)
+                .map_err(|error| SourceFailure::new(error.code, error.message))?;
+            let arch_matches = inspected.arch == arch
+                || (inspected.arch == "noarch" && arch == crate::services::packages::xbps::profile().guest_arch);
+            if inspected.sha256 != digest
+                || inspected.name != native_id
+                || inspected.version != version
+                || !arch_matches
+            {
+                return Err(SourceFailure::new(
+                    "artifact_changed",
+                    "the downloaded Void package identity does not match the reviewed offer",
+                ));
+            }
+            let signature = client::get(format!("{url}.sig2"))
+                .timeout(60.seconds())
+                .await
+                .map_err(|error| {
+                    SourceFailure::new(
+                        "signature_missing",
+                        format!("the Void package signature could not be fetched: {error}"),
+                    )
+                })?;
+            if !signature.successful() || signature.bytes().len() > 16 * 1024 || signature.bytes().is_empty() {
+                return Err(SourceFailure::new(
+                    "signature_missing",
+                    "the Void package signature is missing or too large",
+                ));
+            }
+            let signature_path = directory.join("input.sig2");
+            use std::io::Write as _;
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&signature_path)
+                .map_err(|error| SourceFailure::new("storage", error.to_string()))?;
+            file.write_all(signature.bytes())
+                .map_err(|error| SourceFailure::new("storage", error.to_string()))?;
+            file.sync_all()
+                .map_err(|error| SourceFailure::new("storage", error.to_string()))?;
         }
         "pacman" => {
             let target_revision = metadata
