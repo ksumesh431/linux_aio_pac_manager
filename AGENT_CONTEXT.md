@@ -1,7 +1,7 @@
 # AIO PAC Manager — current handoff
 
 **Last updated:** 2026-12-14 · **Phase:** S00–S17.b verified; S18 implemented and locally verified, production publisher gate blocked · **Next planned:** obtain the real Popular publisher; do not start S19.
-**Repository state:** `main` at **`7413e28`** (S18 implementation). Remote `git@github.com:ksumesh431/linux_aio_pac_manager.git`; no VM, container or manager-owned image is running.
+**Repository state:** `main` at **`18a7fdf`** (S18 implementation and evidence). Remote `git@github.com:ksumesh431/linux_aio_pac_manager.git`; no VM, container or manager-owned image is running.
 
 ## Read in this order
 

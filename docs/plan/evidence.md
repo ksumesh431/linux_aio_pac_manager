@@ -958,6 +958,6 @@ M4 (Plasma Xorg) was not run under the owner's Plasma Xorg exception: current Pl
 
 **Blocking gate.** No owner-supplied production HTTPS endpoint, publisher identity, verification root or rotation procedure exists in the repository. Q8 therefore still blocks production acceptance. The local signed fixture, its pinned commit and the lab ETag/304 tests do not satisfy the real publish → fetch → add → edit → republish round trip against the release publisher. S18 is not closed and S19 must not start until that publisher exists.
 
-**CI.** Hosted run `49362287654` on `7413e28` passed the Rust (default and Flatpak-feature clippy, Flatpak parser, feature-enabled desktop build) and Frontend jobs.
+**CI.** Hosted run `49362287654` on `7413e28` passed the Rust (default and Flatpak-feature clippy, Flatpak parser, feature-enabled desktop build) and Frontend jobs. Docs-only closure `49363132177` on `18a7fdf` also passed.
 
 **Other limits.** X05 remains deferred to S23 by D15; X07 remains owner-waived and accessibility is not claimed. X06 is covered by the fresh migration and the existing recovery suite; a prior-release upgrade rehearsal remains S22. No VM, container, builder or manager-owned image remained after the runs.
