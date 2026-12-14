@@ -8,4 +8,5 @@ pub mod library;
 pub mod operations;
 pub mod packages;
 pub mod runner;
+pub mod search;
 pub mod sources;

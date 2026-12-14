@@ -4,7 +4,7 @@ use serde::Serialize;
 
 #[cfg(feature = "flatpak")]
 use crate::models::Source;
-use crate::services::catalog;
+use crate::services::catalog::{self, SearchIndexState};
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -42,14 +42,20 @@ pub struct CatalogQueryInput {
     pub catalog_revision: Option<i64>,
 }
 
-pub async fn index(Query(query): Query<CatalogQueryInput>) -> laravel::Result<Page> {
-    let page = catalog::visible_groups(catalog::CatalogQuery {
-        q: query.q,
-        source_key: query.source_key,
-        page: query.page,
-        show_sources: Some(matches!(query.show_sources.as_deref(), Some("1" | "true" | "on"))),
-        catalog_revision: query.catalog_revision,
-    })
+pub async fn index(
+    Query(query): Query<CatalogQueryInput>,
+    index_state: laravel::container::Inject<SearchIndexState>,
+) -> laravel::Result<Page> {
+    let page = catalog::visible_groups_with_state(
+        catalog::CatalogQuery {
+            q: query.q,
+            source_key: query.source_key,
+            page: query.page,
+            show_sources: Some(matches!(query.show_sources.as_deref(), Some("1" | "true" | "on"))),
+            catalog_revision: query.catalog_revision,
+        },
+        &index_state,
+    )
     .await?;
     let (flatpak_offers, flatpak_status) = flatpak_offers().await;
     Ok(inertia::render(

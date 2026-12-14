@@ -27,6 +27,8 @@
 
 **S20 baseline algorithm:** local, deterministic, typo-tolerant Rust search. No remote keystrokes or search daemon. The normalized index is disposable. Measure against [the budget](12-testing.md#budgets) before adopting a heavier search dependency.
 
+**S20 implementation.** `services/search.rs` owns normalization, query caps and the score table; `services/catalog.rs` builds a compact arena-backed index from active offers in 500-row batches, caches it on the per-application `SearchIndexState` keyed by `catalog_state.revision` and `NORMALIZATION_VERSION` (1), and swaps once per revision. Matching happens on normalized name, verified alias and native/canonical id forms with field penalties and stable `normalizedName, appKey` ties; browse order is the same normalized order. Only the current page’s exact offers and installed associations are joined after scoring. `malloc_trim(0)` returns the disposable build maps before steady state. No persistent projection or migration was needed; the measured release fixture (`tests/search.rs`, ignored `search_budget_100k`; `tests/fixtures/search/seed.py` for native runs) stayed under the offline memory and latency budgets without a SQLite search projection.
+
 ### Index construction
 
 1. For active groups load only `appKey`, display name, verified aliases, known component/native IDs and stable source filters in bounded batches. Keep detailed offer records, descriptions and images out of the matching loop. Limit aliases to 8 distinct values per group. Sort by normalized display name then `appKey` once.

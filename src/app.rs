@@ -15,6 +15,7 @@ pub fn configure() -> ApplicationBuilder {
         .with_services(|services| {
             services.instance(crate::services::operations::OperationsState::default());
             services.instance(crate::services::intake::IntakeRegistry::default());
+            services.instance(crate::services::catalog::SearchIndexState::default());
         })
         .with_migrations(migrations())
         .with_schema(laravel::db::schema!("database/schema"))

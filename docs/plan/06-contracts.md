@@ -102,7 +102,7 @@ RepositoryRow = {
 
 | Page | Props beyond shared `name`, `status`, `errors` and `manager` |
 |---|---|
-| `Catalog/Index` | `groups` page, `filters` (`q`, `sourceKey`, `showSources`), `sourceFilters`, `catalogRevision`, `total`, `page`, `perPage`, `hasNext`, optional `notice`, `catalogStatus`. When collapsed, omit bulky offer details but retain the source count and one explicit exact action when expanded. |
+| `Catalog/Index` | `groups` page, `filters` (`q`, `sourceKey`, `showSources`), `sourceFilters` (`sourceKey`, `label`, `kind`, `profile`, `enabled`, `reasonCode`, `offerCount`), `catalogRevision`, `total`, `page`, `perPage`, `hasNext`, optional `notice`, `catalogStatus`. When collapsed, omit bulky offer details but retain the source count and one explicit exact action when expanded. `q` is capped at 128 Unicode scalars and 8 non-empty tokens after NFKC/lowercase/whitespace normalization; a stale `catalog_revision` or disabled/unavailable `source_key` returns page 1/empty results with a notice. |
 | `Installed/Index` | `installations` page, `filters`, optional `externalSummary`. Relative/abbreviated location labels; reveal via key. |
 | `Activity/Index` | `operations` page, `filter`; group multiple intake items by batch without claiming atomic batch success. |
 | `Activity/Show` | `operation`, `choices[]`, `review?`, `eventPage`, `result?`. Include choices only while awaiting a choice, actionable review only for its live revision. |

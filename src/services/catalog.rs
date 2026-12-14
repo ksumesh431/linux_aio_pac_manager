@@ -1,6 +1,8 @@
 //! Verified portable catalog publication and reads.
 
+use std::collections::{BTreeMap, HashMap};
 use std::os::unix::fs::OpenOptionsExt;
+use std::sync::Arc;
 
 use laravel::db;
 use laravel::http::client;
@@ -13,6 +15,7 @@ use sha2::{Digest, Sha256};
 use crate::models::{Installation, Offer, Source};
 use crate::services::library::{generate_key, sha256_hex};
 use crate::services::operations::Failure;
+use crate::services::search;
 use crate::services::sources::{self, SourceFailure};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1919,6 +1922,8 @@ pub struct SourceFilter {
     pub label: String,
     pub kind: String,
     pub profile: String,
+    pub enabled: bool,
+    pub reason_code: Option<String>,
     pub offer_count: u64,
 }
 
@@ -1946,9 +1951,292 @@ struct GroupRow {
     auto_allowed: bool,
 }
 
+struct PreparedGroup {
+    app_key: String,
+    display_name: String,
+    normalized_name: String,
+    summary: Option<String>,
+    aliases: Vec<String>,
+    ids: Vec<String>,
+    source_offers: Vec<(u32, u32)>,
+    grouped: bool,
+    auto_allowed: bool,
+}
+
+struct SearchIndex {
+    revision: i64,
+    normalization_version: i64,
+    source_index: HashMap<String, u32>,
+    source_totals: Vec<u64>,
+    compact: search::CompactIndex,
+}
+
+impl SearchIndex {
+    fn source_matches(&self, selected: Option<u32>, has_filter: bool, index: usize) -> bool {
+        if !has_filter {
+            return true;
+        }
+        selected.is_some_and(|source| {
+            self.compact
+                .source_offers(index)
+                .iter()
+                .any(|(group_source, _)| *group_source == source)
+        })
+    }
+
+    fn group_counts(&self, selected: Option<u32>, index: usize) -> (u64, u64) {
+        let entries = self.compact.source_offers(index);
+        match selected {
+            None => {
+                let offers = entries.iter().map(|(_, count)| u64::from(*count)).sum();
+                (offers, entries.len() as u64)
+            }
+            Some(source) => {
+                let offers = entries
+                    .iter()
+                    .find(|(group_source, _)| *group_source == source)
+                    .map_or(0, |(_, count)| u64::from(*count));
+                (offers, u64::from(offers > 0))
+            }
+        }
+    }
+}
+
+pub struct SearchIndexState {
+    cache: tokio::sync::Mutex<Option<Arc<SearchIndex>>>,
+    searches: tokio::sync::Semaphore,
+}
+
+impl Default for SearchIndexState {
+    fn default() -> Self {
+        Self {
+            cache: tokio::sync::Mutex::new(None),
+            searches: tokio::sync::Semaphore::new(4),
+        }
+    }
+}
+
+impl SearchIndexState {
+    async fn index_for(&self, revision: i64) -> Result<Arc<SearchIndex>, laravel::Error> {
+        let mut cache = self.cache.lock().await;
+        if let Some(index) = cache.as_ref()
+            && index.revision == revision
+            && index.normalization_version == search::NORMALIZATION_VERSION
+        {
+            return Ok(Arc::clone(index));
+        }
+        let index = Arc::new(build_search_index(revision).await?);
+        *cache = Some(Arc::clone(&index));
+        Ok(index)
+    }
+}
+
+struct WorkingGroup {
+    best_key: (String, String),
+    display_name: String,
+    summary: Option<String>,
+    grouped: bool,
+    auto_allowed: bool,
+    source_offers: BTreeMap<u32, u32>,
+    aliases: Vec<String>,
+    ids: Vec<String>,
+}
+
+async fn build_search_index(revision: i64) -> Result<SearchIndex, laravel::Error> {
+    let source_rows = db::query!(
+        "SELECT public_key FROM sources WHERE enabled = TRUE AND retired_at IS NULL \
+         ORDER BY public_key ASC"
+    )
+    .select()
+    .await?;
+    let mut source_index = HashMap::new();
+    for (position, row) in source_rows.iter().enumerate() {
+        let key: String = row.try_get("public_key")?;
+        source_index.insert(key, position as u32);
+    }
+    let mut source_totals = vec![0_u64; source_rows.len()];
+    let mut working: HashMap<String, WorkingGroup> = HashMap::new();
+    let mut last_id = 0_u64;
+    loop {
+        let rows = db::query!(
+            "SELECT o.id, o.app_key, o.offer_key, o.display_name, o.summary, o.group_name, \
+             o.group_summary, o.canonical_id, o.auto_allowed, o.aliases_json, o.native_id, \
+             s.public_key AS source_key \
+             FROM offers o JOIN sources s ON s.id = o.source_id \
+             WHERE s.enabled = TRUE AND s.retired_at IS NULL \
+             AND o.generation = s.active_generation AND o.provider <> 'aur' \
+             AND o.id > {last_id} ORDER BY o.id ASC LIMIT 500"
+        )
+        .select()
+        .await?;
+        if rows.is_empty() {
+            break;
+        }
+        for row in &rows {
+            let id: u64 = row.try_get("id")?;
+            last_id = id;
+            let app_key: String = row.try_get("app_key")?;
+            let offer_key: String = row.try_get("offer_key")?;
+            let display_name: String = row.try_get("display_name")?;
+            let summary: Option<String> = row.try_get("summary")?;
+            let group_name: Option<String> = row.try_get("group_name")?;
+            let group_summary: Option<String> = row.try_get("group_summary")?;
+            let canonical_id: Option<String> = row.try_get("canonical_id")?;
+            let auto_allowed: bool = row.try_get("auto_allowed")?;
+            let aliases_json: String = row.try_get("aliases_json")?;
+            let native_id: String = row.try_get("native_id")?;
+            let source_key: String = row.try_get("source_key")?;
+            let Some(&source) = source_index.get(&source_key) else {
+                continue;
+            };
+            source_totals[source as usize] += 1;
+            let candidate_name = group_name.unwrap_or_else(|| display_name.clone());
+            let candidate_summary = group_summary.or(summary);
+            let candidate_key = (candidate_name.clone(), offer_key);
+            if let Some(entry) = working.get_mut(&app_key) {
+                if candidate_key < entry.best_key {
+                    entry.best_key = candidate_key;
+                    entry.display_name = candidate_name;
+                    entry.summary = candidate_summary;
+                }
+                entry.grouped |= canonical_id.is_some();
+                entry.auto_allowed |= auto_allowed;
+                *entry.source_offers.entry(source).or_insert(0) += 1;
+                append_aliases(&mut entry.aliases, &aliases_json);
+                append_ids(&mut entry.ids, canonical_id.as_deref(), &native_id);
+            } else {
+                let mut aliases = Vec::new();
+                let mut ids = Vec::new();
+                append_aliases(&mut aliases, &aliases_json);
+                append_ids(&mut ids, canonical_id.as_deref(), &native_id);
+                let mut source_offers = BTreeMap::new();
+                source_offers.insert(source, 1);
+                working.insert(
+                    app_key,
+                    WorkingGroup {
+                        best_key: candidate_key,
+                        display_name: candidate_name,
+                        summary: candidate_summary,
+                        grouped: canonical_id.is_some(),
+                        auto_allowed,
+                        source_offers,
+                        aliases,
+                        ids,
+                    },
+                );
+            }
+        }
+        tokio::task::yield_now().await;
+    }
+    let mut prepared: Vec<PreparedGroup> = working
+        .into_iter()
+        .map(|(app_key, group)| {
+            let mut aliases = group.aliases;
+            aliases.sort();
+            aliases.dedup();
+            let mut ids = group.ids;
+            ids.sort();
+            ids.dedup();
+            PreparedGroup {
+                normalized_name: search::normalize(&group.display_name),
+                app_key,
+                display_name: group.display_name,
+                summary: group.summary,
+                aliases,
+                ids,
+                source_offers: group.source_offers.into_iter().collect(),
+                grouped: group.grouped,
+                auto_allowed: group.auto_allowed,
+            }
+        })
+        .collect();
+    prepared.sort_by(|left, right| {
+        left.normalized_name
+            .cmp(&right.normalized_name)
+            .then_with(|| left.app_key.cmp(&right.app_key))
+    });
+    let mut builder = search::CompactIndexBuilder::with_capacity(prepared.len());
+    for group in prepared {
+        builder.push_group(
+            &group.app_key,
+            &group.display_name,
+            group.summary.as_deref(),
+            &group.aliases,
+            &group.ids,
+            &group.source_offers,
+            group.grouped,
+            group.auto_allowed,
+        );
+    }
+    let compact = builder.finish();
+    release_free_memory();
+    Ok(SearchIndex {
+        revision,
+        normalization_version: search::NORMALIZATION_VERSION,
+        source_index,
+        source_totals,
+        compact,
+    })
+}
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn release_free_memory() {
+    unsafe extern "C" {
+        fn malloc_trim(pad: usize) -> i32;
+    }
+    // The disposable build maps can leave freed arenas in the desktop heap.
+    unsafe {
+        malloc_trim(0);
+    }
+}
+
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+fn release_free_memory() {}
+
+fn append_aliases(aliases: &mut Vec<String>, aliases_json: &str) {
+    if aliases.len() >= search::MAX_ALIASES {
+        return;
+    }
+    let Ok(values) = serde_json::from_str::<Vec<String>>(aliases_json) else {
+        return;
+    };
+    for alias in values {
+        if aliases.len() == search::MAX_ALIASES {
+            break;
+        }
+        let normalized = search::normalize(&alias);
+        if !normalized.is_empty() && !aliases.contains(&normalized) {
+            aliases.push(normalized);
+        }
+    }
+}
+
+fn append_ids(ids: &mut Vec<String>, canonical_id: Option<&str>, native_id: &str) {
+    for id in [canonical_id, Some(native_id)].into_iter().flatten() {
+        let normalized = search::normalize(id);
+        if !normalized.is_empty() && !ids.contains(&normalized) {
+            ids.push(normalized);
+        }
+    }
+}
+
 pub async fn visible_groups(query: CatalogQuery) -> Result<CatalogPage, laravel::Error> {
+    let state = SearchIndexState::default();
+    visible_groups_with_state(query, &state).await
+}
+
+pub async fn visible_groups_with_state(
+    query: CatalogQuery,
+    state: &SearchIndexState,
+) -> Result<CatalogPage, laravel::Error> {
     ensure_identity_version().await?;
     let revision = current_catalog_revision().await?;
+    let index = state.index_for(revision).await?;
+    let _permit = state
+        .searches
+        .acquire()
+        .await
+        .map_err(|error| laravel::Error::msg(error.to_string()))?;
     let mut page = query.page.unwrap_or(1).max(1);
     let mut notice = None;
     if let Some(expected) = query.catalog_revision
@@ -1962,23 +2250,82 @@ pub async fn visible_groups(query: CatalogQuery) -> Result<CatalogPage, laravel:
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty())
-        .map(|value| value.chars().take(128).collect::<String>());
+        .map(|value| value.chars().take(search::MAX_QUERY_SCALARS).collect::<String>());
     let source_key = query
         .source_key
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty())
-        .map(str::to_owned);
+        .map(|value| value.chars().take(128).collect::<String>());
+    let source_filters = source_filters(&index).await?;
+    if let Some(selected) = source_key.as_deref()
+        && !source_filters
+            .iter()
+            .any(|source| source.source_key == selected && source.enabled)
+    {
+        let message = if source_filters
+            .iter()
+            .any(|source| source.source_key == selected && source.reason_code.is_some())
+        {
+            "The selected source is disabled; no applications are shown."
+        } else {
+            "The selected source is unavailable; no applications are shown."
+        };
+        notice = Some(match notice {
+            Some(existing) => format!("{existing} {message}"),
+            None => message.to_owned(),
+        });
+    }
     let per_page = 30_u64;
-    let total = count_groups(q.as_deref(), source_key.as_deref()).await?;
-    let rows = group_rows(q.as_deref(), source_key.as_deref(), page, per_page).await?;
+    let terms = search::parse_query(q.as_deref().unwrap_or_default());
+    let selected_source = source_key
+        .as_deref()
+        .and_then(|key| index.source_index.get(key).copied());
+    let has_source_filter = source_key.is_some();
+    let offset = page.saturating_sub(1).saturating_mul(per_page);
+    let mut total = 0_u64;
+    let mut rows: Vec<GroupRow> = Vec::new();
+    if terms.is_empty() {
+        for group_index in 0..index.compact.len() {
+            if !index.source_matches(selected_source, has_source_filter, group_index) {
+                continue;
+            }
+            if total >= offset && rows.len() < per_page as usize {
+                let (offer_count, source_count) = index.group_counts(selected_source, group_index);
+                rows.push(group_row(&index, group_index, offer_count, source_count));
+            }
+            total += 1;
+        }
+    } else {
+        let mut matches: Vec<(u32, bool, usize)> = Vec::new();
+        for group_index in 0..index.compact.len() {
+            if !index.source_matches(selected_source, has_source_filter, group_index) {
+                continue;
+            }
+            if let Some(result) = index.compact.score(group_index, &terms) {
+                matches.push((result.score, result.exact_name, group_index));
+            }
+        }
+        // The index is already ordered by normalized name then app key, so a
+        // stable score sort preserves the remaining tie-breakers.
+        matches.sort_by(|left, right| right.0.cmp(&left.0).then_with(|| right.1.cmp(&left.1)));
+        total = matches.len() as u64;
+        for (_, _, group_index) in matches
+            .into_iter()
+            .skip(usize::try_from(offset).unwrap_or(usize::MAX))
+            .take(per_page as usize)
+        {
+            let (offer_count, source_count) = index.group_counts(selected_source, group_index);
+            rows.push(group_row(&index, group_index, offer_count, source_count));
+        }
+    }
     let app_keys: Vec<String> = rows.iter().map(|row| row.app_key.clone()).collect();
     let installed = installed_by_app(&app_keys).await?;
     let show_sources = query.show_sources.unwrap_or(false);
     let mut offers = if show_sources {
         offers_by_app(&app_keys, source_key.as_deref()).await?
     } else {
-        std::collections::BTreeMap::new()
+        BTreeMap::new()
     };
     let groups = rows
         .into_iter()
@@ -2005,7 +2352,7 @@ pub async fn visible_groups(query: CatalogQuery) -> Result<CatalogPage, laravel:
             source_key,
             show_sources,
         },
-        source_filters: source_filters().await?,
+        source_filters,
         catalog_revision: revision,
         total,
         page,
@@ -2013,6 +2360,18 @@ pub async fn visible_groups(query: CatalogQuery) -> Result<CatalogPage, laravel:
         has_next: page.saturating_mul(per_page) < total,
         notice,
     })
+}
+
+fn group_row(index: &SearchIndex, group_index: usize, offer_count: u64, source_count: u64) -> GroupRow {
+    GroupRow {
+        app_key: index.compact.app_key(group_index).to_owned(),
+        group_name: index.compact.name(group_index).to_owned(),
+        group_summary: index.compact.summary(group_index).map(str::to_owned),
+        offer_count,
+        source_count,
+        grouped: index.compact.grouped(group_index),
+        auto_allowed: index.compact.auto_allowed(group_index),
+    }
 }
 
 async fn current_catalog_revision() -> Result<i64, laravel::Error> {
@@ -2101,75 +2460,6 @@ async fn rebuild_identity() -> Result<(), laravel::Error> {
             .await?;
     }
     Ok(())
-}
-
-async fn count_groups(q: Option<&str>, source_key: Option<&str>) -> Result<u64, laravel::Error> {
-    let rows = db::query!(
-        "SELECT COUNT(DISTINCT o.app_key) AS total FROM offers o JOIN sources s ON s.id = o.source_id \
-         WHERE s.enabled = TRUE AND s.retired_at IS NULL AND o.generation = s.active_generation \
-         AND o.provider <> 'aur' \
-         AND ({source_key} IS NULL OR s.public_key = {source_key}) \
-         AND ({q} IS NULL OR instr(lower(COALESCE(o.group_name, o.display_name)), lower({q})) > 0 \
-              OR instr(lower(o.display_name), lower({q})) > 0 OR instr(lower(o.native_id), lower({q})) > 0)"
-    )
-    .select()
-    .await?;
-    Ok(rows
-        .first()
-        .and_then(|row| row.try_get::<i64>("total").ok())
-        .unwrap_or(0)
-        .max(0) as u64)
-}
-
-async fn group_rows(
-    q: Option<&str>,
-    source_key: Option<&str>,
-    page: u64,
-    per_page: u64,
-) -> Result<Vec<GroupRow>, laravel::Error> {
-    let offset = page.saturating_sub(1).saturating_mul(per_page);
-    let rows = db::query!(
-        "WITH active AS ( \
-           SELECT o.app_key, COALESCE(o.group_name, o.display_name) AS group_name, \
-                  COALESCE(o.group_summary, o.summary) AS group_summary, o.offer_key, \
-                  o.canonical_id, o.auto_allowed, s.public_key AS source_key \
-           FROM offers o JOIN sources s ON s.id = o.source_id \
-           WHERE s.enabled = TRUE AND s.retired_at IS NULL AND o.generation = s.active_generation \
-           AND o.provider <> 'aur' \
-           AND ({source_key} IS NULL OR s.public_key = {source_key}) \
-           AND ({q} IS NULL OR instr(lower(COALESCE(o.group_name, o.display_name)), lower({q})) > 0 \
-                OR instr(lower(o.display_name), lower({q})) > 0 OR instr(lower(o.native_id), lower({q})) > 0) \
-         ), ranked AS ( \
-           SELECT app_key, group_name, group_summary, \
-                  COUNT(*) OVER (PARTITION BY app_key) AS offer_count, \
-                  MAX(CASE WHEN canonical_id IS NOT NULL THEN 1 ELSE 0 END) OVER (PARTITION BY app_key) AS grouped, \
-                  MAX(CASE WHEN auto_allowed THEN 1 ELSE 0 END) OVER (PARTITION BY app_key) AS auto_allowed, \
-                  ROW_NUMBER() OVER (PARTITION BY app_key ORDER BY group_name, offer_key) AS rn \
-           FROM active \
-         ), source_counts AS ( \
-           SELECT app_key, COUNT(DISTINCT source_key) AS source_count FROM active GROUP BY app_key \
-         ) \
-         SELECT ranked.app_key, ranked.group_name, ranked.group_summary, ranked.offer_count, \
-                source_counts.source_count, ranked.grouped, ranked.auto_allowed \
-         FROM ranked JOIN source_counts ON source_counts.app_key = ranked.app_key \
-         WHERE ranked.rn = 1 ORDER BY ranked.group_name COLLATE NOCASE ASC, ranked.app_key ASC \
-         LIMIT {per_page} OFFSET {offset}"
-    )
-    .select()
-    .await?;
-    rows.iter()
-        .map(|row| {
-            Ok(GroupRow {
-                app_key: row.try_get("app_key")?,
-                group_name: row.try_get("group_name")?,
-                group_summary: row.try_get("group_summary")?,
-                offer_count: row.try_get::<i64>("offer_count")?.max(0) as u64,
-                source_count: row.try_get::<i64>("source_count")?.max(0) as u64,
-                grouped: row.try_get::<i64>("grouped")? > 0,
-                auto_allowed: row.try_get::<i64>("auto_allowed")? > 0,
-            })
-        })
-        .collect()
 }
 
 async fn installed_by_app(
@@ -2265,24 +2555,39 @@ async fn offers_by_app(
     Ok(map)
 }
 
-async fn source_filters() -> Result<Vec<SourceFilter>, laravel::Error> {
+async fn source_filters(index: &SearchIndex) -> Result<Vec<SourceFilter>, laravel::Error> {
     let rows = db::query!(
-        "SELECT s.public_key AS source_key, s.label, s.kind, s.profile, COUNT(o.id) AS offer_count \
-         FROM sources s LEFT JOIN offers o ON o.source_id = s.id AND o.generation = s.active_generation \
-         AND o.provider <> 'aur' \
-         WHERE s.enabled = TRUE AND s.retired_at IS NULL \
-         GROUP BY s.id ORDER BY s.label ASC, s.public_key ASC"
+        "SELECT public_key AS source_key, label, kind, profile, enabled \
+         FROM sources WHERE retired_at IS NULL ORDER BY label ASC, public_key ASC"
     )
     .select()
     .await?;
     rows.iter()
         .map(|row| {
+            let source_key: String = row.try_get("source_key")?;
+            let enabled: bool = row.try_get("enabled")?;
+            let offer_count = if enabled {
+                index
+                    .source_index
+                    .get(&source_key)
+                    .and_then(|position| index.source_totals.get(*position as usize))
+                    .copied()
+                    .unwrap_or(0)
+            } else {
+                0
+            };
             Ok(SourceFilter {
-                source_key: row.try_get("source_key")?,
+                source_key,
                 label: row.try_get("label")?,
                 kind: row.try_get("kind")?,
                 profile: row.try_get("profile")?,
-                offer_count: row.try_get::<i64>("offer_count")?.max(0) as u64,
+                enabled,
+                reason_code: if enabled {
+                    None
+                } else {
+                    Some("source_disabled".to_owned())
+                },
+                offer_count,
             })
         })
         .collect()

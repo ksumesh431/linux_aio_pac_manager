@@ -1,7 +1,10 @@
 import { Form, Head, Link, router, usePage } from '@inertiajs/react';
 import { type ReactNode, useEffect, useMemo, useState } from 'react';
 
+import AppIcon from '../../components/AppIcon';
+import SearchBox from '../../components/SearchBox';
 import ManagerLayout from '../../layouts/ManagerLayout';
+import { type CatalogFilters, catalogParams } from '../../lib/catalog';
 import { requestKey } from '../../lib/request';
 import type { SharedProps } from '../../types/manager';
 
@@ -41,17 +44,13 @@ interface CatalogGroup {
     offers: CatalogOffer[] | null;
 }
 
-interface CatalogFilters {
-    q: string | null;
-    sourceKey: string | null;
-    showSources: boolean;
-}
-
 interface SourceFilter {
     sourceKey: string;
     label: string;
     kind: string;
     profile: string;
+    enabled: boolean;
+    reasonCode: string | null;
     offerCount: number;
 }
 
@@ -116,6 +115,7 @@ function Catalog({
     const { props } = usePage<SharedProps>();
     const preview = props.manager?.mode === 'preview';
     const [draggingOffer, setDraggingOffer] = useState<DragOffer | null>(null);
+    const [searching, setSearching] = useState(false);
     const keys = useMemo(
         () =>
             Object.fromEntries(
@@ -162,24 +162,10 @@ function Catalog({
     }, []);
 
     const navigate = (overrides: Record<string, string>) => {
-        const data: Record<string, string> = {
-            catalog_revision: String(catalogRevision),
-        };
-        if (filters.q) data.q = filters.q;
-        if (filters.sourceKey) data.source_key = filters.sourceKey;
-        if (filters.showSources) data.show_sources = '1';
-        if (page > 1) data.page = String(page);
-        Object.assign(data, overrides);
-        for (const [key, value] of Object.entries(data)) {
-            if (!value) delete data[key];
-        }
-        router.get('/', data, { preserveScroll: true, preserveState: true });
-    };
-
-    const submitQuery = (event: React.FormEvent<HTMLFormElement>) => {
-        event.preventDefault();
-        const value = ((new FormData(event.currentTarget).get('q') as string | null) ?? '').trim();
-        navigate({ q: value, page: '1' });
+        router.get('/', catalogParams(filters, catalogRevision, page, overrides), {
+            preserveScroll: true,
+            preserveState: true,
+        });
     };
 
     return (
@@ -242,23 +228,13 @@ function Catalog({
                 )}
 
                 <section className="mb-6 rounded-xl border border-[#e3e3e0] bg-white p-5 dark:border-[#2a2a27] dark:bg-[#161615]">
-                    <form onSubmit={submitQuery} className="flex flex-wrap items-end gap-2">
-                        <label className="min-w-0 flex-1 text-sm">
-                            Search applications
-                            <input
-                                name="q"
-                                defaultValue={filters.q ?? ''}
-                                maxLength={128}
-                                className="mt-1 w-full rounded-md border border-[#d8d7d2] bg-white px-3 py-2 text-sm dark:border-[#33332f] dark:bg-[#111110]"
-                            />
-                        </label>
-                        <button
-                            type="submit"
-                            className="rounded-md bg-[#1b1b18] px-4 py-2 text-sm font-medium text-white dark:bg-[#ededec] dark:text-[#111110]"
-                        >
-                            Search
-                        </button>
-                    </form>
+                    <SearchBox
+                        query={filters.q}
+                        sourceKey={filters.sourceKey}
+                        showSources={filters.showSources}
+                        catalogRevision={catalogRevision}
+                        onBusyChange={setSearching}
+                    />
                     <div className="mt-4 flex flex-wrap items-center gap-2">
                         <button
                             type="button"
@@ -275,6 +251,8 @@ function Catalog({
                             <button
                                 key={source.sourceKey}
                                 type="button"
+                                disabled={!source.enabled}
+                                title={source.reasonCode ?? undefined}
                                 onClick={() =>
                                     navigate({
                                         source_key: filters.sourceKey === source.sourceKey ? '' : source.sourceKey,
@@ -282,12 +260,19 @@ function Catalog({
                                     })
                                 }
                                 className={`rounded-full border px-3 py-1 text-xs font-medium ${
-                                    filters.sourceKey === source.sourceKey
-                                        ? 'border-[#1b1b18] bg-[#1b1b18] text-white dark:border-[#ededec] dark:bg-[#ededec] dark:text-[#111110]'
-                                        : 'border-[#d8d7d2] text-[#4b4b47] dark:border-[#33332f] dark:text-[#c9c8c2]'
+                                    !source.enabled
+                                        ? 'border-dashed border-[#d8d7d2] text-[#706f6c] dark:border-[#33332f] dark:text-[#a1a09a]'
+                                        : filters.sourceKey === source.sourceKey
+                                          ? 'border-[#1b1b18] bg-[#1b1b18] text-white dark:border-[#ededec] dark:bg-[#ededec] dark:text-[#111110]'
+                                          : 'border-[#d8d7d2] text-[#4b4b47] dark:border-[#33332f] dark:text-[#c9c8c2]'
                                 }`}
                             >
-                                {source.label} · {source.offerCount}
+                                {source.label} ·{' '}
+                                {source.enabled
+                                    ? source.offerCount
+                                    : source.reasonCode === 'source_disabled'
+                                      ? 'disabled'
+                                      : 'unavailable'}
                             </button>
                         ))}
                         <button
@@ -392,179 +377,225 @@ function Catalog({
                     </section>
                 )}
 
-                {groups.length === 0 ? (
-                    <section className="rounded-xl border border-dashed border-[#d8d7d2] px-6 py-12 text-center dark:border-[#33332f]">
-                        <h2 className="text-base font-medium">
-                            {filters.q ? 'No matching applications' : 'No applications published'}
-                        </h2>
-                        <p className="mx-auto mt-2 max-w-sm text-sm text-[#706f6c] dark:text-[#a1a09a]">
-                            {filters.q
-                                ? 'Clear the search or change the source filter.'
-                                : 'Add a signed source, then refresh it to publish applications.'}
-                        </p>
-                        {filters.q && (
-                            <button
-                                type="button"
-                                onClick={() => navigate({ q: '', page: '1' })}
-                                className="mt-4 rounded-md border border-[#1b1b18]/15 px-4 py-2 text-sm font-medium dark:border-white/20"
-                            >
-                                Clear search
-                            </button>
-                        )}
-                    </section>
-                ) : (
-                    <ul className="divide-y divide-[#e3e3e0] overflow-hidden rounded-xl border border-[#e3e3e0] dark:divide-[#2a2a27] dark:border-[#2a2a27]">
-                        {groups.map((group) => (
-                            <li key={group.appKey} className="bg-white/60 px-5 py-4 dark:bg-[#161615]">
-                                <div className="flex items-start justify-between gap-4">
-                                    <div className="min-w-0">
-                                        <p className="truncate text-sm font-medium">{group.name}</p>
-                                        {group.summary && (
-                                            <p className="mt-1 text-sm text-[#4b4b47] dark:text-[#c9c8c2]">
-                                                {group.summary}
-                                            </p>
-                                        )}
-                                        <p className="mt-1 text-xs text-[#706f6c] dark:text-[#a1a09a]">
-                                            {group.sourceCount} {group.sourceCount === 1 ? 'source' : 'sources'} ·{' '}
-                                            {group.offerCount} {group.offerCount === 1 ? 'offer' : 'offers'}
-                                            {group.installed.length > 0 && ` · installed ${group.installed[0].version}`}
-                                        </p>
-                                        {group.installed.length > 0 && (
-                                            <Link
-                                                href="/installed"
-                                                className="mt-2 inline-block text-xs font-medium text-[#1d4ed8] hover:underline dark:text-[#9bbcff]"
-                                            >
-                                                Open installed copy
-                                            </Link>
-                                        )}
+                <section
+                    aria-label="Catalog results"
+                    aria-busy={searching}
+                    data-catalog-results
+                    data-filter-query={filters.q ?? ''}
+                    data-source-key={filters.sourceKey ?? ''}
+                    data-page-number={page}
+                    data-searching={searching ? 'true' : 'false'}
+                    data-result-count={total}
+                >
+                    {groups.length === 0 ? (
+                        <section className="rounded-xl border border-dashed border-[#d8d7d2] px-6 py-12 text-center dark:border-[#33332f]">
+                            <h2 className="text-base font-medium">
+                                {filters.q
+                                    ? 'No matching applications'
+                                    : filters.sourceKey
+                                      ? 'No applications in this source'
+                                      : sourceFilters.some((source) => source.enabled)
+                                        ? 'No applications published'
+                                        : sourceFilters.length > 0
+                                          ? 'No sources enabled'
+                                          : 'No applications published'}
+                            </h2>
+                            <p className="mx-auto mt-2 max-w-sm text-sm text-[#706f6c] dark:text-[#a1a09a]">
+                                {filters.q
+                                    ? 'Clear the search or change the source filter.'
+                                    : filters.sourceKey
+                                      ? 'Clear the source filter or enable the source in Repositories.'
+                                      : sourceFilters.length > 0
+                                        ? 'Enable a source in Repositories, then refresh it to publish applications.'
+                                        : 'Add a signed source, then refresh it to publish applications.'}
+                            </p>
+                            {filters.q && (
+                                <button
+                                    type="button"
+                                    onClick={() => navigate({ q: '', page: '1' })}
+                                    className="mt-4 rounded-md border border-[#1b1b18]/15 px-4 py-2 text-sm font-medium dark:border-white/20"
+                                >
+                                    Clear search
+                                </button>
+                            )}
+                            {!filters.q && filters.sourceKey && (
+                                <button
+                                    type="button"
+                                    onClick={() => navigate({ source_key: '', page: '1' })}
+                                    className="mt-4 rounded-md border border-[#1b1b18]/15 px-4 py-2 text-sm font-medium dark:border-white/20"
+                                >
+                                    All sources
+                                </button>
+                            )}
+                        </section>
+                    ) : (
+                        <ul className="divide-y divide-[#e3e3e0] overflow-hidden rounded-xl border border-[#e3e3e0] dark:divide-[#2a2a27] dark:border-[#2a2a27]">
+                            {groups.map((group) => (
+                                <li
+                                    key={group.appKey}
+                                    data-catalog-group
+                                    data-app-key={group.appKey}
+                                    data-app-name={group.name}
+                                    className="bg-white/60 px-5 py-4 dark:bg-[#161615]"
+                                >
+                                    <div className="flex items-start justify-between gap-4">
+                                        <div className="flex min-w-0 items-start gap-3">
+                                            <AppIcon name={group.name} iconUrl={group.iconUrl} />
+                                            <div className="min-w-0">
+                                                <p className="truncate text-sm font-medium">{group.name}</p>
+                                                {group.summary && (
+                                                    <p className="mt-1 text-sm text-[#4b4b47] dark:text-[#c9c8c2]">
+                                                        {group.summary}
+                                                    </p>
+                                                )}
+                                                <p className="mt-1 text-xs text-[#706f6c] dark:text-[#a1a09a]">
+                                                    {group.sourceCount} {group.sourceCount === 1 ? 'source' : 'sources'}{' '}
+                                                    · {group.offerCount} {group.offerCount === 1 ? 'offer' : 'offers'}
+                                                    {group.installed.length > 0 &&
+                                                        ` · installed ${group.installed[0].version}`}
+                                                </p>
+                                                {group.installed.length > 0 && (
+                                                    <Link
+                                                        href="/installed"
+                                                        className="mt-2 inline-block text-xs font-medium text-[#1d4ed8] hover:underline dark:text-[#9bbcff]"
+                                                    >
+                                                        Open installed copy
+                                                    </Link>
+                                                )}
+                                            </div>
+                                        </div>
+                                        <span className="shrink-0 rounded-full bg-[#f3f2ee] px-2.5 py-1 text-xs font-medium text-[#4b4b47] dark:bg-[#222220] dark:text-[#c9c8c2]">
+                                            {group.canAutoInstall ? 'auto eligible' : 'manual'}
+                                        </span>
                                     </div>
-                                    <span className="shrink-0 rounded-full bg-[#f3f2ee] px-2.5 py-1 text-xs font-medium text-[#4b4b47] dark:bg-[#222220] dark:text-[#c9c8c2]">
-                                        {group.canAutoInstall ? 'auto eligible' : 'manual'}
-                                    </span>
-                                </div>
 
-                                {group.offers ? (
-                                    <ul className="mt-3 divide-y divide-[#e3e3e0] border-t border-[#e3e3e0] dark:divide-[#2a2a27] dark:border-[#2a2a27]">
-                                        {group.offers.map((offer) => (
-                                            <li
-                                                key={offer.offerKey}
-                                                draggable={!preview && offer.canInstall}
-                                                onDragStart={(event) => {
-                                                    const payload: DragOffer = { ...offer, app_key: group.appKey };
-                                                    event.dataTransfer.effectAllowed = 'copy';
-                                                    event.dataTransfer.setData(
-                                                        'application/x-aio-offer',
-                                                        JSON.stringify(payload),
-                                                    );
-                                                    setDraggingOffer(payload);
-                                                }}
-                                                onDragEnd={() => setDraggingOffer(null)}
-                                                className="py-3"
-                                            >
-                                                <div className="flex flex-wrap items-start justify-between gap-3">
-                                                    <div className="min-w-0">
-                                                        <p className="text-sm font-medium">
-                                                            {offer.sourceLabel} · {offer.version}
-                                                        </p>
-                                                        <p className="mt-0.5 text-xs text-[#706f6c] dark:text-[#a1a09a]">
-                                                            {offer.provider}/{offer.profile} · {offer.arch} ·{' '}
-                                                            {offer.channel} · {offer.trust}
-                                                        </p>
-                                                        <p className="mt-1 break-all font-mono text-[11px] text-[#706f6c] dark:text-[#a1a09a]">
-                                                            {formatBytes(offer.downloadBytes)} · {offer.offerKey}
-                                                        </p>
-                                                        {offer.reasonCode && (
-                                                            <p className="mt-1 text-xs text-[#7a2e1f] dark:text-[#f0b9a9]">
-                                                                {offer.reasonCode.replaceAll('_', ' ')}
+                                    {group.offers ? (
+                                        <ul className="mt-3 divide-y divide-[#e3e3e0] border-t border-[#e3e3e0] dark:divide-[#2a2a27] dark:border-[#2a2a27]">
+                                            {group.offers.map((offer) => (
+                                                <li
+                                                    key={offer.offerKey}
+                                                    draggable={!preview && offer.canInstall}
+                                                    onDragStart={(event) => {
+                                                        const payload: DragOffer = { ...offer, app_key: group.appKey };
+                                                        event.dataTransfer.effectAllowed = 'copy';
+                                                        event.dataTransfer.setData(
+                                                            'application/x-aio-offer',
+                                                            JSON.stringify(payload),
+                                                        );
+                                                        setDraggingOffer(payload);
+                                                    }}
+                                                    onDragEnd={() => setDraggingOffer(null)}
+                                                    className="py-3"
+                                                >
+                                                    <div className="flex flex-wrap items-start justify-between gap-3">
+                                                        <div className="min-w-0">
+                                                            <p className="text-sm font-medium">
+                                                                {offer.sourceLabel} · {offer.version}
                                                             </p>
+                                                            <p className="mt-0.5 text-xs text-[#706f6c] dark:text-[#a1a09a]">
+                                                                {offer.provider}/{offer.profile} · {offer.arch} ·{' '}
+                                                                {offer.channel} · {offer.trust}
+                                                            </p>
+                                                            <p className="mt-1 break-all font-mono text-[11px] text-[#706f6c] dark:text-[#a1a09a]">
+                                                                {formatBytes(offer.downloadBytes)} · {offer.offerKey}
+                                                            </p>
+                                                            {offer.reasonCode && (
+                                                                <p className="mt-1 text-xs text-[#7a2e1f] dark:text-[#f0b9a9]">
+                                                                    {offer.reasonCode.replaceAll('_', ' ')}
+                                                                </p>
+                                                            )}
+                                                        </div>
+                                                        {!preview && offer.canInstall && (
+                                                            <Form
+                                                                action="/install-plans"
+                                                                method="post"
+                                                                className="shrink-0"
+                                                            >
+                                                                {({ processing }) => (
+                                                                    <>
+                                                                        <input
+                                                                            type="hidden"
+                                                                            name="request_key"
+                                                                            value={keys[offer.offerKey]}
+                                                                        />
+                                                                        <input
+                                                                            type="hidden"
+                                                                            name="offer_key"
+                                                                            value={offer.offerKey}
+                                                                        />
+                                                                        <input
+                                                                            type="hidden"
+                                                                            name="generation"
+                                                                            value={offer.generation}
+                                                                        />
+                                                                        <input
+                                                                            type="hidden"
+                                                                            name="source_revision"
+                                                                            value={offer.sourceRevision}
+                                                                        />
+                                                                        <input
+                                                                            type="hidden"
+                                                                            name="app_key"
+                                                                            value={group.appKey}
+                                                                        />
+                                                                        <input
+                                                                            type="hidden"
+                                                                            name="policy"
+                                                                            value="exact"
+                                                                        />
+                                                                        <button
+                                                                            type="submit"
+                                                                            disabled={processing}
+                                                                            className="rounded-md bg-[#1b1b18] px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50 dark:bg-[#ededec] dark:text-[#111110]"
+                                                                        >
+                                                                            Install from {offer.sourceLabel}
+                                                                        </button>
+                                                                    </>
+                                                                )}
+                                                            </Form>
                                                         )}
                                                     </div>
-                                                    {!preview && offer.canInstall && (
-                                                        <Form
-                                                            action="/install-plans"
-                                                            method="post"
-                                                            className="shrink-0"
-                                                        >
-                                                            {({ processing }) => (
-                                                                <>
-                                                                    <input
-                                                                        type="hidden"
-                                                                        name="request_key"
-                                                                        value={keys[offer.offerKey]}
-                                                                    />
-                                                                    <input
-                                                                        type="hidden"
-                                                                        name="offer_key"
-                                                                        value={offer.offerKey}
-                                                                    />
-                                                                    <input
-                                                                        type="hidden"
-                                                                        name="generation"
-                                                                        value={offer.generation}
-                                                                    />
-                                                                    <input
-                                                                        type="hidden"
-                                                                        name="source_revision"
-                                                                        value={offer.sourceRevision}
-                                                                    />
-                                                                    <input
-                                                                        type="hidden"
-                                                                        name="app_key"
-                                                                        value={group.appKey}
-                                                                    />
-                                                                    <input type="hidden" name="policy" value="exact" />
-                                                                    <button
-                                                                        type="submit"
-                                                                        disabled={processing}
-                                                                        className="rounded-md bg-[#1b1b18] px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50 dark:bg-[#ededec] dark:text-[#111110]"
-                                                                    >
-                                                                        Install from {offer.sourceLabel}
-                                                                    </button>
-                                                                </>
-                                                            )}
-                                                        </Form>
-                                                    )}
-                                                </div>
-                                            </li>
-                                        ))}
-                                    </ul>
-                                ) : (
-                                    <button
-                                        type="button"
-                                        onClick={() => navigate({ show_sources: '1', page: String(page) })}
-                                        className="mt-3 text-xs font-medium text-[#1d4ed8] hover:underline dark:text-[#9bbcff]"
-                                    >
-                                        Show {group.offerCount} {group.offerCount === 1 ? 'source' : 'sources'}
-                                    </button>
-                                )}
-                            </li>
-                        ))}
-                    </ul>
-                )}
+                                                </li>
+                                            ))}
+                                        </ul>
+                                    ) : (
+                                        <button
+                                            type="button"
+                                            onClick={() => navigate({ show_sources: '1', page: String(page) })}
+                                            className="mt-3 text-xs font-medium text-[#1d4ed8] hover:underline dark:text-[#9bbcff]"
+                                        >
+                                            Show {group.offerCount} {group.offerCount === 1 ? 'source' : 'sources'}
+                                        </button>
+                                    )}
+                                </li>
+                            ))}
+                        </ul>
+                    )}
 
-                {(page > 1 || hasNext) && (
-                    <nav className="mt-6 flex items-center justify-between text-sm" aria-label="Catalog pages">
-                        <button
-                            type="button"
-                            disabled={page <= 1}
-                            onClick={() => navigate({ page: String(page - 1) })}
-                            className="rounded-md border border-[#1b1b18]/15 px-3 py-1.5 font-medium disabled:opacity-40 dark:border-white/20"
-                        >
-                            Previous
-                        </button>
-                        <span className="text-[#706f6c] dark:text-[#a1a09a]">
-                            Page {page} · {perPage} per page
-                        </span>
-                        <button
-                            type="button"
-                            disabled={!hasNext}
-                            onClick={() => navigate({ page: String(page + 1) })}
-                            className="rounded-md border border-[#1b1b18]/15 px-3 py-1.5 font-medium disabled:opacity-40 dark:border-white/20"
-                        >
-                            Next
-                        </button>
-                    </nav>
-                )}
+                    {(page > 1 || hasNext) && (
+                        <nav className="mt-6 flex items-center justify-between text-sm" aria-label="Catalog pages">
+                            <button
+                                type="button"
+                                disabled={page <= 1}
+                                onClick={() => navigate({ page: String(page - 1) })}
+                                className="rounded-md border border-[#1b1b18]/15 px-3 py-1.5 font-medium disabled:opacity-40 dark:border-white/20"
+                            >
+                                Previous
+                            </button>
+                            <span className="text-[#706f6c] dark:text-[#a1a09a]">
+                                Page {page} · {perPage} per page
+                            </span>
+                            <button
+                                type="button"
+                                disabled={!hasNext}
+                                onClick={() => navigate({ page: String(page + 1) })}
+                                className="rounded-md border border-[#1b1b18]/15 px-3 py-1.5 font-medium disabled:opacity-40 dark:border-white/20"
+                            >
+                                Next
+                            </button>
+                        </nav>
+                    )}
+                </section>
             </div>
         </>
     );

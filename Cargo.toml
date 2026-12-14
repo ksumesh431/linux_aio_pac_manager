@@ -43,6 +43,7 @@ xz2 = "0.1"
 zstd = "0.13"
 tokio = { version = "1", features = ["fs", "io-util", "macros", "sync", "time"] }
 tracing = "0.1"
+unicode-normalization = "0.1"
 
 [dev-dependencies]
 tempfile = "3"
