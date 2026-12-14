@@ -1,0 +1,6 @@
+PACKAGE NAME:  desk-clock-1.2-x86_64-2.txz
+PACKAGE LOCATION:  ./slackware64/a
+PACKAGE SIZE (compressed):  1 K
+PACKAGE DESCRIPTION:
+desk-clock: Slackware fixture
+

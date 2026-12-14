@@ -1,0 +1,42 @@
+PACKAGE NAME:  desk-clock-1.2-x86_64-2.tgz
+PACKAGE LOCATION:  ./slackware64/a
+PACKAGE SIZE (compressed):  1 K
+PACKAGE DESCRIPTION:
+desk: Slackware fixture
+
+PACKAGE NAME:  desk-clock-1.2-x86_64-2.txz
+PACKAGE LOCATION:  ./slackware64/a
+PACKAGE SIZE (compressed):  1 K
+PACKAGE DESCRIPTION:
+desk: Slackware fixture
+
+PACKAGE NAME:  desk-clock-conflict-1.0-x86_64-1.txz
+PACKAGE LOCATION:  ./slackware64/a
+PACKAGE SIZE (compressed):  1 K
+PACKAGE DESCRIPTION:
+desk: Slackware fixture
+
+PACKAGE NAME:  desk-clock-missing-1.0-x86_64-1.txz
+PACKAGE LOCATION:  ./slackware64/a
+PACKAGE SIZE (compressed):  1 K
+PACKAGE DESCRIPTION:
+desk: Slackware fixture
+
+PACKAGE NAME:  desk-clock-plain-1.0-x86_64-1.txz
+PACKAGE LOCATION:  ./slackware64/a
+PACKAGE SIZE (compressed):  1 K
+PACKAGE DESCRIPTION:
+desk: Slackware fixture
+
+PACKAGE NAME:  desk-clock-qt-1.0-x86_64-1.txz
+PACKAGE LOCATION:  ./slackware64/xap
+PACKAGE SIZE (compressed):  1 K
+PACKAGE DESCRIPTION:
+desk: Slackware fixture
+
+PACKAGE NAME:  desk-clock-noarch-1.0-noarch-1.tgz
+PACKAGE LOCATION:  ./slackware64/l
+PACKAGE SIZE (compressed):  1 K
+PACKAGE DESCRIPTION:
+desk: Slackware fixture
+
