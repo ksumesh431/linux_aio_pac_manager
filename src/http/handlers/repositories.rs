@@ -3,6 +3,7 @@ use laravel::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::models::Source;
+use crate::services::directory;
 use crate::services::library::generate_key;
 use crate::services::operations::{self, Intent, KIND_CATALOG_SYNC, KIND_SOURCE_CHANGE};
 use crate::services::sources::{PortableOptions, SourceDefinition, VerificationInput, summary_from_row};
@@ -27,6 +28,8 @@ pub struct SourceRow {
     pub trust: String,
     pub last_error_code: Option<String>,
     pub definition: SourceDefinition,
+    pub preset_id: Option<String>,
+    pub locally_edited: bool,
 }
 
 #[laravel::input]
@@ -66,6 +69,12 @@ pub struct SourceInput {
     pub enabled: Option<String>,
     #[validate(min_value(1))]
     pub revision: Option<i64>,
+    #[validate(max_length(64))]
+    pub preset_id: Option<String>,
+    #[validate(min_value(1))]
+    pub preset_sequence: Option<u64>,
+    #[validate(min_length(64), max_length(64))]
+    pub preset_digest: Option<String>,
 }
 
 impl SourceInput {
@@ -126,7 +135,68 @@ impl SourceInput {
     }
 }
 
-pub async fn index() -> laravel::Result<Page> {
+#[laravel::query]
+pub struct RepositoryQuery {
+    pub preset: Option<String>,
+    pub update: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepositoryDraft {
+    pub action: String,
+    pub source_key: Option<String>,
+    pub revision: Option<i64>,
+    pub label: String,
+    pub definition: SourceDefinition,
+    pub preset_id: Option<String>,
+    pub preset_sequence: Option<u64>,
+    pub preset_digest: Option<String>,
+}
+
+pub async fn index(Query(query): Query<RepositoryQuery>) -> laravel::Result<Page> {
+    let directory = Box::pin(directory::view()).await;
+    let draft = if let Some(preset_id) = query.preset.as_deref() {
+        directory::draft_definition(preset_id)
+            .await
+            .ok()
+            .map(|entry| RepositoryDraft {
+                action: "add".to_owned(),
+                source_key: None,
+                revision: None,
+                label: entry.display_name,
+                definition: entry.definition,
+                preset_id: None,
+                preset_sequence: None,
+                preset_digest: None,
+            })
+    } else if let Some(source_key) = query.update.as_deref() {
+        match Box::pin(directory::update_draft(source_key)).await {
+            Ok((sequence, entry)) => {
+                let current = Source::query()
+                    .filter(Source::public_key.eq(source_key))
+                    .first()
+                    .await?;
+                current.map(|current| {
+                    let mut definition = entry.definition;
+                    definition.enabled = current.enabled;
+                    RepositoryDraft {
+                        action: "update".to_owned(),
+                        source_key: Some(source_key.to_owned()),
+                        revision: Some(current.revision),
+                        label: current.label,
+                        definition,
+                        preset_id: Some(entry.preset_id),
+                        preset_sequence: Some(sequence),
+                        preset_digest: Some(entry.digest),
+                    }
+                })
+            }
+            Err(_) => None,
+        }
+    } else {
+        None
+    };
     let sources = Source::query()
         .filter(Source::retired_at.is_null())
         .order_by(Source::label.asc())
@@ -149,11 +219,16 @@ pub async fn index() -> laravel::Result<Page> {
                 fingerprint: summary.fingerprint,
                 trust: summary.trust,
                 last_error_code: summary.last_error_code,
+                preset_id: source.preset_id,
+                locally_edited: source.locally_edited,
             }
         })
         .collect::<Vec<_>>();
 
-    Ok(inertia::render("Repositories/Index", props! { sources }))
+    Ok(inertia::render(
+        "Repositories/Index",
+        props! { sources, popular => directory, draft },
+    ))
 }
 
 pub async fn store(Valid(input): Valid<SourceInput>) -> laravel::Result<Redirect> {
@@ -180,6 +255,9 @@ pub async fn update(Params(key): Params<SourceKey>, Valid(input): Valid<SourceIn
         source_key: Some(key.key),
         expected_revision: Some(revision),
         source_definition: Some(input.definition()),
+        preset_id: input.preset_id.clone(),
+        preset_sequence: input.preset_sequence,
+        preset_digest: input.preset_digest.clone(),
         ..Intent::default()
     };
     match operations::submit(&input.request_key, KIND_SOURCE_CHANGE, &input.label, intent).await {

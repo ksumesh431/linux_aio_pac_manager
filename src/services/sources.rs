@@ -16,7 +16,7 @@ use url::Url;
 
 use crate::models::Source;
 use crate::services::library::{generate_key, sha256_hex};
-use crate::services::operations::{Failure, Intent, Observation};
+use crate::services::operations::{self, Failure, Intent, KIND_CATALOG_SYNC, Observation};
 
 pub const KIND_PORTABLE: &str = "portable";
 pub const PROFILE_PORTABLE: &str = "portable";
@@ -123,6 +123,14 @@ pub struct SourceSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub struct PresetBinding {
+    pub preset_id: String,
+    pub sequence: u64,
+    pub digest: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct SourceChangePlan {
     pub action: String,
     pub source_key: Option<String>,
@@ -135,6 +143,8 @@ pub struct SourceChangePlan {
     pub enabled: bool,
     pub effects: Vec<String>,
     pub warnings: Vec<String>,
+    #[serde(default)]
+    pub preset: Option<PresetBinding>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1184,11 +1194,50 @@ pub async fn plan_change(intent: &Intent) -> Result<SourceChangePlan, SourceFail
     let action = intent.mode.as_deref().unwrap_or_default();
     match action {
         "add" => {
-            let definition = intent
-                .source_definition
-                .as_ref()
-                .ok_or_else(|| SourceFailure::new("invalid_definition", "the source definition is missing"))?;
-            let normalized = normalize(definition)?;
+            let (normalized, preset) = if let Some(preset_id) = intent.preset_id.as_deref() {
+                let sequence = intent
+                    .preset_sequence
+                    .ok_or_else(|| SourceFailure::new("invalid_preset", "the preset sequence is missing"))?;
+                let digest = intent
+                    .preset_digest
+                    .as_deref()
+                    .ok_or_else(|| SourceFailure::new("invalid_preset", "the preset digest is missing"))?;
+                match Box::pin(crate::services::directory::authorize_add(preset_id, sequence, digest)).await {
+                    Ok(crate::services::directory::PresetAuthorization::Add {
+                        preset_id,
+                        sequence,
+                        digest,
+                        definition,
+                        ..
+                    }) => (
+                        normalize(&definition)?,
+                        Some(PresetBinding {
+                            preset_id,
+                            sequence,
+                            digest,
+                        }),
+                    ),
+                    Ok(crate::services::directory::PresetAuthorization::AlreadyAdded { source_key }) => {
+                        return Err(SourceFailure::new(
+                            "already_added",
+                            format!("this preset is already configured as {source_key}"),
+                        ));
+                    }
+                    Ok(crate::services::directory::PresetAuthorization::Changed { source_key }) => {
+                        return Err(SourceFailure::new(
+                            "preset_changed",
+                            format!("the preset changed; review the update for {source_key}"),
+                        ));
+                    }
+                    Err(error) => return Err(SourceFailure::new(error.code, error.message)),
+                }
+            } else {
+                let definition = intent
+                    .source_definition
+                    .as_ref()
+                    .ok_or_else(|| SourceFailure::new("invalid_definition", "the source definition is missing"))?;
+                (normalize(definition)?, None)
+            };
             let source_key = intent
                 .source_key
                 .clone()
@@ -1209,36 +1258,36 @@ pub async fn plan_change(intent: &Intent) -> Result<SourceChangePlan, SourceFail
                 fingerprint: normalized.fingerprint.clone(),
                 enabled: normalized.enabled,
                 current: None,
-                definition: Some(normalized),
-                effects: source_effects(action, definition.enabled, &effect_kind, &effect_profile),
+                definition: Some(normalized.clone()),
+                effects: source_effects(action, normalized.enabled, &effect_kind, &effect_profile),
                 warnings: {
-                    let mut warnings = source_warnings(definition.enabled);
-                    if definition.kind == KIND_DNF {
+                    let mut warnings = source_warnings(normalized.enabled);
+                    if normalized.kind == KIND_DNF {
                         warnings.push(
                             "Repository metadata is not GPG-signed; only RPM package signatures are trusted."
                                 .to_owned(),
                         );
-                    } else if definition.kind == KIND_PACMAN {
+                    } else if normalized.kind == KIND_PACMAN {
                         warnings.push(
                             "Arch repositories are rolling; every reviewed package is bound to a signed sync-database snapshot."
                                 .to_owned(),
                         );
-                    } else if definition.kind == KIND_AUR {
+                    } else if normalized.kind == KIND_AUR {
                         warnings.push(
                             "This is a recipe source, not a binary repository. Every recipe requires manual review and an acknowledged disposable build."
                                 .to_owned(),
                         );
-                    } else if definition.kind == KIND_APK {
+                    } else if normalized.kind == KIND_APK {
                         warnings.push(
                             "Alpine is musl-based; packages run only inside the pinned Alpine guest, never on the glibc host."
                                 .to_owned(),
                         );
-                    } else if definition.kind == KIND_XBPS {
+                    } else if normalized.kind == KIND_XBPS {
                         warnings.push(
                             "Void glibc packages run only inside the pinned Void guest; the repodata and every package signature are pinned."
                                 .to_owned(),
                         );
-                    } else if definition.kind == KIND_SLACKWARE {
+                    } else if normalized.kind == KIND_SLACKWARE {
                         warnings.push(
                             "Slackware pkgtools has no dependency solver; only the single reviewed package on the pinned base is supported."
                                 .to_owned(),
@@ -1246,6 +1295,7 @@ pub async fn plan_change(intent: &Intent) -> Result<SourceChangePlan, SourceFail
                     }
                     warnings
                 },
+                preset,
             })
         }
         "edit" => {
@@ -1261,11 +1311,49 @@ pub async fn plan_change(intent: &Intent) -> Result<SourceChangePlan, SourceFail
             if current.revision != revision {
                 return Err(SourceFailure::new("stale", "the source changed; reload it"));
             }
-            let definition = intent
-                .source_definition
-                .as_ref()
-                .ok_or_else(|| SourceFailure::new("invalid_definition", "the source definition is missing"))?;
-            let normalized = normalize(definition)?;
+            let candidate = normalize(
+                intent
+                    .source_definition
+                    .as_ref()
+                    .ok_or_else(|| SourceFailure::new("invalid_definition", "the source definition is missing"))?,
+            )?;
+            let (normalized, preset) = if let Some(preset_id) = intent.preset_id.as_deref() {
+                let sequence = intent
+                    .preset_sequence
+                    .ok_or_else(|| SourceFailure::new("invalid_preset", "the preset sequence is missing"))?;
+                let digest = intent
+                    .preset_digest
+                    .as_deref()
+                    .ok_or_else(|| SourceFailure::new("invalid_preset", "the preset digest is missing"))?;
+                match crate::services::directory::authorize_update(preset_id, sequence, digest, &current.public_key)
+                    .await
+                {
+                    Ok((_, definition)) => {
+                        let published = normalize(&definition)?;
+                        let mut requested = candidate.clone();
+                        let mut expected = published;
+                        requested.enabled = true;
+                        expected.enabled = true;
+                        if requested != expected {
+                            return Err(SourceFailure::new(
+                                "preset_modified",
+                                "the update form differs from the published preset; use Edit first for local changes",
+                            ));
+                        }
+                        (
+                            candidate,
+                            Some(PresetBinding {
+                                preset_id: preset_id.to_owned(),
+                                sequence,
+                                digest: digest.to_owned(),
+                            }),
+                        )
+                    }
+                    Err(error) => return Err(SourceFailure::new(error.code, error.message)),
+                }
+            } else {
+                (candidate, None)
+            };
             if normalized.kind != current.kind || normalized.profile != current.profile {
                 return Err(SourceFailure::new(
                     "identity_changed",
@@ -1284,36 +1372,36 @@ pub async fn plan_change(intent: &Intent) -> Result<SourceChangePlan, SourceFail
                 fingerprint: normalized.fingerprint.clone(),
                 enabled: normalized.enabled,
                 current: Some(summary_from_row(&current)),
-                definition: Some(normalized),
-                effects: source_effects(action, definition.enabled, &effect_kind, &effect_profile),
+                definition: Some(normalized.clone()),
+                effects: source_effects(action, normalized.enabled, &effect_kind, &effect_profile),
                 warnings: {
-                    let mut warnings = source_warnings(definition.enabled);
-                    if definition.kind == KIND_DNF {
+                    let mut warnings = source_warnings(normalized.enabled);
+                    if normalized.kind == KIND_DNF {
                         warnings.push(
                             "Repository metadata is not GPG-signed; only RPM package signatures are trusted."
                                 .to_owned(),
                         );
-                    } else if definition.kind == KIND_PACMAN {
+                    } else if normalized.kind == KIND_PACMAN {
                         warnings.push(
                             "Arch repositories are rolling; every reviewed package is bound to a signed sync-database snapshot."
                                 .to_owned(),
                         );
-                    } else if definition.kind == KIND_AUR {
+                    } else if normalized.kind == KIND_AUR {
                         warnings.push(
                             "This is a recipe source, not a binary repository. Every recipe requires manual review and an acknowledged disposable build."
                                 .to_owned(),
                         );
-                    } else if definition.kind == KIND_APK {
+                    } else if normalized.kind == KIND_APK {
                         warnings.push(
                             "Alpine is musl-based; packages run only inside the pinned Alpine guest, never on the glibc host."
                                 .to_owned(),
                         );
-                    } else if definition.kind == KIND_XBPS {
+                    } else if normalized.kind == KIND_XBPS {
                         warnings.push(
                             "Void glibc packages run only inside the pinned Void guest; the repodata and every package signature are pinned."
                                 .to_owned(),
                         );
-                    } else if definition.kind == KIND_SLACKWARE {
+                    } else if normalized.kind == KIND_SLACKWARE {
                         warnings.push(
                             "Slackware pkgtools has no dependency solver; only the single reviewed package on the pinned base is supported."
                                 .to_owned(),
@@ -1321,6 +1409,7 @@ pub async fn plan_change(intent: &Intent) -> Result<SourceChangePlan, SourceFail
                     }
                     warnings
                 },
+                preset,
             })
         }
         "disable" | "retire" => {
@@ -1356,6 +1445,7 @@ pub async fn plan_change(intent: &Intent) -> Result<SourceChangePlan, SourceFail
                     vec!["Disable this source for new installs".to_owned()]
                 },
                 warnings: Vec::new(),
+                preset: None,
             })
         }
         _ => Err(SourceFailure::new("invalid_action", "unsupported source change")),
@@ -1444,6 +1534,9 @@ pub async fn apply_change(plan: &SourceChangePlan) -> Result<(), Failure> {
                 None
             };
             let verification_json = verification_json_with_state(definition, validation.as_ref())?;
+            let preset_id = plan.preset.as_ref().map(|preset| preset.preset_id.clone());
+            let preset_sequence = plan.preset.as_ref().map(|preset| preset.sequence as i64);
+            let preset_digest = plan.preset.as_ref().map(|preset| preset.digest.clone());
             let created = create!(Source {
                 public_key: source_key.to_owned(),
                 kind: definition.kind.clone(),
@@ -1457,8 +1550,9 @@ pub async fn apply_change(plan: &SourceChangePlan) -> Result<(), Failure> {
                 trust: definition.trust.clone(),
                 verification_json,
                 managed: true,
-                preset_id: None,
-                preset_sequence: None,
+                preset_id,
+                preset_sequence,
+                preset_digest,
                 locally_edited: false,
                 active_generation: None,
                 last_attempt_at: None,
@@ -1478,6 +1572,9 @@ pub async fn apply_change(plan: &SourceChangePlan) -> Result<(), Failure> {
                 }
             })?;
             let _ = created;
+            if plan.preset.is_some() {
+                schedule_preset_sync(source_key, &definition.label).await;
+            }
             Ok(())
         }
         "edit" => {
@@ -1583,17 +1680,36 @@ pub async fn apply_change(plan: &SourceChangePlan) -> Result<(), Failure> {
             let trust = definition.trust.clone();
             let revision = plan.expected_revision.unwrap_or(0);
             let validated = validation.is_some();
-            let updated = db::query!(
-                "UPDATE sources SET label = {label}, endpoint_key = {endpoint_key}, \
-                 config_json = {config_json}, verification_json = {verification_json}, \
-                 enabled = {enabled}, trust = {trust}, revision = revision + 1, \
-                 retired_at = NULL, \
-                 last_success_at = CASE WHEN {validated} THEN CURRENT_TIMESTAMP ELSE last_success_at END, \
-                 last_error_code = NULL, updated_at = CURRENT_TIMESTAMP \
-                 WHERE public_key = {source_key} AND revision = {revision} AND retired_at IS NULL AND managed = TRUE"
-            )
-            .update()
-            .await
+            let updated = if let Some(preset) = plan.preset.as_ref() {
+                let preset_id = preset.preset_id.clone();
+                let preset_sequence = preset.sequence as i64;
+                let preset_digest = preset.digest.clone();
+                db::query!(
+                    "UPDATE sources SET label = {label}, endpoint_key = {endpoint_key}, \
+                     config_json = {config_json}, verification_json = {verification_json}, \
+                     enabled = {enabled}, trust = {trust}, revision = revision + 1, \
+                     retired_at = NULL, preset_id = {preset_id}, preset_sequence = {preset_sequence}, \
+                     preset_digest = {preset_digest}, locally_edited = FALSE, \
+                     last_success_at = CASE WHEN {validated} THEN CURRENT_TIMESTAMP ELSE last_success_at END, \
+                     last_error_code = NULL, updated_at = CURRENT_TIMESTAMP \
+                     WHERE public_key = {source_key} AND revision = {revision} AND retired_at IS NULL AND managed = TRUE"
+                )
+                .update()
+                .await
+            } else {
+                db::query!(
+                    "UPDATE sources SET label = {label}, endpoint_key = {endpoint_key}, \
+                     config_json = {config_json}, verification_json = {verification_json}, \
+                     enabled = {enabled}, trust = {trust}, revision = revision + 1, \
+                     retired_at = NULL, \
+                     locally_edited = CASE WHEN preset_id IS NOT NULL THEN TRUE ELSE locally_edited END, \
+                     last_success_at = CASE WHEN {validated} THEN CURRENT_TIMESTAMP ELSE last_success_at END, \
+                     last_error_code = NULL, updated_at = CURRENT_TIMESTAMP \
+                     WHERE public_key = {source_key} AND revision = {revision} AND retired_at IS NULL AND managed = TRUE"
+                )
+                .update()
+                .await
+            }
             .map_err(|error| Failure::Known(format!("database:{error}")))?;
             if updated == 0 {
                 return Err(Failure::Known("stale".to_owned()));
@@ -1605,6 +1721,25 @@ pub async fn apply_change(plan: &SourceChangePlan) -> Result<(), Failure> {
         "retire" => update_state(plan, false, true).await,
         _ => Err(Failure::Known("invalid_action".to_owned())),
     }
+}
+
+async fn schedule_preset_sync(source_key: &str, label: &str) {
+    if operations::unresolved_catalog_sync(source_key)
+        .await
+        .ok()
+        .flatten()
+        .is_some()
+    {
+        return;
+    }
+    let intent = Intent {
+        marker: "catalog".to_owned(),
+        mode: Some("catalog_sync".to_owned()),
+        source_key: Some(source_key.to_owned()),
+        expected_revision: Some(1),
+        ..Intent::default()
+    };
+    let _ = operations::submit(&generate_key(), KIND_CATALOG_SYNC, label, intent).await;
 }
 
 async fn update_state(plan: &SourceChangePlan, enabled: bool, retire: bool) -> Result<(), Failure> {
@@ -1731,9 +1866,22 @@ pub async fn validate_remote(definition: &NormalizedSource) -> Result<VerifiedIn
     verify_envelope(body, &definition.key_id, &definition.public_key)
 }
 
-pub fn verify_envelope(bytes: &[u8], expected_key_id: &str, public_key: &str) -> Result<VerifiedIndex, SourceFailure> {
-    if bytes.len() > MAX_INDEX_BYTES {
-        return Err(SourceFailure::new("index_too_large", "the signed index is too large"));
+/// Open and verify one signed envelope, returning the exact decoded payload bytes.
+///
+/// Portable indexes and the Popular directory share this parser but must use
+/// distinct namespaces and trust roots.
+pub fn verify_signed_bytes(
+    bytes: &[u8],
+    namespace: &[u8],
+    expected_key_id: &str,
+    public_key: &str,
+    max_payload: usize,
+) -> Result<Vec<u8>, SourceFailure> {
+    if bytes.len() > max_payload {
+        return Err(SourceFailure::new(
+            "index_too_large",
+            "the signed document is too large",
+        ));
     }
     let envelope: Envelope = serde_json::from_slice(bytes)
         .map_err(|_| SourceFailure::new("invalid_envelope", "the signed envelope is malformed"))?;
@@ -1749,20 +1897,27 @@ pub fn verify_envelope(bytes: &[u8], expected_key_id: &str, public_key: &str) ->
     let signature_bytes = STANDARD
         .decode(envelope.signature)
         .map_err(|_| SourceFailure::new("invalid_envelope", "the signature is not valid base64"))?;
-    if payload.len() > MAX_INDEX_BYTES {
-        return Err(SourceFailure::new("index_too_large", "the decoded index is too large"));
+    if payload.len() > max_payload {
+        return Err(SourceFailure::new(
+            "index_too_large",
+            "the decoded document is too large",
+        ));
     }
     let (_, _, key_bytes) = decode_public_key(public_key)?;
     let verifying = VerifyingKey::from_bytes(&key_bytes)
         .map_err(|_| SourceFailure::new("invalid_verification", "the public key is invalid"))?;
     let signature = Signature::from_slice(&signature_bytes)
         .map_err(|_| SourceFailure::new("invalid_signature", "the signature shape is invalid"))?;
-    let mut signed = ENVELOPE_NAMESPACE.to_vec();
+    let mut signed = namespace.to_vec();
     signed.extend_from_slice(&payload);
     verifying
         .verify_strict(&signed, &signature)
-        .map_err(|_| SourceFailure::new("invalid_signature", "the index signature is invalid"))?;
+        .map_err(|_| SourceFailure::new("invalid_signature", "the document signature is invalid"))?;
+    Ok(payload)
+}
 
+pub fn verify_envelope(bytes: &[u8], expected_key_id: &str, public_key: &str) -> Result<VerifiedIndex, SourceFailure> {
+    let payload = verify_signed_bytes(bytes, ENVELOPE_NAMESPACE, expected_key_id, public_key, MAX_INDEX_BYTES)?;
     let parsed: IndexPayload = serde_json::from_slice(&payload)
         .map_err(|_| SourceFailure::new("invalid_index", "the signed index payload is malformed"))?;
     if parsed.schema != 1 {
@@ -2110,7 +2265,7 @@ fn normalize_index_path(value: &str) -> Result<String, SourceFailure> {
     Ok(value.to_owned())
 }
 
-fn normalize_key_id(value: &str) -> Result<String, SourceFailure> {
+pub(crate) fn normalize_key_id(value: &str) -> Result<String, SourceFailure> {
     let value = value.trim();
     if value.is_empty()
         || value.len() > MAX_KEY_ID
@@ -2123,7 +2278,7 @@ fn normalize_key_id(value: &str) -> Result<String, SourceFailure> {
     Ok(value.to_owned())
 }
 
-fn decode_public_key(value: &str) -> Result<(String, String, [u8; 32]), SourceFailure> {
+pub(crate) fn decode_public_key(value: &str) -> Result<(String, String, [u8; 32]), SourceFailure> {
     let value = value.trim();
     let bytes = if value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         let mut bytes = Vec::with_capacity(32);
@@ -2153,7 +2308,7 @@ fn endpoint_key(base_url: &str, index_path: &str) -> String {
     ))
 }
 
-fn safe_relative(value: &str) -> bool {
+pub(crate) fn safe_relative(value: &str) -> bool {
     if value.is_empty()
         || value.len() > MAX_PATH
         || value.starts_with('/')
@@ -2169,7 +2324,7 @@ fn safe_relative(value: &str) -> bool {
         .all(|part| !part.is_empty() && part != "." && part != "..")
 }
 
-fn sanitize_text(value: &str, limit: usize) -> Option<String> {
+pub(crate) fn sanitize_text(value: &str, limit: usize) -> Option<String> {
     let cleaned: String = value
         .trim()
         .chars()

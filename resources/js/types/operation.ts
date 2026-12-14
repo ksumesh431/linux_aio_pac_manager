@@ -457,6 +457,15 @@ export interface CatalogSyncPlan {
     warnings: string[];
 }
 
+export interface DirectorySyncPlan {
+    endpoint: string;
+    sequence: number | null;
+    checkedAt: string | null;
+    expiresAt: string | null;
+    effects: string[];
+    warnings: string[];
+}
+
 export interface SourceChangePlan {
     action: string;
     sourceKey: string | null;
@@ -493,6 +502,7 @@ export interface OperationReview {
     check: CheckPlan | null;
     source: SourceChangePlan | null;
     catalog: CatalogSyncPlan | null;
+    directory: DirectorySyncPlan | null;
 }
 
 export interface InstallationAction {
@@ -525,6 +535,7 @@ export interface OperationDetail extends OperationRow {
     check: CheckPlan | null;
     source: SourceChangePlan | null;
     catalog: CatalogSyncPlan | null;
+    directory: DirectorySyncPlan | null;
     installation: InstallationAction | null;
     events: OperationEventRow[];
 }

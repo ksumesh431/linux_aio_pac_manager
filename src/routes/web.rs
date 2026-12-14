@@ -1,9 +1,10 @@
 use laravel::prelude::*;
 
 use crate::http::handlers::{
-    catalog, file_selections, install_plans, installation_checks, installation_launches, installation_reveals,
-    installations, intake, intake_installations, operation_cancellations, operation_choices, operation_confirmations,
-    operation_reconciliations, operations, recipes, removal_plans, repositories,
+    catalog, directory_refreshes, file_selections, install_plans, installation_checks, installation_launches,
+    installation_reveals, installations, intake, intake_installations, operation_cancellations, operation_choices,
+    operation_confirmations, operation_reconciliations, operations, popular_repository_additions, recipes,
+    removal_plans, repositories,
 };
 #[cfg(feature = "flatpak")]
 use crate::http::handlers::{flatpak_install_plans, intake_flatpak};
@@ -17,6 +18,15 @@ pub fn routes(route: &mut Router) {
     route.get("/recipes", recipes::index).middleware(desktop_only);
     route
         .post("/repositories", repositories::store)
+        .middleware(desktop_only);
+    route
+        .post("/directory-refreshes", directory_refreshes::store)
+        .middleware(desktop_only);
+    route
+        .post(
+            "/popular-repositories/{preset}/additions",
+            popular_repository_additions::store,
+        )
         .middleware(desktop_only);
     route
         .patch("/repositories/{key}", repositories::update)

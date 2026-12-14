@@ -107,7 +107,7 @@ Indexes: `(state, created_at, id)` for queue claims; `(installation_key, id)`; `
 |---|---|
 | `id`, `public_key U`, `kind`, `profile`, `label`, `endpoint_key` | Canonical endpoint key includes kind, profile, normalized base and release/components. Duplicate aliases cannot circumvent uniqueness. |
 | `config_json`, `revision`, `enabled`, `retired_at?` | Closed typed config; positive revision changes for any user edit or enable/disable. Retired rows leave historical provenance. |
-| `trust`, `verification_json`, `managed`, `preset_id?`, `preset_sequence?`, `locally_edited` | Public verification material/fingerprints only. External user Flatpak remotes are marked unmanaged. No private credentials. |
+| `trust`, `verification_json`, `managed`, `preset_id?`, `preset_sequence?`, `preset_digest?`, `locally_edited` | Public verification material/fingerprints only. `preset_digest` binds the exact canonical Popular entry; `locally_edited` blocks automatic replacement. External user Flatpak remotes are marked unmanaged. No private credentials. |
 | `active_generation?`, `last_attempt_at?`, `last_success_at?`, `last_error_code?`, `etag?` | Old visible generation survives a failed refresh. An edit that changes identity/trust invalidates it immediately. |
 
 Indexes: partial unique `endpoint_key WHERE retired_at IS NULL`; `(profile, enabled, retired_at)`; partial unique `preset_id WHERE retired_at IS NULL AND preset_id IS NOT NULL`. Source revisions and catalog generations have separate meanings.

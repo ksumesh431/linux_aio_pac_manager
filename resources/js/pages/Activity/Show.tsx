@@ -28,11 +28,13 @@ function ActivityShow({ operation }: Props) {
               ? 'Run check'
               : review?.kind === 'source_change'
                 ? 'Apply source change'
-                : missingEntry
-                  ? 'Remove missing entry'
-                  : removal
-                    ? 'Remove'
-                    : 'Confirm';
+                : review?.kind === 'directory_sync'
+                  ? 'Refresh directory'
+                  : missingEntry
+                    ? 'Remove missing entry'
+                    : removal
+                      ? 'Remove'
+                      : 'Confirm';
     const reviewEffects =
         review?.install?.effects ??
         review?.tar?.effects ??
@@ -48,6 +50,7 @@ function ActivityShow({ operation }: Props) {
         review?.check?.effects ??
         review?.source?.effects ??
         review?.catalog?.effects ??
+        review?.directory?.effects ??
         [];
     const reviewWarnings =
         review?.install?.warnings ??
@@ -64,6 +67,7 @@ function ActivityShow({ operation }: Props) {
         review?.check?.warnings ??
         review?.source?.warnings ??
         review?.catalog?.warnings ??
+        review?.directory?.warnings ??
         [];
 
     useEffect(() => {
@@ -217,6 +221,23 @@ function ActivityShow({ operation }: Props) {
                     </section>
                 )}
 
+                {operation.state === 'succeeded' && operation.kind === 'directory_sync' && (
+                    <section className="mb-6 rounded-xl border border-[#d8d7d2] bg-white p-5 dark:border-[#2a2a27] dark:bg-[#161615]">
+                        <h2 className="text-base font-medium">Popular directory refreshed</h2>
+                        <p className="mt-1 text-sm text-[#706f6c] dark:text-[#a1a09a]">
+                            {operation.review?.directory?.sequence
+                                ? `Sequence ${operation.review.directory.sequence} is verified and available for one-click additions.`
+                                : 'The verified directory is now available for one-click additions.'}
+                        </p>
+                        <Link
+                            href="/repositories"
+                            className="mt-4 inline-block rounded-md border border-[#1b1b18]/15 px-4 py-2 text-sm font-medium dark:border-white/20"
+                        >
+                            Open repositories
+                        </Link>
+                    </section>
+                )}
+
                 {operation.state === 'succeeded' && operation.kind === 'source_change' && (
                     <section className="mb-6 rounded-xl border border-[#d8d7d2] bg-white p-5 dark:border-[#2a2a27] dark:bg-[#161615]">
                         <h2 className="text-base font-medium">Source updated</h2>
@@ -275,6 +296,26 @@ function ActivityShow({ operation }: Props) {
                                 Open library
                             </Link>
                         </div>
+                    </section>
+                )}
+
+                {operation.review?.directory && (
+                    <section className="mb-6 rounded-xl border border-[#e3e3e0] bg-white p-5 dark:border-[#2a2a27] dark:bg-[#161615]">
+                        <h2 className="text-base font-medium">Popular directory details</h2>
+                        <dl className="mt-3 grid grid-cols-[9rem_1fr] gap-y-1 text-sm">
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">Endpoint</dt>
+                            <dd className="break-all font-mono text-xs">{operation.review.directory.endpoint}</dd>
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">Current sequence</dt>
+                            <dd>{operation.review.directory.sequence ?? 'none'}</dd>
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">Last checked</dt>
+                            <dd className="break-all font-mono text-xs">
+                                {operation.review.directory.checkedAt ?? 'never'}
+                            </dd>
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">Expires</dt>
+                            <dd className="break-all font-mono text-xs">
+                                {operation.review.directory.expiresAt ?? 'none'}
+                            </dd>
+                        </dl>
                     </section>
                 )}
 

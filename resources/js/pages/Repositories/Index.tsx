@@ -1,5 +1,5 @@
-import { Form, Head } from '@inertiajs/react';
-import { type ReactNode, useMemo, useState } from 'react';
+import { Form, Head, Link, router } from '@inertiajs/react';
+import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 
 import ManagerLayout from '../../layouts/ManagerLayout';
 import { requestKey } from '../../lib/request';
@@ -35,10 +35,60 @@ interface SourceRow {
     trust: string;
     lastErrorCode: string | null;
     definition: SourceDefinition;
+    presetId: string | null;
+    locallyEdited: boolean;
+}
+
+interface DirectoryPreset {
+    presetId: string;
+    displayName: string;
+    publisherLabel: string;
+    description: string;
+    rank: number;
+    digest: string;
+    target: string;
+    supportedProfileReleases: string[];
+    status: string;
+    reason: string | null;
+    eligible: boolean;
+    unavailableReason: string | null;
+    definition: SourceDefinition;
+    sourceKey: string | null;
+    added: boolean;
+    updateAvailable: boolean;
+    locallyEdited: boolean;
+}
+
+interface DirectoryView {
+    configured: boolean;
+    sequence: number | null;
+    payloadDigest: string | null;
+    keyId: string | null;
+    issuedAt: string | null;
+    expiresAt: string | null;
+    checkedAt: string | null;
+    etag: string | null;
+    errorCode: string | null;
+    expired: boolean;
+    stale: boolean;
+    entries: DirectoryPreset[];
+}
+
+interface RepositoryDraft {
+    action: string;
+    sourceKey: string | null;
+    revision: number | null;
+    label: string;
+    definition: SourceDefinition;
+    presetId: string | null;
+    presetSequence: number | null;
+    presetDigest: string | null;
 }
 
 interface Props {
     sources: SourceRow[];
+    popular: DirectoryView;
+    draft: RepositoryDraft | null;
 }
 
 const fieldClass =
@@ -649,8 +699,31 @@ function SourceFields({ definition }: { definition?: SourceDefinition }) {
     );
 }
 
-function Repositories({ sources }: Props) {
-    const addKey = useMemo(() => requestKey(), []);
+function Repositories({ sources, popular, draft }: Props) {
+    const autoRefresh = useRef(false);
+    useEffect(() => {
+        if (!popular.configured || !popular.stale || autoRefresh.current) {
+            return;
+        }
+        const marker = `aio-popular-refresh:${popular.checkedAt ?? 'never'}`;
+        try {
+            if (window.sessionStorage.getItem(marker)) {
+                return;
+            }
+            window.sessionStorage.setItem(marker, '1');
+        } catch {
+            // A blocked session store only disables the once-per-session guard.
+        }
+        autoRefresh.current = true;
+        router.post(
+            '/directory-refreshes',
+            { request_key: requestKey(), return_to: 'repositories' },
+            { preserveScroll: true },
+        );
+    }, [popular.configured, popular.stale, popular.checkedAt]);
+    const addKey = useMemo(() => requestKey(), [draft]);
+    const directoryKey = useMemo(() => requestKey(), [popular.sequence, popular.checkedAt]);
+    const draftKey = useMemo(() => requestKey(), [draft]);
     const editKeys = useMemo(
         () => Object.fromEntries(sources.map((source) => [source.publicKey, requestKey()])),
         [sources],
@@ -663,6 +736,17 @@ function Repositories({ sources }: Props) {
         () => Object.fromEntries(sources.map((source) => [source.publicKey, requestKey()])),
         [sources],
     );
+    const presetAddKeys = useMemo(
+        () => Object.fromEntries(popular.entries.map((entry) => [entry.presetId, requestKey()])),
+        [popular.entries],
+    );
+    const popularBySource = useMemo(
+        () =>
+            Object.fromEntries(
+                popular.entries.filter((entry) => entry.sourceKey).map((entry) => [entry.sourceKey as string, entry]),
+            ),
+        [popular.entries],
+    );
 
     return (
         <>
@@ -672,19 +756,238 @@ function Repositories({ sources }: Props) {
                 <header className="mb-8">
                     <h1 className="text-2xl font-semibold tracking-tight">Repositories</h1>
                     <p className="mt-2 text-sm text-[#706f6c] dark:text-[#a1a09a]">
-                        Signed portable, Debian/Ubuntu APT, Fedora DNF, Arch pacman and Alpine apk sources, plus AUR
-                        recipe sources. Reviews and changes appear in Activity; installed applications are never removed
-                        by a source edit.
+                        Signed portable, Debian/Ubuntu APT, Fedora DNF, Arch pacman, Alpine apk, Void XBPS and Slackware
+                        sources, plus AUR recipe sources. Reviews and changes appear in Activity; installed applications
+                        are never removed by a source edit.
                     </p>
                 </header>
 
                 <section className="mb-8 rounded-xl border border-[#e3e3e0] bg-white p-5 dark:border-[#2a2a27] dark:bg-[#161615]">
-                    <h2 className="text-base font-medium">Add a source</h2>
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div>
+                            <h2 className="text-base font-medium">Popular repositories</h2>
+                            <p className="mt-1 text-sm text-[#706f6c] dark:text-[#a1a09a]">
+                                A signed, web-published list of suggested sources. Adding one creates exactly one
+                                source; local edits stay local. AUR presets contain recipes only and still require
+                                manual review.
+                            </p>
+                        </div>
+                        <Form action="/directory-refreshes" method="post">
+                            {({ processing }) => (
+                                <>
+                                    <input type="hidden" name="request_key" value={directoryKey} />
+                                    <button
+                                        type="submit"
+                                        disabled={processing || !popular.configured}
+                                        className="rounded-md border border-[#1b1b18]/15 px-3 py-1.5 text-xs font-medium disabled:opacity-50 dark:border-white/20"
+                                    >
+                                        Refresh directory
+                                    </button>
+                                </>
+                            )}
+                        </Form>
+                    </div>
+                    <p className="mt-3 break-all font-mono text-[11px] text-[#706f6c] dark:text-[#a1a09a]">
+                        {popular.configured
+                            ? `sequence ${popular.sequence ?? '—'} · key ${popular.keyId ?? '—'} · last checked ${
+                                  popular.checkedAt ?? 'never'
+                              } · expires ${popular.expiresAt ?? '—'}`
+                            : 'No release-configured Popular directory'}
+                    </p>
+                    {popular.errorCode && (
+                        <p className="mt-1 text-xs text-[#7a2e1f] dark:text-[#f0b9a9]">
+                            Directory state: {popular.errorCode.replaceAll('_', ' ')}
+                        </p>
+                    )}
+                    {popular.stale && !popular.errorCode && (
+                        <p className="mt-1 text-xs text-[#7a5a1f] dark:text-[#e7cf8b]">
+                            Refresh recommended: the last check is older than 24 hours.
+                        </p>
+                    )}
+                    {popular.expired && (
+                        <p className="mt-1 text-xs text-[#7a2e1f] dark:text-[#f0b9a9]">
+                            This signed list has expired. It is shown for reference; one-click additions are disabled.
+                        </p>
+                    )}
+                    {!popular.configured ? (
+                        <p className="mt-4 rounded-md border border-dashed border-[#d8d7d2] px-4 py-6 text-sm text-[#706f6c] dark:border-[#33332f] dark:text-[#a1a09a]">
+                            This release has no Popular publisher configured. Add a source manually below.
+                        </p>
+                    ) : popular.entries.length === 0 ? (
+                        <p className="mt-4 rounded-md border border-dashed border-[#d8d7d2] px-4 py-6 text-sm text-[#706f6c] dark:border-[#33332f] dark:text-[#a1a09a]">
+                            No verified directory is cached yet. Use Refresh directory to fetch one.
+                        </p>
+                    ) : (
+                        <ul className="mt-4 space-y-3">
+                            {popular.entries.map((preset) => (
+                                <li
+                                    key={preset.presetId}
+                                    className="rounded-lg border border-[#e3e3e0] p-4 dark:border-[#2a2a27]"
+                                >
+                                    <div className="flex flex-wrap items-start justify-between gap-3">
+                                        <div className="min-w-0">
+                                            <p className="text-sm font-medium">
+                                                {preset.displayName}{' '}
+                                                <span className="ml-1 rounded-full bg-[#f3f2ee] px-2 py-0.5 text-[11px] font-normal text-[#706f6c] dark:bg-[#222220] dark:text-[#a1a09a]">
+                                                    {preset.definition.kind === 'aur'
+                                                        ? 'recipes'
+                                                        : `${preset.definition.kind} · ${preset.definition.profile}`}
+                                                </span>
+                                            </p>
+                                            <p className="mt-1 text-sm text-[#706f6c] dark:text-[#a1a09a]">
+                                                {preset.publisherLabel} · {preset.description}
+                                            </p>
+                                            <p className="mt-1 break-all font-mono text-[11px] text-[#706f6c] dark:text-[#a1a09a]">
+                                                {preset.target} · rank {preset.rank} · {preset.digest.slice(0, 16)}…
+                                            </p>
+                                            {preset.reason && (
+                                                <p className="mt-1 text-xs text-[#7a2e1f] dark:text-[#f0b9a9]">
+                                                    {preset.reason}
+                                                </p>
+                                            )}
+                                        </div>
+                                        <span className="shrink-0 rounded-full bg-[#f3f2ee] px-2.5 py-1 text-xs font-medium text-[#4b4b47] dark:bg-[#222220] dark:text-[#c9c8c2]">
+                                            {preset.status}
+                                        </span>
+                                    </div>
+                                    <div className="mt-3 flex flex-wrap items-center gap-2">
+                                        {preset.added ? (
+                                            <>
+                                                <span className="rounded-md bg-[#eef3ea] px-3 py-1.5 text-xs font-medium text-[#3f5b34] dark:bg-[#1b2417] dark:text-[#b9d7a9]">
+                                                    Added{preset.locallyEdited ? ' · local edits' : ''}
+                                                </span>
+                                                {preset.updateAvailable && preset.sourceKey && preset.eligible && (
+                                                    <Link
+                                                        href={`/repositories?update=${preset.sourceKey}`}
+                                                        className="rounded-md border border-[#1b1b18]/15 px-3 py-1.5 text-xs font-medium dark:border-white/20"
+                                                    >
+                                                        Update available
+                                                    </Link>
+                                                )}
+                                            </>
+                                        ) : (
+                                            <Form
+                                                action={`/popular-repositories/${preset.presetId}/additions`}
+                                                method="post"
+                                            >
+                                                {({ processing }) => (
+                                                    <>
+                                                        <input
+                                                            type="hidden"
+                                                            name="request_key"
+                                                            value={presetAddKeys[preset.presetId]}
+                                                        />
+                                                        <input
+                                                            type="hidden"
+                                                            name="directory_sequence"
+                                                            value={popular.sequence ?? ''}
+                                                        />
+                                                        <input
+                                                            type="hidden"
+                                                            name="preset_digest"
+                                                            value={preset.digest}
+                                                        />
+                                                        <button
+                                                            type="submit"
+                                                            disabled={processing || !preset.eligible}
+                                                            className="rounded-md bg-[#1b1b18] px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50 dark:bg-[#ededec] dark:text-[#111110]"
+                                                        >
+                                                            Add
+                                                        </button>
+                                                    </>
+                                                )}
+                                            </Form>
+                                        )}
+                                        <Link
+                                            href={`/repositories?preset=${preset.presetId}`}
+                                            className="rounded-md border border-[#1b1b18]/15 px-3 py-1.5 text-xs font-medium dark:border-white/20"
+                                        >
+                                            Edit first
+                                        </Link>
+                                        {!preset.eligible && (
+                                            <span className="text-xs text-[#7a2e1f] dark:text-[#f0b9a9]">
+                                                {preset.unavailableReason?.replaceAll('_', ' ') ?? 'Unavailable'}
+                                            </span>
+                                        )}
+                                    </div>
+                                </li>
+                            ))}
+                        </ul>
+                    )}
+                </section>
+
+                {draft?.action === 'update' && draft.sourceKey && (
+                    <section className="mb-8 rounded-xl border border-[#e3e3e0] bg-white p-5 dark:border-[#2a2a27] dark:bg-[#161615]">
+                        <div className="flex flex-wrap items-start justify-between gap-3">
+                            <div>
+                                <h2 className="text-base font-medium">Review preset update</h2>
+                                <p className="mt-1 text-sm text-[#706f6c] dark:text-[#a1a09a]">
+                                    This source has no local edits. Review the new preset before it replaces the source
+                                    configuration; installed applications are never removed.
+                                </p>
+                            </div>
+                            <Link
+                                href="/repositories"
+                                className="text-sm font-medium text-[#706f6c] dark:text-[#a1a09a]"
+                            >
+                                Cancel
+                            </Link>
+                        </div>
+                        <Form
+                            action={`/repositories/${draft.sourceKey}`}
+                            method="patch"
+                            className="mt-4 flex flex-col gap-4"
+                        >
+                            {({ processing }) => (
+                                <>
+                                    <input type="hidden" name="request_key" value={draftKey} />
+                                    <input type="hidden" name="revision" value={draft.revision ?? ''} />
+                                    <input type="hidden" name="preset_id" value={draft.presetId ?? ''} />
+                                    <input type="hidden" name="preset_sequence" value={draft.presetSequence ?? ''} />
+                                    <input type="hidden" name="preset_digest" value={draft.presetDigest ?? ''} />
+                                    <SourceFields definition={draft.definition} key={draft.presetDigest ?? 'update'} />
+                                    <button
+                                        type="submit"
+                                        disabled={processing}
+                                        className="self-start rounded-md bg-[#1b1b18] px-4 py-2 text-sm font-medium text-white disabled:opacity-50 dark:bg-[#ededec] dark:text-[#111110]"
+                                    >
+                                        Review update
+                                    </button>
+                                </>
+                            )}
+                        </Form>
+                    </section>
+                )}
+
+                <section className="mb-8 rounded-xl border border-[#e3e3e0] bg-white p-5 dark:border-[#2a2a27] dark:bg-[#161615]">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div>
+                            <h2 className="text-base font-medium">
+                                {draft?.action === 'add' ? 'Edit preset before adding' : 'Add a source'}
+                            </h2>
+                            {draft?.action === 'add' && (
+                                <p className="mt-1 text-sm text-[#706f6c] dark:text-[#a1a09a]">
+                                    This is a local draft. Nothing is fetched or added until you review and apply it.
+                                </p>
+                            )}
+                        </div>
+                        {draft?.action === 'add' && (
+                            <Link
+                                href="/repositories"
+                                className="text-sm font-medium text-[#706f6c] dark:text-[#a1a09a]"
+                            >
+                                Cancel
+                            </Link>
+                        )}
+                    </div>
                     <Form action="/repositories" method="post" className="mt-4 flex flex-col gap-4">
                         {({ processing }) => (
                             <>
                                 <input type="hidden" name="request_key" value={addKey} />
-                                <SourceFields />
+                                <SourceFields
+                                    definition={draft?.action === 'add' ? draft.definition : undefined}
+                                    key={draft?.action === 'add' ? (draft.presetId ?? 'draft') : 'add'}
+                                />
                                 <button
                                     type="submit"
                                     disabled={processing}
@@ -718,13 +1021,25 @@ function Repositories({ sources }: Props) {
                                         <p className="mt-1 text-xs text-[#706f6c] dark:text-[#a1a09a]">
                                             {source.kind} · {source.profile} · {source.trust} · revision{' '}
                                             {source.revision}
+                                            {source.presetId ? ` · popular ${source.presetId}` : ''}
+                                            {source.locallyEdited ? ' · local edits' : ''}
                                         </p>
+                                        {popularBySource[source.publicKey]?.updateAvailable && (
+                                            <Link
+                                                href={`/repositories?update=${source.publicKey}`}
+                                                className="mt-1 inline-block text-xs font-medium text-[#1d4ed8] hover:underline dark:text-[#9bbcff]"
+                                            >
+                                                Update available from Popular
+                                            </Link>
+                                        )}
                                         <p className="mt-1 break-all font-mono text-[11px] text-[#706f6c] dark:text-[#a1a09a]">
                                             key {source.fingerprint.slice(0, 24)}…
                                         </p>
                                         {source.lastErrorCode && (
                                             <p className="mt-1 text-xs text-[#7a2e1f] dark:text-[#f0b9a9]">
-                                                Last error: {source.lastErrorCode}
+                                                {source.lastErrorCode === 'preset_withdrawn'
+                                                    ? 'The Popular preset was withdrawn; review this source.'
+                                                    : `Last error: ${source.lastErrorCode}`}
                                             </p>
                                         )}
                                     </div>

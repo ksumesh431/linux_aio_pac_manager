@@ -6278,7 +6278,7 @@ impl OperationProvider for AppImageProvider {
             .source
             .as_ref()
             .ok_or_else(|| Failure::Known("invalid_plan".to_owned()))?;
-        crate::services::sources::apply_change(source).await?;
+        Box::pin(crate::services::sources::apply_change(source)).await?;
         Ok(Observation::Exact)
     }
 
@@ -6287,7 +6287,7 @@ impl OperationProvider for AppImageProvider {
             .catalog
             .as_ref()
             .ok_or_else(|| Failure::Known("invalid_plan".to_owned()))?;
-        crate::services::catalog::apply_sync(catalog).await?;
+        Box::pin(crate::services::catalog::apply_sync(catalog)).await?;
         Ok(Observation::Exact)
     }
 
@@ -6301,6 +6301,23 @@ impl OperationProvider for AppImageProvider {
     async fn observe_source(&self, plan: &Plan) -> Observation {
         match plan.source.as_ref() {
             Some(source) => crate::services::sources::observe_change(source).await,
+            None => Observation::Unknown,
+        }
+    }
+
+    async fn apply_directory(&self, plan: &Plan) -> Result<Observation, Failure> {
+        if plan.directory.is_none() {
+            return Err(Failure::Known("invalid_plan".to_owned()));
+        }
+        crate::services::directory::refresh()
+            .await
+            .map_err(|error| Failure::Known(error.code.to_owned()))?;
+        Ok(Observation::Exact)
+    }
+
+    async fn observe_directory(&self, plan: &Plan) -> Observation {
+        match plan.directory.as_ref() {
+            Some(directory) => Box::pin(crate::services::directory::observe_sync(directory)).await,
             None => Observation::Unknown,
         }
     }

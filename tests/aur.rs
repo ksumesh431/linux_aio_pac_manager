@@ -304,6 +304,7 @@ async fn a_reviewed_aur_recipe_builds_installs_launches_and_removes(_app: larave
                 check: None,
                 source: None,
                 catalog: None,
+                directory: None,
                 flatpak: None,
                 deb: None,
                 dnf: None,

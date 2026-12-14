@@ -17,6 +17,7 @@ pub const KIND_INSTALL: &str = "install";
 pub const KIND_REMOVE: &str = "remove";
 pub const KIND_CHECK: &str = "check";
 pub const KIND_SOURCE_CHANGE: &str = "source_change";
+pub const KIND_DIRECTORY_SYNC: &str = "directory_sync";
 pub const KIND_CATALOG_SYNC: &str = "catalog_sync";
 
 pub const STATE_QUEUED_PLAN: &str = "queued_plan";
@@ -92,6 +93,14 @@ pub struct Intent {
     pub target: Option<String>,
     #[serde(default)]
     pub recipe_key: Option<String>,
+    #[serde(default)]
+    pub preset_id: Option<String>,
+    #[serde(default)]
+    pub preset_sequence: Option<u64>,
+    #[serde(default)]
+    pub preset_digest: Option<String>,
+    #[serde(default)]
+    pub auto_confirm: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -118,6 +127,8 @@ pub struct Plan {
     pub source: Option<crate::services::sources::SourceChangePlan>,
     #[serde(default)]
     pub catalog: Option<crate::services::catalog::CatalogSyncPlan>,
+    #[serde(default)]
+    pub directory: Option<crate::services::directory::DirectorySyncPlan>,
     #[serde(default)]
     pub flatpak: Option<crate::services::installations::FlatpakInstallPlan>,
     #[serde(default)]
@@ -178,6 +189,14 @@ pub trait OperationProvider {
     }
 
     fn observe_catalog(&self, _plan: &Plan) -> impl std::future::Future<Output = Observation> + Send {
+        async { Observation::Unknown }
+    }
+
+    fn apply_directory(&self, _plan: &Plan) -> impl std::future::Future<Output = Result<Observation, Failure>> + Send {
+        async { Err(Failure::Known("unsupported_operation".to_owned())) }
+    }
+
+    fn observe_directory(&self, _plan: &Plan) -> impl std::future::Future<Output = Observation> + Send {
         async { Observation::Unknown }
     }
 
@@ -276,7 +295,7 @@ pub async fn submit(request_key: &str, kind: &str, label: &str, intent: Intent) 
     validate_key("requestKey", request_key)?;
     if !matches!(
         kind,
-        KIND_INSTALL | KIND_REMOVE | KIND_CHECK | KIND_SOURCE_CHANGE | KIND_CATALOG_SYNC
+        KIND_INSTALL | KIND_REMOVE | KIND_CHECK | KIND_SOURCE_CHANGE | KIND_CATALOG_SYNC | KIND_DIRECTORY_SYNC
     ) {
         return Err(OperationError::Invalid("unsupported operation kind".to_owned()));
     }
@@ -527,15 +546,15 @@ pub async fn run_until_idle<P: OperationProvider>(provider: &P, max_steps: usize
 
 pub async fn run_once<P: OperationProvider>(provider: &P) -> Result<bool, OperationError> {
     if let Some(operation) = first_in_state(STATE_QUEUED_APPLY).await? {
-        apply_operation(operation, provider).await?;
+        Box::pin(apply_operation(operation, provider)).await?;
         return Ok(true);
     }
     if let Some(operation) = first_in_state(STATE_QUEUED_RECONCILE).await? {
-        reconcile_operation(operation, provider).await?;
+        Box::pin(reconcile_operation(operation, provider)).await?;
         return Ok(true);
     }
     if let Some(operation) = first_in_state(STATE_QUEUED_PLAN).await? {
-        plan_operation(operation, provider.workspace(), provider.applications()).await?;
+        Box::pin(plan_operation(operation, provider.workspace(), provider.applications())).await?;
         return Ok(true);
     }
     Ok(false)
@@ -933,6 +952,7 @@ async fn plan_operation(
             check: None,
             source: None,
             catalog: None,
+            directory: None,
             flatpak: None,
             deb: None,
             dnf: None,
@@ -959,6 +979,7 @@ async fn plan_operation(
         check: None,
         source: None,
         catalog: None,
+        directory: None,
         flatpak: None,
         deb: None,
         dnf: None,
@@ -1323,7 +1344,7 @@ async fn plan_operation(
     }
 
     if operation.kind == KIND_CATALOG_SYNC {
-        match crate::services::catalog::plan_sync(&intent).await {
+        match Box::pin(crate::services::catalog::plan_sync(&intent)).await {
             Ok(catalog) => {
                 plan.marker = catalog.label.clone();
                 plan.catalog = Some(catalog);
@@ -1342,8 +1363,28 @@ async fn plan_operation(
         }
     }
 
+    if operation.kind == KIND_DIRECTORY_SYNC {
+        match Box::pin(crate::services::directory::plan_sync()).await {
+            Ok(directory) => {
+                plan.marker = "popular".to_owned();
+                plan.directory = Some(directory);
+            }
+            Err(failure) => {
+                finish(
+                    &operation,
+                    STATE_FAILED,
+                    Some(failure.code),
+                    None,
+                    json!({ "reason": failure.message }),
+                )
+                .await?;
+                return Ok(());
+            }
+        }
+    }
+
     if operation.kind == KIND_SOURCE_CHANGE {
-        match crate::services::sources::plan_change(&intent).await {
+        match Box::pin(crate::services::sources::plan_change(&intent)).await {
             Ok(source) => {
                 plan.marker = source.label.clone();
                 plan.source = Some(source);
@@ -1379,12 +1420,28 @@ async fn plan_operation(
         .or_else(|| plan.removal.as_ref().map(|removal| removal.installation_key.clone()))
         .or_else(|| plan.check.as_ref().map(|check| check.installation_key.clone()))
         .or_else(|| operation.installation_key.clone());
+    let auto_confirm = intent.auto_confirm.unwrap_or(false)
+        && plan.required_acknowledgements.is_empty()
+        && (operation.kind == KIND_DIRECTORY_SYNC
+            || (operation.kind == KIND_SOURCE_CHANGE
+                && plan
+                    .source
+                    .as_ref()
+                    .is_some_and(|source| source.preset.is_some() && source.action == "add")));
+    let next_state = if auto_confirm {
+        STATE_QUEUED_APPLY
+    } else {
+        STATE_AWAITING_REVIEW
+    };
     let plan_json = serde_json::to_string(&plan)?;
     let digest = sha256_hex(plan_json.as_bytes());
     let expires = laravel::now().plus(15.minutes()).timestamp();
     let public_key = operation.public_key.clone();
     let updated = db::query!(
-        "UPDATE operations SET state = 'awaiting_review', plan_json = {plan_json}, plan_digest = {digest}, expires_at = {expires}, installation_key = {planned_installation_key}, source_key = {planned_source_key}, phase = NULL, revision = revision + 1, updated_at = CURRENT_TIMESTAMP \
+        "UPDATE operations SET state = {next_state}, plan_json = {plan_json}, plan_digest = {digest}, expires_at = {expires}, \
+         installation_key = {planned_installation_key}, source_key = {planned_source_key}, phase = NULL, \
+         confirmed_at = CASE WHEN {auto_confirm} THEN CURRENT_TIMESTAMP ELSE confirmed_at END, \
+         revision = revision + 1, updated_at = CURRENT_TIMESTAMP \
          WHERE public_key = {public_key} AND state = 'planning'"
     )
     .update()
@@ -1393,11 +1450,14 @@ async fn plan_operation(
         append_event(
             operation.id,
             "planned",
-            STATE_AWAITING_REVIEW,
+            next_state,
             None,
-            json!({ "digest": digest }),
+            json!({ "digest": digest, "autoConfirmed": auto_confirm }),
         )
         .await?;
+        if auto_confirm {
+            append_event(operation.id, "confirmed", STATE_QUEUED_APPLY, None, json!({})).await?;
+        }
     }
     Ok(())
 }
@@ -1433,6 +1493,8 @@ async fn apply_operation<P: OperationProvider>(operation: Operation, provider: &
         provider.apply_source(&plan).await
     } else if operation.kind == KIND_CATALOG_SYNC {
         provider.apply_catalog(&plan).await
+    } else if operation.kind == KIND_DIRECTORY_SYNC {
+        provider.apply_directory(&plan).await
     } else {
         provider.apply(&plan).await
     };
@@ -1455,6 +1517,8 @@ async fn apply_operation<P: OperationProvider>(operation: Operation, provider: &
                 provider.observe_source(&plan).await
             } else if operation.kind == KIND_CATALOG_SYNC {
                 provider.observe_catalog(&plan).await
+            } else if operation.kind == KIND_DIRECTORY_SYNC {
+                provider.observe_directory(&plan).await
             } else {
                 provider.observe(&plan).await
             };
@@ -1552,6 +1616,8 @@ async fn reconcile_operation<P: OperationProvider>(operation: Operation, provide
         provider.observe_source(&plan).await
     } else if operation.kind == KIND_CATALOG_SYNC {
         provider.observe_catalog(&plan).await
+    } else if operation.kind == KIND_DIRECTORY_SYNC {
+        provider.observe_directory(&plan).await
     } else {
         provider.observe(&plan).await
     };
@@ -1654,7 +1720,7 @@ fn agrees(kind: &str, observation: Observation) -> bool {
         KIND_INSTALL => observation == Observation::Exact,
         KIND_REMOVE => observation == Observation::Absent,
         KIND_CHECK => true,
-        KIND_SOURCE_CHANGE | KIND_CATALOG_SYNC => observation == Observation::Exact,
+        KIND_SOURCE_CHANGE | KIND_CATALOG_SYNC | KIND_DIRECTORY_SYNC => observation == Observation::Exact,
         _ => false,
     }
 }

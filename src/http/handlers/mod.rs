@@ -1,4 +1,5 @@
 pub mod catalog;
+pub mod directory_refreshes;
 pub mod file_selections;
 #[cfg(feature = "flatpak")]
 pub mod flatpak_install_plans;
@@ -16,6 +17,7 @@ pub mod operation_choices;
 pub mod operation_confirmations;
 pub mod operation_reconciliations;
 pub mod operations;
+pub mod popular_repository_additions;
 pub mod recipes;
 pub mod removal_plans;
 pub mod repositories;

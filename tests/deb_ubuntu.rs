@@ -137,6 +137,7 @@ async fn apply(
             check: None,
             source: None,
             catalog: None,
+            directory: None,
             flatpak: None,
             deb: Some(plan.clone()),
             dnf: None,
