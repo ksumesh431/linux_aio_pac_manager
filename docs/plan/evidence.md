@@ -942,7 +942,7 @@ M4 (Plasma Xorg) was not run under the owner's Plasma Xorg exception: current Pl
 
 ### S18-01 · Signed Popular directory, one-click add and local-edit precedence
 
-2026-12-14 · revision: working tree after S17.b (`f07af75`) · actor: builder agent · status: **implemented and locally verified; production publisher gate blocked; hosted CI pending** · card: S18
+2026-12-14 · revision: `7413e28` · actor: builder agent · status: **implemented and locally verified; hosted CI `49362287654` success; production publisher gate blocked** · card: S18
 
 **Scope.** Added the `directory_state` migration, `sources.preset_digest`, `services/directory.rs`, `tests/directory.rs`, the typed `directory_sync` operation, `POST /directory-refreshes` and `POST /popular-repositories/{preset}/additions`. The Popular section in `Repositories/Index.tsx` shows sequence, key id, last check, expiry, eligibility, Add, Edit first, Update available and withdrawn/unsupported reasons. A stale visible list requests one client-side conditional refresh per checked timestamp; the refresh itself is a typed POST, never a mutating GET.
 
@@ -958,4 +958,6 @@ M4 (Plasma Xorg) was not run under the owner's Plasma Xorg exception: current Pl
 
 **Blocking gate.** No owner-supplied production HTTPS endpoint, publisher identity, verification root or rotation procedure exists in the repository. Q8 therefore still blocks production acceptance. The local signed fixture, its pinned commit and the lab ETag/304 tests do not satisfy the real publish → fetch → add → edit → republish round trip against the release publisher. S18 is not closed and S19 must not start until that publisher exists.
 
-**Other limits.** X05 remains deferred to S23 by D15; X07 remains owner-waived and accessibility is not claimed. No VM, container, builder or manager-owned image remained after the runs.
+**CI.** Hosted run `49362287654` on `7413e28` passed the Rust (default and Flatpak-feature clippy, Flatpak parser, feature-enabled desktop build) and Frontend jobs.
+
+**Other limits.** X05 remains deferred to S23 by D15; X07 remains owner-waived and accessibility is not claimed. X06 is covered by the fresh migration and the existing recovery suite; a prior-release upgrade rehearsal remains S22. No VM, container, builder or manager-owned image remained after the runs.
