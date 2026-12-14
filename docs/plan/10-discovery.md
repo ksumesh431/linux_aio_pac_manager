@@ -15,6 +15,8 @@
 
 **Acceptance example:** the reviewed `org.example.Clock` maps to the official Flatpak and a verified Ubuntu offer; both stable x86-64 releases are on the same line. Another source publishes a similarly named `clock` without registry evidence. Expect two rows, the first with two sources, never three interchangeable candidates. An AUR build may be grouped on evidence, but still requires manual selection.
 
+**S19 implementation.** `services/catalog_identity.rs` ships registry version 1. It records the fixture `desk-clock` pair and the official Debian/Ubuntu `gedit` pair (`48.1-4` in Debian trixie main, `46.2-2` in Ubuntu noble universe). Lookup requires the pinned endpoint key, profile, native id, native channel and architecture. The group key uses a separate group channel so Debian `trixie` and Ubuntu `noble` can share the stable group; beta channels and foreign architectures do not. `services/catalog.rs` projects the group columns at sync time, remaps in bounded batches when `catalog_state.identity_version` is older than the registry, groups in SQL before pagination, and joins exact offers and installed associations only for the current page. A custom source that copies the name or native id remains single-source.
+
 ## Icons
 
 - Prefer a verified local portable/Flatpak icon or verified repository-provided AppStream icon. Catalog import has a small, bounded icon queue; no WebView request directly targets a publisher URL. Do not fetch an icon to decide eligibility.

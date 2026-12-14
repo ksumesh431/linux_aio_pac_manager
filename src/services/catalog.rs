@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::models::{Offer, Source};
+use crate::models::{Installation, Offer, Source};
 use crate::services::library::{generate_key, sha256_hex};
 use crate::services::operations::Failure;
 use crate::services::sources::{self, SourceFailure};
@@ -370,15 +370,22 @@ pub async fn apply_sync(plan: &CatalogSyncPlan) -> Result<(), Failure> {
         })
         .to_string();
         let aliases_json = serde_json::to_string(&entry.aliases).unwrap_or_else(|_| "[]".to_owned());
-        let app_key = tuple_hash(&[
-            "single-v1",
+        let identity = crate::services::catalog_identity::classify(
+            &source.endpoint_key,
             &plan.source_key,
             "portable",
-            &entry.provider,
+            "portable",
             &entry.id,
             &entry.arch,
             &entry.channel,
-        ]);
+            &entry.name,
+            if entry.summary.is_empty() {
+                None
+            } else {
+                Some(entry.summary.as_str())
+            },
+        );
+        let app_key = identity.app_key.clone();
         let offer_key = tuple_hash(&[
             "offer-v1",
             &plan.source_key,
@@ -407,6 +414,13 @@ pub async fn apply_sync(plan: &CatalogSyncPlan) -> Result<(), Failure> {
             } else {
                 Some(entry.summary.clone())
             },
+            group_name: Some(identity.group_name.clone()),
+            group_summary: identity.group_summary.clone(),
+            canonical_id: identity.canonical_id.clone(),
+            edition: identity.edition.clone(),
+            release_line: identity.release_line.clone(),
+            auto_allowed: identity.auto_allowed,
+            group_registry_version: identity.registry_version,
             aliases_json,
             icon_digest: entry.icon_sha256.clone(),
             artifact_pin: entry.sha256.clone(),
@@ -490,14 +504,22 @@ async fn apply_dnf_sync(source: &Source, plan: &CatalogSyncPlan) -> Result<(), F
             "source_revision": plan.source_revision,
         })
         .to_string();
-        let app_key = tuple_hash(&[
-            "single-v1",
+        let identity = crate::services::catalog_identity::classify(
+            &source.endpoint_key,
             &plan.source_key,
+            "dnf",
             "fedora",
             &entry.name,
             &entry.arch,
             &target.id,
-        ]);
+            &entry.name,
+            if entry.summary.is_empty() {
+                None
+            } else {
+                Some(entry.summary.as_str())
+            },
+        );
+        let app_key = identity.app_key.clone();
         let offer_key = tuple_hash(&[
             "offer-v1",
             &plan.source_key,
@@ -525,6 +547,13 @@ async fn apply_dnf_sync(source: &Source, plan: &CatalogSyncPlan) -> Result<(), F
             } else {
                 Some(entry.summary.clone())
             },
+            group_name: Some(identity.group_name.clone()),
+            group_summary: identity.group_summary.clone(),
+            canonical_id: identity.canonical_id.clone(),
+            edition: identity.edition.clone(),
+            release_line: identity.release_line.clone(),
+            auto_allowed: identity.auto_allowed,
+            group_registry_version: identity.registry_version,
             aliases_json: "[]".to_owned(),
             icon_digest: None,
             artifact_pin: String::new(),
@@ -605,14 +634,22 @@ async fn apply_pacman_sync(source: &Source, plan: &CatalogSyncPlan) -> Result<()
             "source_revision": plan.source_revision,
         })
         .to_string();
-        let app_key = tuple_hash(&[
-            "single-v1",
+        let identity = crate::services::catalog_identity::classify(
+            &source.endpoint_key,
             &plan.source_key,
+            "pacman",
             "arch",
             &entry.name,
             &entry.arch,
             &target.id,
-        ]);
+            &entry.name,
+            if entry.description.is_empty() {
+                None
+            } else {
+                Some(entry.description.as_str())
+            },
+        );
+        let app_key = identity.app_key.clone();
         let offer_key = tuple_hash(&[
             "offer-v1",
             &plan.source_key,
@@ -640,6 +677,13 @@ async fn apply_pacman_sync(source: &Source, plan: &CatalogSyncPlan) -> Result<()
             } else {
                 Some(entry.description.clone())
             },
+            group_name: Some(identity.group_name.clone()),
+            group_summary: identity.group_summary.clone(),
+            canonical_id: identity.canonical_id.clone(),
+            edition: identity.edition.clone(),
+            release_line: identity.release_line.clone(),
+            auto_allowed: identity.auto_allowed,
+            group_registry_version: identity.registry_version,
             aliases_json: "[]".to_owned(),
             icon_digest: None,
             artifact_pin: entry.sha256.clone(),
@@ -723,14 +767,22 @@ async fn apply_apk_sync(source: &Source, plan: &CatalogSyncPlan) -> Result<(), F
             "source_revision": plan.source_revision,
         })
         .to_string();
-        let app_key = tuple_hash(&[
-            "single-v1",
+        let identity = crate::services::catalog_identity::classify(
+            &source.endpoint_key,
             &plan.source_key,
+            "apk",
             "alpine",
             &entry.name,
             &entry.arch,
             &target.id,
-        ]);
+            &entry.name,
+            if entry.description.is_empty() {
+                None
+            } else {
+                Some(entry.description.as_str())
+            },
+        );
+        let app_key = identity.app_key.clone();
         let offer_key = tuple_hash(&[
             "offer-v1",
             &plan.source_key,
@@ -758,6 +810,13 @@ async fn apply_apk_sync(source: &Source, plan: &CatalogSyncPlan) -> Result<(), F
             } else {
                 Some(entry.description.clone())
             },
+            group_name: Some(identity.group_name.clone()),
+            group_summary: identity.group_summary.clone(),
+            canonical_id: identity.canonical_id.clone(),
+            edition: identity.edition.clone(),
+            release_line: identity.release_line.clone(),
+            auto_allowed: identity.auto_allowed,
+            group_registry_version: identity.registry_version,
             aliases_json: "[]".to_owned(),
             icon_digest: None,
             artifact_pin: entry.checksum.clone(),
@@ -841,14 +900,22 @@ async fn apply_xbps_sync(source: &Source, plan: &CatalogSyncPlan) -> Result<(), 
             "source_revision": plan.source_revision,
         })
         .to_string();
-        let app_key = tuple_hash(&[
-            "single-v1",
+        let identity = crate::services::catalog_identity::classify(
+            &source.endpoint_key,
             &plan.source_key,
+            "xbps",
             "void",
             &entry.name,
             &entry.arch,
             &target.id,
-        ]);
+            &entry.name,
+            if entry.description.is_empty() {
+                None
+            } else {
+                Some(entry.description.as_str())
+            },
+        );
+        let app_key = identity.app_key.clone();
         let offer_key = tuple_hash(&[
             "offer-v1",
             &plan.source_key,
@@ -876,6 +943,13 @@ async fn apply_xbps_sync(source: &Source, plan: &CatalogSyncPlan) -> Result<(), 
             } else {
                 Some(entry.description.clone())
             },
+            group_name: Some(identity.group_name.clone()),
+            group_summary: identity.group_summary.clone(),
+            canonical_id: identity.canonical_id.clone(),
+            edition: identity.edition.clone(),
+            release_line: identity.release_line.clone(),
+            auto_allowed: identity.auto_allowed,
+            group_registry_version: identity.registry_version,
             aliases_json: "[]".to_owned(),
             icon_digest: None,
             artifact_pin: entry.sha256.clone(),
@@ -956,14 +1030,22 @@ async fn apply_slackware_sync(source: &Source, plan: &CatalogSyncPlan) -> Result
             "source_revision": plan.source_revision,
         })
         .to_string();
-        let app_key = tuple_hash(&[
-            "single-v1",
+        let identity = crate::services::catalog_identity::classify(
+            &source.endpoint_key,
             &plan.source_key,
+            "slackware",
             "slackware",
             &entry.name,
             &entry.arch,
             &target.id,
-        ]);
+            &entry.name,
+            if entry.description.is_empty() {
+                None
+            } else {
+                Some(entry.description.as_str())
+            },
+        );
+        let app_key = identity.app_key.clone();
         let offer_key = tuple_hash(&[
             "offer-v1",
             &plan.source_key,
@@ -992,6 +1074,13 @@ async fn apply_slackware_sync(source: &Source, plan: &CatalogSyncPlan) -> Result
             } else {
                 Some(entry.description.clone())
             },
+            group_name: Some(identity.group_name.clone()),
+            group_summary: identity.group_summary.clone(),
+            canonical_id: identity.canonical_id.clone(),
+            edition: identity.edition.clone(),
+            release_line: identity.release_line.clone(),
+            auto_allowed: identity.auto_allowed,
+            group_registry_version: identity.registry_version,
             aliases_json: "[]".to_owned(),
             icon_digest: None,
             artifact_pin: entry.md5.clone(),
@@ -1070,7 +1159,18 @@ async fn apply_aur_sync(source: &Source, plan: &CatalogSyncPlan) -> Result<(), F
             "source_revision": plan.source_revision,
         })
         .to_string();
-        let app_key = tuple_hash(&["single-v1", &plan.source_key, "aur", &entry.pkgbase, "x86_64"]);
+        let identity = crate::services::catalog_identity::classify(
+            &source.endpoint_key,
+            &plan.source_key,
+            "aur",
+            "arch",
+            &entry.pkgbase,
+            "x86_64",
+            "aur",
+            &entry.pkgbase,
+            Some(entry.status.as_str()),
+        );
+        let app_key = identity.app_key.clone();
         let offer_key = tuple_hash(&[
             "offer-v1",
             &plan.source_key,
@@ -1096,6 +1196,13 @@ async fn apply_aur_sync(source: &Source, plan: &CatalogSyncPlan) -> Result<(), F
             } else {
                 Some(format!("{} · {}", entry.maintainer, entry.status))
             },
+            group_name: Some(identity.group_name.clone()),
+            group_summary: identity.group_summary.clone(),
+            canonical_id: identity.canonical_id.clone(),
+            edition: identity.edition.clone(),
+            release_line: identity.release_line.clone(),
+            auto_allowed: identity.auto_allowed,
+            group_registry_version: identity.registry_version,
             aliases_json: "[]".to_owned(),
             icon_digest: None,
             artifact_pin: entry.snapshot_sha256.clone(),
@@ -1187,14 +1294,22 @@ async fn apply_apt_sync(source: &Source, plan: &CatalogSyncPlan) -> Result<(), F
             "source_revision": plan.source_revision,
         })
         .to_string();
-        let app_key = tuple_hash(&[
-            "single-v1",
+        let identity = crate::services::catalog_identity::classify(
+            &source.endpoint_key,
             &plan.source_key,
+            "apt",
             &definition.profile,
             &entry.package,
             &entry.architecture,
             &definition.suite,
-        ]);
+            &entry.package,
+            if entry.summary.is_empty() {
+                None
+            } else {
+                Some(entry.summary.as_str())
+            },
+        );
+        let app_key = identity.app_key.clone();
         let offer_key = tuple_hash(&[
             "offer-v1",
             &plan.source_key,
@@ -1222,6 +1337,13 @@ async fn apply_apt_sync(source: &Source, plan: &CatalogSyncPlan) -> Result<(), F
             } else {
                 Some(entry.summary.clone())
             },
+            group_name: Some(identity.group_name.clone()),
+            group_summary: identity.group_summary.clone(),
+            canonical_id: identity.canonical_id.clone(),
+            edition: identity.edition.clone(),
+            release_line: identity.release_line.clone(),
+            auto_allowed: identity.auto_allowed,
+            group_registry_version: identity.registry_version,
             aliases_json: "[]".to_owned(),
             icon_digest: None,
             artifact_pin: entry.sha256.clone(),
@@ -1729,6 +1851,441 @@ pub async fn prepare_offer(
 
 fn db_failure(error: laravel::Error) -> SourceFailure {
     SourceFailure::new("database", error.to_string())
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct CatalogQuery {
+    pub q: Option<String>,
+    pub source_key: Option<String>,
+    pub page: Option<u64>,
+    pub show_sources: Option<bool>,
+    pub catalog_revision: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogFilters {
+    pub q: Option<String>,
+    pub source_key: Option<String>,
+    pub show_sources: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstalledRef {
+    pub installation_key: String,
+    pub version: String,
+    pub provider: String,
+    pub revision: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogOffer {
+    pub offer_key: String,
+    pub generation: String,
+    pub source_key: String,
+    pub source_revision: i64,
+    pub source_label: String,
+    pub provider: String,
+    pub profile: String,
+    pub version: String,
+    pub arch: String,
+    pub channel: String,
+    pub download_bytes: Option<u64>,
+    pub trust: String,
+    pub can_install: bool,
+    pub reason_code: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogGroup {
+    pub app_key: String,
+    pub name: String,
+    pub summary: Option<String>,
+    pub icon_url: Option<String>,
+    pub offer_count: u64,
+    pub source_count: u64,
+    pub installed: Vec<InstalledRef>,
+    pub can_auto_install: bool,
+    pub offers: Option<Vec<CatalogOffer>>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceFilter {
+    pub source_key: String,
+    pub label: String,
+    pub kind: String,
+    pub profile: String,
+    pub offer_count: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogPage {
+    pub groups: Vec<CatalogGroup>,
+    pub filters: CatalogFilters,
+    pub source_filters: Vec<SourceFilter>,
+    pub catalog_revision: i64,
+    pub total: u64,
+    pub page: u64,
+    pub per_page: u64,
+    pub has_next: bool,
+    pub notice: Option<String>,
+}
+
+struct GroupRow {
+    app_key: String,
+    group_name: String,
+    group_summary: Option<String>,
+    offer_count: u64,
+    source_count: u64,
+    grouped: bool,
+    auto_allowed: bool,
+}
+
+pub async fn visible_groups(query: CatalogQuery) -> Result<CatalogPage, laravel::Error> {
+    ensure_identity_version().await?;
+    let revision = current_catalog_revision().await?;
+    let mut page = query.page.unwrap_or(1).max(1);
+    let mut notice = None;
+    if let Some(expected) = query.catalog_revision
+        && expected != revision
+    {
+        page = 1;
+        notice = Some("The catalog changed; showing page 1.".to_owned());
+    }
+    let q = query
+        .q
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| value.chars().take(128).collect::<String>());
+    let source_key = query
+        .source_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned);
+    let per_page = 30_u64;
+    let total = count_groups(q.as_deref(), source_key.as_deref()).await?;
+    let rows = group_rows(q.as_deref(), source_key.as_deref(), page, per_page).await?;
+    let app_keys: Vec<String> = rows.iter().map(|row| row.app_key.clone()).collect();
+    let installed = installed_by_app(&app_keys).await?;
+    let show_sources = query.show_sources.unwrap_or(false);
+    let mut offers = if show_sources {
+        offers_by_app(&app_keys, source_key.as_deref()).await?
+    } else {
+        std::collections::BTreeMap::new()
+    };
+    let groups = rows
+        .into_iter()
+        .map(|row| {
+            let installed_rows = installed.get(&row.app_key).cloned().unwrap_or_default();
+            let group_offers = offers.remove(&row.app_key);
+            CatalogGroup {
+                can_auto_install: row.grouped && row.auto_allowed && installed_rows.is_empty(),
+                app_key: row.app_key,
+                name: row.group_name,
+                summary: row.group_summary,
+                icon_url: None,
+                offer_count: row.offer_count,
+                source_count: row.source_count,
+                installed: installed_rows,
+                offers: group_offers,
+            }
+        })
+        .collect();
+    Ok(CatalogPage {
+        groups,
+        filters: CatalogFilters {
+            q,
+            source_key,
+            show_sources,
+        },
+        source_filters: source_filters().await?,
+        catalog_revision: revision,
+        total,
+        page,
+        per_page,
+        has_next: page.saturating_mul(per_page) < total,
+        notice,
+    })
+}
+
+async fn current_catalog_revision() -> Result<i64, laravel::Error> {
+    Ok(db::query!("SELECT revision FROM catalog_state WHERE id = 1")
+        .select()
+        .await?
+        .first()
+        .and_then(|row| row.try_get("revision").ok())
+        .unwrap_or(1))
+}
+
+async fn ensure_identity_version() -> Result<(), laravel::Error> {
+    let version: i64 = db::query!("SELECT identity_version FROM catalog_state WHERE id = 1")
+        .select()
+        .await?
+        .first()
+        .and_then(|row| row.try_get("identity_version").ok())
+        .unwrap_or(0);
+    if version < crate::services::catalog_identity::REGISTRY_VERSION {
+        rebuild_identity().await?;
+    }
+    Ok(())
+}
+
+async fn rebuild_identity() -> Result<(), laravel::Error> {
+    let mut last_id = 0_u64;
+    let mut changed = 0_u64;
+    loop {
+        let rows = db::query!(
+            "SELECT o.id, o.offer_key, o.app_key, o.provider, o.profile, o.native_id, o.arch, o.channel, \
+             o.display_name, o.summary, o.group_registry_version, s.endpoint_key, s.public_key AS source_key \
+             FROM offers o JOIN sources s ON s.id = o.source_id WHERE o.id > {last_id} ORDER BY o.id ASC LIMIT 500"
+        )
+        .select()
+        .await?;
+        if rows.is_empty() {
+            break;
+        }
+        for row in &rows {
+            let id: u64 = row.try_get("id")?;
+            last_id = id;
+            let current_version: i64 = row.try_get("group_registry_version").unwrap_or(0);
+            let identity = crate::services::catalog_identity::classify(
+                &row.try_get::<String>("endpoint_key")?,
+                &row.try_get::<String>("source_key")?,
+                &row.try_get::<String>("provider")?,
+                &row.try_get::<String>("profile")?,
+                &row.try_get::<String>("native_id")?,
+                &row.try_get::<String>("arch")?,
+                &row.try_get::<String>("channel")?,
+                &row.try_get::<String>("display_name")?,
+                row.try_get::<Option<String>>("summary")?.as_deref(),
+            );
+            let current_app_key: String = row.try_get("app_key")?;
+            if current_version == identity.registry_version && current_app_key == identity.app_key {
+                continue;
+            }
+            let app_key = identity.app_key;
+            let group_name = Some(identity.group_name);
+            let group_summary = identity.group_summary;
+            let canonical_id = identity.canonical_id;
+            let edition = identity.edition;
+            let release_line = identity.release_line;
+            let auto_allowed = identity.auto_allowed;
+            let registry_version = identity.registry_version;
+            db::query!(
+                "UPDATE offers SET app_key = {app_key}, group_name = {group_name}, group_summary = {group_summary}, \
+                 canonical_id = {canonical_id}, edition = {edition}, release_line = {release_line}, \
+                 auto_allowed = {auto_allowed}, group_registry_version = {registry_version} WHERE id = {id}"
+            )
+            .update()
+            .await?;
+            changed += 1;
+        }
+    }
+    let version = crate::services::catalog_identity::REGISTRY_VERSION;
+    if changed > 0 {
+        db::query!(
+            "UPDATE catalog_state SET identity_version = {version}, revision = revision + 1, updated_at = CURRENT_TIMESTAMP WHERE id = 1"
+        )
+        .update()
+        .await?;
+    } else {
+        db::query!("UPDATE catalog_state SET identity_version = {version} WHERE id = 1")
+            .update()
+            .await?;
+    }
+    Ok(())
+}
+
+async fn count_groups(q: Option<&str>, source_key: Option<&str>) -> Result<u64, laravel::Error> {
+    let rows = db::query!(
+        "SELECT COUNT(DISTINCT o.app_key) AS total FROM offers o JOIN sources s ON s.id = o.source_id \
+         WHERE s.enabled = TRUE AND s.retired_at IS NULL AND o.generation = s.active_generation \
+         AND o.provider <> 'aur' \
+         AND ({source_key} IS NULL OR s.public_key = {source_key}) \
+         AND ({q} IS NULL OR instr(lower(COALESCE(o.group_name, o.display_name)), lower({q})) > 0 \
+              OR instr(lower(o.display_name), lower({q})) > 0 OR instr(lower(o.native_id), lower({q})) > 0)"
+    )
+    .select()
+    .await?;
+    Ok(rows
+        .first()
+        .and_then(|row| row.try_get::<i64>("total").ok())
+        .unwrap_or(0)
+        .max(0) as u64)
+}
+
+async fn group_rows(
+    q: Option<&str>,
+    source_key: Option<&str>,
+    page: u64,
+    per_page: u64,
+) -> Result<Vec<GroupRow>, laravel::Error> {
+    let offset = page.saturating_sub(1).saturating_mul(per_page);
+    let rows = db::query!(
+        "WITH active AS ( \
+           SELECT o.app_key, COALESCE(o.group_name, o.display_name) AS group_name, \
+                  COALESCE(o.group_summary, o.summary) AS group_summary, o.offer_key, \
+                  o.canonical_id, o.auto_allowed, s.public_key AS source_key \
+           FROM offers o JOIN sources s ON s.id = o.source_id \
+           WHERE s.enabled = TRUE AND s.retired_at IS NULL AND o.generation = s.active_generation \
+           AND o.provider <> 'aur' \
+           AND ({source_key} IS NULL OR s.public_key = {source_key}) \
+           AND ({q} IS NULL OR instr(lower(COALESCE(o.group_name, o.display_name)), lower({q})) > 0 \
+                OR instr(lower(o.display_name), lower({q})) > 0 OR instr(lower(o.native_id), lower({q})) > 0) \
+         ), ranked AS ( \
+           SELECT app_key, group_name, group_summary, \
+                  COUNT(*) OVER (PARTITION BY app_key) AS offer_count, \
+                  MAX(CASE WHEN canonical_id IS NOT NULL THEN 1 ELSE 0 END) OVER (PARTITION BY app_key) AS grouped, \
+                  MAX(CASE WHEN auto_allowed THEN 1 ELSE 0 END) OVER (PARTITION BY app_key) AS auto_allowed, \
+                  ROW_NUMBER() OVER (PARTITION BY app_key ORDER BY group_name, offer_key) AS rn \
+           FROM active \
+         ), source_counts AS ( \
+           SELECT app_key, COUNT(DISTINCT source_key) AS source_count FROM active GROUP BY app_key \
+         ) \
+         SELECT ranked.app_key, ranked.group_name, ranked.group_summary, ranked.offer_count, \
+                source_counts.source_count, ranked.grouped, ranked.auto_allowed \
+         FROM ranked JOIN source_counts ON source_counts.app_key = ranked.app_key \
+         WHERE ranked.rn = 1 ORDER BY ranked.group_name COLLATE NOCASE ASC, ranked.app_key ASC \
+         LIMIT {per_page} OFFSET {offset}"
+    )
+    .select()
+    .await?;
+    rows.iter()
+        .map(|row| {
+            Ok(GroupRow {
+                app_key: row.try_get("app_key")?,
+                group_name: row.try_get("group_name")?,
+                group_summary: row.try_get("group_summary")?,
+                offer_count: row.try_get::<i64>("offer_count")?.max(0) as u64,
+                source_count: row.try_get::<i64>("source_count")?.max(0) as u64,
+                grouped: row.try_get::<i64>("grouped")? > 0,
+                auto_allowed: row.try_get::<i64>("auto_allowed")? > 0,
+            })
+        })
+        .collect()
+}
+
+async fn installed_by_app(
+    app_keys: &[String],
+) -> Result<std::collections::BTreeMap<String, Vec<InstalledRef>>, laravel::Error> {
+    let mut map = std::collections::BTreeMap::new();
+    if app_keys.is_empty() {
+        return Ok(map);
+    }
+    let rows = Installation::query()
+        .filter(Installation::state.eq("installed"))
+        .filter(Installation::app_key.is_in(app_keys.to_vec()))
+        .get()
+        .await?;
+    for row in rows {
+        map.entry(row.app_key).or_insert_with(Vec::new).push(InstalledRef {
+            installation_key: row.public_key,
+            version: row.version,
+            provider: row.provider,
+            revision: row.revision,
+        });
+    }
+    Ok(map)
+}
+
+async fn offers_by_app(
+    app_keys: &[String],
+    source_key: Option<&str>,
+) -> Result<std::collections::BTreeMap<String, Vec<CatalogOffer>>, laravel::Error> {
+    let mut map = std::collections::BTreeMap::new();
+    if app_keys.is_empty() {
+        return Ok(map);
+    }
+    let sources = Source::query()
+        .filter(Source::retired_at.is_null())
+        .get()
+        .await?
+        .into_iter()
+        .map(|source| (source.id, source))
+        .collect::<std::collections::HashMap<_, _>>();
+    let rows = Offer::query()
+        .filter(Offer::app_key.is_in(app_keys.to_vec()))
+        .order_by(Offer::source_id.asc())
+        .order_by(Offer::version.asc())
+        .order_by(Offer::offer_key.asc())
+        .get()
+        .await?;
+    for offer in rows {
+        let Some(source) = sources.get(&offer.source_id) else {
+            continue;
+        };
+        if !source.enabled || source.active_generation.as_deref() != Some(offer.generation.as_str()) {
+            continue;
+        }
+        if let Some(filter) = source_key
+            && filter != source.public_key
+        {
+            continue;
+        }
+        let metadata: Value = serde_json::from_str(&offer.metadata_json).unwrap_or_default();
+        let trust = metadata
+            .get("trust")
+            .and_then(|value| value.as_str())
+            .unwrap_or(source.trust.as_str())
+            .to_owned();
+        map.entry(offer.app_key.clone())
+            .or_insert_with(Vec::new)
+            .push(CatalogOffer {
+                offer_key: offer.offer_key,
+                generation: offer.generation,
+                source_key: source.public_key.clone(),
+                source_revision: source.revision,
+                source_label: source.label.clone(),
+                provider: offer.provider,
+                profile: offer.profile,
+                version: offer.version,
+                arch: offer.arch,
+                channel: offer.channel,
+                download_bytes: offer.download_bytes,
+                trust,
+                can_install: true,
+                reason_code: None,
+            });
+    }
+    for offers in map.values_mut() {
+        offers.sort_by(|left, right| {
+            left.source_label
+                .cmp(&right.source_label)
+                .then_with(|| left.version.cmp(&right.version))
+                .then_with(|| left.offer_key.cmp(&right.offer_key))
+        });
+    }
+    Ok(map)
+}
+
+async fn source_filters() -> Result<Vec<SourceFilter>, laravel::Error> {
+    let rows = db::query!(
+        "SELECT s.public_key AS source_key, s.label, s.kind, s.profile, COUNT(o.id) AS offer_count \
+         FROM sources s LEFT JOIN offers o ON o.source_id = s.id AND o.generation = s.active_generation \
+         AND o.provider <> 'aur' \
+         WHERE s.enabled = TRUE AND s.retired_at IS NULL \
+         GROUP BY s.id ORDER BY s.label ASC, s.public_key ASC"
+    )
+    .select()
+    .await?;
+    rows.iter()
+        .map(|row| {
+            Ok(SourceFilter {
+                source_key: row.try_get("source_key")?,
+                label: row.try_get("label")?,
+                kind: row.try_get("kind")?,
+                profile: row.try_get("profile")?,
+                offer_count: row.try_get::<i64>("offer_count")?.max(0) as u64,
+            })
+        })
+        .collect()
 }
 
 pub async fn visible_offers(page: u64, per_page: u64) -> Result<Vec<OfferRow>, laravel::Error> {

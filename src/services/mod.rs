@@ -1,4 +1,5 @@
 pub mod catalog;
+pub mod catalog_identity;
 pub mod directory;
 pub mod installations;
 pub mod intake;

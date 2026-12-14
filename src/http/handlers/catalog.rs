@@ -1,5 +1,5 @@
-use laravel::db;
 use laravel::inertia::{self, Page, props};
+use laravel::prelude::*;
 use serde::Serialize;
 
 #[cfg(feature = "flatpak")]
@@ -33,20 +33,37 @@ pub struct FlatpakSourceStatus {
     pub stale: bool,
 }
 
-pub async fn index() -> laravel::Result<Page> {
-    let offers = catalog::visible_offers(1, 50).await?;
-    let revision: i64 = db::query!("SELECT revision FROM catalog_state WHERE id = 1")
-        .select()
-        .await?
-        .first()
-        .and_then(|row| row.try_get("revision").ok())
-        .unwrap_or(1);
+#[laravel::query]
+pub struct CatalogQueryInput {
+    pub q: Option<String>,
+    pub source_key: Option<String>,
+    pub page: Option<u64>,
+    pub show_sources: Option<String>,
+    pub catalog_revision: Option<i64>,
+}
+
+pub async fn index(Query(query): Query<CatalogQueryInput>) -> laravel::Result<Page> {
+    let page = catalog::visible_groups(catalog::CatalogQuery {
+        q: query.q,
+        source_key: query.source_key,
+        page: query.page,
+        show_sources: Some(matches!(query.show_sources.as_deref(), Some("1" | "true" | "on"))),
+        catalog_revision: query.catalog_revision,
+    })
+    .await?;
     let (flatpak_offers, flatpak_status) = flatpak_offers().await;
     Ok(inertia::render(
         "Catalog/Index",
         props! {
-            offers,
-            catalogRevision => revision,
+            groups => page.groups,
+            filters => page.filters,
+            sourceFilters => page.source_filters,
+            catalogRevision => page.catalog_revision,
+            total => page.total,
+            page => page.page,
+            perPage => page.per_page,
+            hasNext => page.has_next,
+            notice => page.notice,
             flatpakOffers => flatpak_offers,
             flatpakStatus => flatpak_status
         },

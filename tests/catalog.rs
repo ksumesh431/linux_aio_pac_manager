@@ -51,13 +51,13 @@ async fn a_visible_offer_renders_and_starts_an_exact_install_plan(app: Applicati
         .create()
         .await?;
 
-    app.get("/")
+    app.get("/?show_sources=1")
         .await
         .assert_ok()
         .assert_inertia()
         .component("Catalog/Index")
-        .equals("offers.0.name", "Clock")
-        .equals("offers.0.provider", "appimage")
+        .equals("groups.0.name", "Clock")
+        .equals("groups.0.offers.0.provider", "appimage")
         .has("catalogRevision");
 
     let response = app

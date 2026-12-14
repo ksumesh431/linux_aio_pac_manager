@@ -95,6 +95,8 @@ Data: a private application home is created and kept on removal
 - Before S21 only explicit selection is actionable. After S21 **Install** starts the best-source plan; clicking **Install from [source]** always pins the exact offer. Never replace a failed manual choice. A current installation changes the primary action to Open; **Other sources** still permits an explicit separate copy in a different slot.
 - While measuring show **Comparing available sources…**. The review states the chosen source and why, including “already downloaded”, “lowest estimated download time”, “using recent measurements”, “no reliable comparison—choose a source” or “offline”. Do not present an invented speed.
 
+**S19 implementation.** Discover shows one row per reviewed group with a source count and offer count, a source filter, a simple name/native-id query and pagination. **Show sources** expands inline exact offers; **Hide sources** collapses them without losing the query or page. Each expanded offer has its own **Install from [source]** form carrying the exact offer key, generation and source revision. Offer rows are draggable in-app; dropping one posts the same exact plan. An installed group shows its version and a link to the installed copy while other source actions remain available. Before S21 the grouped badge is informational only; there is no automatic install.
+
 ## Accessibility and visual validation
 
 - Native controls and landmarks first. Use real button/link/checkbox semantics, visible labels, `aria-expanded` on disclosure, `aria-busy` on updates and correctly labeled progress. Decorative icons have empty alternatives; informative ones have equivalent text. Do not repeat the same app name in screen-reader output.

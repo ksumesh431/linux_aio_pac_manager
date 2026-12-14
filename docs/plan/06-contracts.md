@@ -102,7 +102,7 @@ RepositoryRow = {
 
 | Page | Props beyond shared `name`, `status`, `errors` and `manager` |
 |---|---|
-| `Catalog/Index` | `filters`, `results` page, `sourceFilters`, `catalogStatus`. When collapsed, omit bulky source details, but retain the count and a single explicit choice where needed before S21. |
+| `Catalog/Index` | `groups` page, `filters` (`q`, `sourceKey`, `showSources`), `sourceFilters`, `catalogRevision`, `total`, `page`, `perPage`, `hasNext`, optional `notice`, `catalogStatus`. When collapsed, omit bulky offer details but retain the source count and one explicit exact action when expanded. |
 | `Installed/Index` | `installations` page, `filters`, optional `externalSummary`. Relative/abbreviated location labels; reveal via key. |
 | `Activity/Index` | `operations` page, `filter`; group multiple intake items by batch without claiming atomic batch success. |
 | `Activity/Show` | `operation`, `choices[]`, `review?`, `eventPage`, `result?`. Include choices only while awaiting a choice, actionable review only for its live revision. |
@@ -150,6 +150,8 @@ Removal review replaces download information with exact identity, retained data 
 **Provider additions use these same resources.** S07.a reports the detected family and availability even when install is disabled. S17.a adds the native revision and libc to the guest review; S17.b adds release, build tag, script names and prerequisite status. Keep operation choices opaque. The server resolves each entry again at confirmation.
 
 After S24, project Snap scope, publisher, revision, confinement, permissions and retention summary as display fields. Require `system_snap` on both system install and removal reviews; the server checks Q11 capability and the current instance separately. Only native intake can pair an [assertion](15-snap.md#local-intake). No client-supplied daemon action, change ID, assertion bytes, local path, privilege token or system-scope switch. S26 rejects automatic selection of any Snap offer even on direct requests.
+
+For Phase 2 see [typed update requests and projections](16-updates.md#request-and-review-shapes) and [advisory refresh](17-advisories.md#feed-and-provenance). The [CLI](18-cli.md#execution-and-locks) has a local native entry point, so it needs no changes to the web/API trust boundary or CSRF policy.
 
 ## Native bridge
 

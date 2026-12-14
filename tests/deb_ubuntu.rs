@@ -638,3 +638,69 @@ async fn the_two_fixture_keys_cannot_authenticate_each_other(_app: Application) 
     );
     Ok(())
 }
+
+#[ignore = "lab: needs network and the APT fixtures"]
+#[laravel::test]
+async fn debian_and_ubuntu_fixture_offers_group_into_one_desktop_app(_app: Application) -> laravel::Result<()> {
+    let debian_key = std::fs::read_to_string(
+        std::env::var("AIO_S13_DEBIAN_KEY").unwrap_or_else(|_| "/tmp/aio-s13/debian-branch-public.asc".to_owned()),
+    )
+    .expect("the Debian fixture branch key exists");
+    let ubuntu_key = std::fs::read_to_string(
+        std::env::var("AIO_S13_UBUNTU_KEY").unwrap_or_else(|_| "/tmp/aio-s13/ubuntu/ubuntu-public.asc".to_owned()),
+    )
+    .expect("the Ubuntu fixture key exists");
+    add_source(apt_definition(
+        "debian",
+        "Debian fixture",
+        DEBIAN_BASE,
+        "trixie",
+        debian_key,
+        "fixture",
+    ))
+    .await;
+    add_source(apt_definition(
+        "ubuntu",
+        "Ubuntu fixture",
+        UBUNTU_BASE,
+        "noble",
+        ubuntu_key,
+        "ubuntu-fixture",
+    ))
+    .await;
+    let debian_source = Source::query()
+        .filter(Source::profile.eq("debian"))
+        .first()
+        .await?
+        .expect("the Debian source row exists");
+    let ubuntu_source = Source::query()
+        .filter(Source::profile.eq("ubuntu"))
+        .first()
+        .await?
+        .expect("the Ubuntu source row exists");
+    sync(&debian_source).await;
+    sync(&ubuntu_source).await;
+
+    let page = app::services::catalog::visible_groups(app::services::catalog::CatalogQuery {
+        show_sources: Some(true),
+        ..app::services::catalog::CatalogQuery::default()
+    })
+    .await?;
+    let group = page
+        .groups
+        .iter()
+        .find(|group| group.name == "Desk Clock" && group.source_count == 2)
+        .expect("the reviewed Debian/Ubuntu pair is one group");
+    assert_eq!(group.offer_count, 2);
+    let offers = group.offers.as_ref().expect("expanded source rows");
+    assert!(offers.iter().any(|offer| offer.source_label == "Debian fixture"));
+    assert!(offers.iter().any(|offer| offer.source_label == "Ubuntu fixture"));
+    assert_eq!(
+        page.source_filters
+            .iter()
+            .filter(|source| source.profile == "debian" || source.profile == "ubuntu")
+            .count(),
+        2
+    );
+    Ok(())
+}
