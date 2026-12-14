@@ -21,10 +21,12 @@ const DEBIAN_PROFILE_JSON: &str = include_str!("../../../resources/guest-profile
 const UBUNTU_APT_PROFILE_JSON: &str = include_str!("../../../resources/guest-profiles/ubuntu-noble-apt-test.json");
 const FEDORA_PROFILE_JSON: &str = include_str!("../../../resources/guest-profiles/fedora-43-rpm-test.json");
 const ARCH_PROFILE_JSON: &str = include_str!("../../../resources/guest-profiles/arch-rolling-pacman-test.json");
+const ALPINE_PROFILE_JSON: &str = include_str!("../../../resources/guest-profiles/alpine-322-apk-test.json");
 pub const PROFILE_DEBIAN: &str = "debian-trixie-apt-test";
 pub const PROFILE_UBUNTU_APT: &str = "ubuntu-noble-apt-test";
 pub const PROFILE_FEDORA: &str = "fedora-43-rpm-test";
 pub const PROFILE_ARCH: &str = "arch-rolling-pacman-test";
+pub const PROFILE_ALPINE: &str = "alpine-322-apk-test";
 const LABEL_PREFIX: &str = "io.aiopac";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -70,6 +72,8 @@ static FEDORA_PROFILE: LazyLock<GuestProfile> =
     LazyLock::new(|| serde_json::from_str(FEDORA_PROFILE_JSON).expect("the pinned Fedora guest profile is valid JSON"));
 static ARCH_PROFILE: LazyLock<GuestProfile> =
     LazyLock::new(|| serde_json::from_str(ARCH_PROFILE_JSON).expect("the pinned Arch guest profile is valid JSON"));
+static ALPINE_PROFILE: LazyLock<GuestProfile> =
+    LazyLock::new(|| serde_json::from_str(ALPINE_PROFILE_JSON).expect("the pinned Alpine guest profile is valid JSON"));
 
 pub fn profile() -> &'static GuestProfile {
     &UBUNTU_PROFILE
@@ -87,6 +91,11 @@ pub fn fedora_profile() -> &'static GuestProfile {
 #[must_use]
 pub fn arch_profile() -> &'static GuestProfile {
     &ARCH_PROFILE
+}
+
+#[must_use]
+pub fn alpine_profile() -> &'static GuestProfile {
+    &ALPINE_PROFILE
 }
 
 /// The two profiles that publish an APT package database, in stable order.
@@ -109,6 +118,7 @@ pub fn profile_by_id(id: &str) -> Option<&'static GuestProfile> {
         &*UBUNTU_APT_PROFILE,
         &*FEDORA_PROFILE,
         &*ARCH_PROFILE,
+        &*ALPINE_PROFILE,
     ]
     .into_iter()
     .find(|profile| profile.id == id)
@@ -122,6 +132,7 @@ pub fn profile_by_digest(digest: &str) -> Option<&'static GuestProfile> {
         &*UBUNTU_APT_PROFILE,
         &*FEDORA_PROFILE,
         &*ARCH_PROFILE,
+        &*ALPINE_PROFILE,
     ]
     .into_iter()
     .find(|profile| profile_digest_for(profile) == digest)
@@ -137,6 +148,8 @@ pub fn profile_manifest(profile: &GuestProfile) -> &'static str {
         FEDORA_PROFILE_JSON
     } else if profile.id == ARCH_PROFILE.id {
         ARCH_PROFILE_JSON
+    } else if profile.id == ALPINE_PROFILE.id {
+        ALPINE_PROFILE_JSON
     } else {
         PROFILE_JSON
     }

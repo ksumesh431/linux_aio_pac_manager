@@ -30,6 +30,7 @@ pub enum RunnerAction {
 pub enum Program {
     Podman,
     Gpgv,
+    Openssl,
 }
 
 impl Program {
@@ -48,6 +49,13 @@ impl Program {
                     return PathBuf::from(path);
                 }
                 PathBuf::from("gpgv")
+            }
+            Self::Openssl => {
+                #[cfg(debug_assertions)]
+                if let Some(path) = std::env::var_os("AIO_GUEST_OPENSSL") {
+                    return PathBuf::from(path);
+                }
+                PathBuf::from("openssl")
             }
         }
     }

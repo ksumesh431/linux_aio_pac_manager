@@ -21,7 +21,7 @@ members = ["crates/laravel-rust-tauri"]
 base64 = "0.22"
 bzip2 = "0.5"
 ed25519-dalek = "2"
-flate2 = "1"
+flate2 = { version = "1", features = ["zlib-rs"] }
 getrandom = "0.3"
 laravel-rust = { version = "0.3", default-features = false, features = ["database-sqlite", "inertia", "minijinja"] }
 laravel-rust-tauri = { path = "crates/laravel-rust-tauri", features = ["database-sqlite"] }
@@ -31,6 +31,7 @@ rusqlite = { version = "0.43", default-features = false }
 rustix = { version = "1.1", features = ["fs", "process"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha1 = "0.11"
 sha2 = "0.11"
 tar = "0.4"
 tauri = "2"

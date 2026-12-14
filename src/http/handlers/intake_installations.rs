@@ -31,6 +31,7 @@ pub async fn store(
         "deb" => "deb",
         "rpm" => "dnf",
         "pacman" => "pacman",
+        "apk" => "apk",
         "aur" => "aur",
         _ => return Ok(Redirect::back().with("status", "This file has no available installer.")),
     };

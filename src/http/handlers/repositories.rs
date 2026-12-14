@@ -77,7 +77,7 @@ impl SourceInput {
             verification: VerificationInput {
                 scheme: if self.kind == "aur" {
                     "recipe"
-                } else if self.kind == "apt" || self.kind == "dnf" || self.kind == "pacman" {
+                } else if self.kind == "apt" || self.kind == "dnf" || self.kind == "pacman" || self.kind == "apk" {
                     match self.scheme.as_deref() {
                         Some("pinned") => "pinned",
                         _ => "profile",

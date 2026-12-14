@@ -307,6 +307,7 @@ async fn a_reviewed_aur_recipe_builds_installs_launches_and_removes(_app: larave
                 deb: None,
                 dnf: None,
                 pacman: None,
+                apk: None,
                 recipe: None,
             })
             .await

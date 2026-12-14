@@ -40,6 +40,7 @@ function ActivityShow({ operation }: Props) {
         review?.deb?.effects ??
         review?.dnf?.effects ??
         review?.pacman?.effects ??
+        review?.apk?.effects ??
         review?.recipe?.effects ??
         review?.removal?.effects ??
         review?.check?.effects ??
@@ -53,6 +54,7 @@ function ActivityShow({ operation }: Props) {
         review?.deb?.warnings ??
         review?.dnf?.warnings ??
         review?.pacman?.warnings ??
+        review?.apk?.warnings ??
         review?.recipe?.warnings ??
         review?.removal?.warnings ??
         review?.check?.warnings ??
@@ -584,6 +586,60 @@ function ActivityShow({ operation }: Props) {
                     </section>
                 )}
 
+                {operation.apk && (
+                    <section className="mb-6 rounded-xl border border-[#e3e3e0] bg-white p-5 dark:border-[#2a2a27] dark:bg-[#161615]">
+                        <h2 className="text-base font-medium">Alpine apk details</h2>
+                        <dl className="mt-3 grid grid-cols-[9rem_1fr] gap-y-1 text-sm">
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">Package</dt>
+                            <dd className="break-all font-mono text-xs">{operation.apk.packageName}</dd>
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">Profile</dt>
+                            <dd className="font-mono text-xs">{operation.apk.profile}</dd>
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">Target</dt>
+                            <dd className="break-all font-mono text-xs">{operation.apk.targetId}</dd>
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">Pinned revision</dt>
+                            <dd className="break-all font-mono text-xs">{operation.apk.targetRevision}</dd>
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">Index</dt>
+                            <dd className="break-all font-mono text-xs">
+                                {operation.apk.snapshot} · {operation.apk.snapshotDigest.slice(0, 19)}…
+                            </dd>
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">Trust</dt>
+                            <dd>
+                                {operation.apk.trust === 'signed_repository'
+                                    ? 'Signed Alpine index and package RSA signature checked'
+                                    : 'Local input (origin not verified)'}
+                            </dd>
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">Requirements</dt>
+                            <dd className="break-all font-mono text-xs">
+                                {operation.apk.declaredDependencies.length > 0
+                                    ? operation.apk.declaredDependencies.join(', ')
+                                    : 'none'}
+                            </dd>
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">Approved transaction</dt>
+                            <dd className="break-all font-mono text-xs">
+                                {operation.apk.resolved.length > 0
+                                    ? operation.apk.resolved
+                                          .map((target) => `${target.name}-${target.version}`)
+                                          .join(', ')
+                                    : 'none'}
+                            </dd>
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">Entry</dt>
+                            <dd className="break-all font-mono text-xs">{operation.apk.executable.join(' ')}</dd>
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">Artifact</dt>
+                            <dd className="break-all font-mono text-xs">{operation.apk.sourceSha256}</dd>
+                            <dt className="text-[#706f6c] dark:text-[#a1a09a]">Runtime</dt>
+                            <dd className="break-all font-mono text-xs">
+                                {operation.apk.runtimeReference} @ {operation.apk.runtimeDigest.slice(0, 19)}…
+                            </dd>
+                        </dl>
+                        {operation.apk.warnings.length > 0 && (
+                            <ul className="mt-3 list-inside list-disc text-xs text-[#7a2e1f] dark:text-[#f0b9a9]">
+                                {operation.apk.warnings.map((warning) => (
+                                    <li key={warning}>{warning}</li>
+                                ))}
+                            </ul>
+                        )}
+                    </section>
+                )}
                 {operation.deb && (
                     <section className="mb-6 rounded-xl border border-[#e3e3e0] bg-white p-5 dark:border-[#2a2a27] dark:bg-[#161615]">
                         <h2 className="text-base font-medium">Package details</h2>

@@ -141,6 +141,7 @@ async fn apply(
             deb: Some(plan.clone()),
             dnf: None,
             pacman: None,
+            apk: None,
             recipe: None,
         })
         .await

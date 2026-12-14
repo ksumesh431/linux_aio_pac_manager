@@ -131,6 +131,7 @@ async fn a_signed_debian_source_syncs_and_installs_an_exact_offer(_app: Applicat
         deb: Some(plan.clone()),
         dnf: None,
         pacman: None,
+        apk: None,
         recipe: None,
     };
     let provider = AppImageProvider::new(data.path(), applications.path());
@@ -177,6 +178,7 @@ async fn a_signed_debian_source_syncs_and_installs_an_exact_offer(_app: Applicat
         deb: None,
         dnf: None,
         pacman: None,
+        apk: None,
         recipe: None,
     };
     assert_eq!(

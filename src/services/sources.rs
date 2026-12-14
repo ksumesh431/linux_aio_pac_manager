@@ -207,8 +207,10 @@ pub const KIND_APT: &str = "apt";
 pub const KIND_DNF: &str = "dnf";
 pub const KIND_PACMAN: &str = "pacman";
 pub const KIND_AUR: &str = "aur";
+pub const KIND_APK: &str = "apk";
 pub const PROFILE_FEDORA: &str = "fedora";
 pub const PROFILE_ARCH: &str = "arch";
+pub const PROFILE_ALPINE: &str = "alpine";
 pub const TRUST_PACKAGE_SIGNED: &str = "package_signed";
 pub const PROFILE_DEBIAN: &str = "debian";
 pub const TRUST_SIGNED_SUITE: &str = "signed_suite";
@@ -540,6 +542,53 @@ fn normalize_pacman(definition: &SourceDefinition) -> Result<NormalizedSource, S
     })
 }
 
+fn normalize_apk(definition: &SourceDefinition) -> Result<NormalizedSource, SourceFailure> {
+    use crate::services::packages::apk;
+    let apk_definition = apk::ApkSource {
+        kind: definition.kind.clone(),
+        profile: definition.profile.clone(),
+        label: definition.label.clone(),
+        enabled: definition.enabled,
+        base_url: definition.base_url.clone(),
+        verification: apk::ApkVerification {
+            scheme: definition.verification.scheme.clone(),
+            key_id: definition.verification.key_id.clone(),
+            public_key: definition.verification.public_key.clone(),
+        },
+        options: apk::ApkOptions {
+            branch: definition.options.release.clone(),
+            component: definition.options.repo_id.clone(),
+            architectures: definition.options.architectures.clone(),
+        },
+    };
+    let normalized = apk::normalize(&apk_definition).map_err(|error| SourceFailure::new(error.code, error.message))?;
+    Ok(NormalizedSource {
+        kind: KIND_APK.to_owned(),
+        profile: PROFILE_ALPINE.to_owned(),
+        label: normalized.label.clone(),
+        base_url: normalized.base_url.clone(),
+        index_path: String::new(),
+        key_id: normalized.key_id.clone(),
+        public_key: normalized.public_key.clone(),
+        fingerprint: normalized.fingerprint.clone(),
+        endpoint_key: normalized.endpoint_key.clone(),
+        cache_key: normalized.cache_key.clone(),
+        config_json: normalized.config_json.clone(),
+        verification_json: normalized.verification_json.clone(),
+        trust: normalized.trust.clone(),
+        enabled: normalized.enabled,
+        suite: String::new(),
+        components: Vec::new(),
+        architectures: normalized.architectures.clone(),
+        deb822: String::new(),
+        key_path: normalized.key_path.clone(),
+        scheme: definition.verification.scheme.clone(),
+        release: normalized.branch.clone(),
+        repo_id: normalized.component.clone(),
+        repo_file: normalized.repositories.clone(),
+    })
+}
+
 fn normalize_aur(definition: &SourceDefinition) -> Result<NormalizedSource, SourceFailure> {
     use crate::services::packages::aur;
     let aur_definition = aur::AurSource {
@@ -598,6 +647,14 @@ fn endpoint_label_for(definition: &SourceDefinition) -> String {
             definition.options.repo_id,
             definition.options.architectures.first().cloned().unwrap_or_default()
         )
+    } else if definition.kind == KIND_APK {
+        format!(
+            "{}{}/{} [{}]",
+            definition.base_url.trim_end_matches('/'),
+            definition.options.release,
+            definition.options.repo_id,
+            definition.options.architectures.join(" ")
+        )
     } else if definition.kind == KIND_DNF {
         format!(
             "{}/{} {} [{}]",
@@ -628,6 +685,14 @@ fn normalized_endpoint_label(definition: &NormalizedSource) -> String {
             definition.base_url.trim_end_matches('/'),
             definition.repo_id,
             definition.architectures.first().cloned().unwrap_or_default()
+        )
+    } else if definition.kind == KIND_APK {
+        format!(
+            "{}{}/{} [{}]",
+            definition.base_url.trim_end_matches('/'),
+            definition.release,
+            definition.repo_id,
+            definition.architectures.join(" ")
         )
     } else if definition.kind == KIND_DNF {
         format!(
@@ -697,6 +762,31 @@ pub fn pacman_definition(definition: &NormalizedSource) -> crate::services::pack
     }
 }
 
+/// Rebuild the native apk view of a normalized source row.
+pub fn apk_definition(definition: &NormalizedSource) -> crate::services::packages::apk::NormalizedApkSource {
+    crate::services::packages::apk::NormalizedApkSource {
+        profile: definition.profile.clone(),
+        label: definition.label.clone(),
+        enabled: definition.enabled,
+        base_url: definition.base_url.clone(),
+        branch: definition.release.clone(),
+        component: definition.repo_id.clone(),
+        repo_id: definition.repo_id.clone(),
+        architectures: definition.architectures.clone(),
+        key_id: definition.key_id.clone(),
+        public_key: definition.public_key.clone(),
+        fingerprint: definition.fingerprint.clone(),
+        endpoint_key: definition.endpoint_key.clone(),
+        cache_key: definition.cache_key.clone(),
+        config_json: definition.config_json.clone(),
+        verification_json: definition.verification_json.clone(),
+        repositories: definition.repo_file.clone(),
+        key_path: definition.key_path.clone(),
+        trust: definition.trust.clone(),
+        metadata_trust: crate::services::packages::apk::METADATA_SIGNED.to_owned(),
+    }
+}
+
 /// Rebuild the native AUR view of a normalized source row.
 pub fn aur_definition(definition: &NormalizedSource) -> crate::services::packages::aur::NormalizedAurSource {
     crate::services::packages::aur::NormalizedAurSource {
@@ -740,6 +830,9 @@ pub fn normalize(definition: &SourceDefinition) -> Result<NormalizedSource, Sour
     }
     if definition.kind == KIND_AUR {
         return normalize_aur(definition);
+    }
+    if definition.kind == KIND_APK {
+        return normalize_apk(definition);
     }
     if definition.kind != KIND_PORTABLE || definition.profile != PROFILE_PORTABLE {
         return Err(SourceFailure::new(
@@ -957,6 +1050,11 @@ pub async fn plan_change(intent: &Intent) -> Result<SourceChangePlan, SourceFail
                             "This is a recipe source, not a binary repository. Every recipe requires manual review and an acknowledged disposable build."
                                 .to_owned(),
                         );
+                    } else if definition.kind == KIND_APK {
+                        warnings.push(
+                            "Alpine is musl-based; packages run only inside the pinned Alpine guest, never on the glibc host."
+                                .to_owned(),
+                        );
                     }
                     warnings
                 },
@@ -1015,6 +1113,11 @@ pub async fn plan_change(intent: &Intent) -> Result<SourceChangePlan, SourceFail
                     } else if definition.kind == KIND_AUR {
                         warnings.push(
                             "This is a recipe source, not a binary repository. Every recipe requires manual review and an acknowledged disposable build."
+                                .to_owned(),
+                        );
+                    } else if definition.kind == KIND_APK {
+                        warnings.push(
+                            "Alpine is musl-based; packages run only inside the pinned Alpine guest, never on the glibc host."
                                 .to_owned(),
                         );
                     }
@@ -1086,6 +1189,13 @@ pub async fn apply_change(plan: &SourceChangePlan) -> Result<(), Failure> {
             } else if definition.kind == KIND_AUR {
                 if definition.enabled {
                     crate::services::packages::aur::sync_index(&aur_definition(definition))
+                        .await
+                        .map_err(|error| Failure::Known(error.code.to_owned()))?;
+                }
+                None
+            } else if definition.kind == KIND_APK {
+                if definition.enabled {
+                    crate::services::packages::apk::verify_source(&apk_definition(definition))
                         .await
                         .map_err(|error| Failure::Known(error.code.to_owned()))?;
                 }
@@ -1189,6 +1299,13 @@ pub async fn apply_change(plan: &SourceChangePlan) -> Result<(), Failure> {
             } else if definition.kind == KIND_AUR {
                 if definition.enabled {
                     crate::services::packages::aur::sync_index(&aur_definition(definition))
+                        .await
+                        .map_err(|error| Failure::Known(error.code.to_owned()))?;
+                }
+                None
+            } else if definition.kind == KIND_APK {
+                if definition.enabled {
+                    crate::services::packages::apk::verify_source(&apk_definition(definition))
                         .await
                         .map_err(|error| Failure::Known(error.code.to_owned()))?;
                 }
@@ -1550,6 +1667,7 @@ fn source_effects(action: &str, enabled: bool, kind: &str, profile: &str) -> Vec
         "ubuntu" => "Ubuntu",
         "fedora" => "Fedora",
         "arch" => "Arch",
+        "alpine" => "Alpine",
         _ => "Debian",
     };
     let mut effects = vec![
@@ -1560,6 +1678,8 @@ fn source_effects(action: &str, enabled: bool, kind: &str, profile: &str) -> Vec
                 "Create an Arch pacman source definition".to_owned()
             } else if kind == KIND_AUR {
                 "Create an AUR recipe source (never a binary pacman mirror)".to_owned()
+            } else if kind == KIND_APK {
+                "Create an Alpine apk source definition".to_owned()
             } else if apt {
                 format!(
                     "Create {} {family} APT source definition",
@@ -1574,6 +1694,8 @@ fn source_effects(action: &str, enabled: bool, kind: &str, profile: &str) -> Vec
             "Update the Arch pacman source definition".to_owned()
         } else if kind == KIND_AUR {
             "Update the AUR recipe source (never a binary pacman mirror)".to_owned()
+        } else if kind == KIND_APK {
+            "Update the Alpine apk source definition".to_owned()
         } else if apt {
             format!("Update the {family} APT source definition")
         } else {
@@ -1589,6 +1711,8 @@ fn source_effects(action: &str, enabled: bool, kind: &str, profile: &str) -> Vec
             "Verify the signed Arch sync database and record a coherent rolling snapshot".to_owned()
         } else if kind == KIND_AUR {
             "Fetch bounded AUR recipe metadata; every package remains manual review only".to_owned()
+        } else if kind == KIND_APK {
+            "Verify the signed Alpine index and record its exact package checksums".to_owned()
         } else if apt {
             "Fetch and verify the signed InRelease and suite scope before enabling".to_owned()
         } else {

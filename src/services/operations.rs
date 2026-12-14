@@ -127,6 +127,8 @@ pub struct Plan {
     #[serde(default)]
     pub pacman: Option<crate::services::installations::PacmanInstallPlan>,
     #[serde(default)]
+    pub apk: Option<crate::services::installations::ApkInstallPlan>,
+    #[serde(default)]
     pub recipe: Option<crate::services::installations::RecipePlan>,
 }
 
@@ -743,6 +745,38 @@ async fn plan_pacman_branch(
     }
 }
 
+async fn plan_apk_branch(
+    operation: &Operation,
+    plan: &mut Plan,
+    workspace: &std::path::Path,
+    intent: &Intent,
+) -> Result<bool, OperationError> {
+    let outcome = crate::services::installations::plan_apk_install(
+        &crate::services::installations::paths_for(workspace),
+        &operation.public_key,
+        intent,
+    )
+    .await;
+    match outcome {
+        Ok(alpine) => {
+            plan.marker = alpine.display_name.clone();
+            plan.apk = Some(alpine);
+            Ok(false)
+        }
+        Err(failure) => {
+            finish(
+                operation,
+                STATE_FAILED,
+                Some(failure.code),
+                None,
+                json!({ "reason": failure.message }),
+            )
+            .await?;
+            Ok(true)
+        }
+    }
+}
+
 async fn plan_recipe_branch(
     operation: &Operation,
     plan: &mut Plan,
@@ -835,6 +869,7 @@ async fn plan_operation(
             deb: None,
             dnf: None,
             pacman: None,
+            apk: None,
             recipe: None,
         };
         finish_choice(&operation, &plan).await?;
@@ -858,6 +893,7 @@ async fn plan_operation(
         deb: None,
         dnf: None,
         pacman: None,
+        apk: None,
         recipe: None,
     };
 
@@ -935,6 +971,7 @@ async fn plan_operation(
                 let is_apt = prepared.provider == "apt";
                 let is_dnf = prepared.provider == "dnf";
                 let is_pacman = prepared.provider == "pacman";
+                let is_apk = prepared.provider == "apk";
                 let mut inner = intent.clone();
                 inner.intake_key = Some(prepared.intake_key);
                 inner.source_name = Some(prepared.source_name);
@@ -956,6 +993,11 @@ async fn plan_operation(
                     Ok(())
                 } else if is_pacman {
                     if plan_pacman_branch(&operation, &mut plan, workspace, &inner).await? {
+                        return Ok(());
+                    }
+                    Ok(())
+                } else if is_apk {
+                    if plan_apk_branch(&operation, &mut plan, workspace, &inner).await? {
                         return Ok(());
                     }
                     Ok(())
@@ -1036,6 +1078,11 @@ async fn plan_operation(
             Ok(())
         } else if intent.provider.as_deref() == Some("pacman") {
             if plan_pacman_branch(&operation, &mut plan, workspace, &intent).await? {
+                return Ok(());
+            }
+            Ok(())
+        } else if intent.provider.as_deref() == Some("apk") {
+            if plan_apk_branch(&operation, &mut plan, workspace, &intent).await? {
                 return Ok(());
             }
             Ok(())

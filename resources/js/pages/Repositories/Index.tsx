@@ -49,6 +49,7 @@ function SourceFields({ definition }: { definition?: SourceDefinition }) {
     const isApt = kind === 'apt';
     const isDnf = kind === 'dnf';
     const isPacman = kind === 'pacman';
+    const isApk = kind === 'apk';
     const isAur = kind === 'aur';
     const isUbuntu = aptProfile === 'ubuntu';
     return (
@@ -65,6 +66,7 @@ function SourceFields({ definition }: { definition?: SourceDefinition }) {
                     <option value="apt">APT source (Debian or Ubuntu)</option>
                     <option value="dnf">Fedora DNF repository</option>
                     <option value="pacman">Arch pacman repository</option>
+                    <option value="apk">Alpine apk repository</option>
                     <option value="aur">AUR recipe source (metadata only)</option>
                 </select>
             </label>
@@ -87,9 +89,11 @@ function SourceFields({ definition }: { definition?: SourceDefinition }) {
                       ? 'HTTPS Fedora repository'
                       : isPacman
                         ? 'HTTPS Arch mirror root'
-                        : isAur
-                          ? 'HTTPS AUR metadata origin'
-                          : 'Base URL'}
+                        : isApk
+                          ? 'HTTPS Alpine mirror root'
+                          : isAur
+                            ? 'HTTPS AUR metadata origin'
+                            : 'Base URL'}
                 <input
                     name="base_url"
                     type="url"
@@ -171,6 +175,78 @@ function SourceFields({ definition }: { definition?: SourceDefinition }) {
                             className={`${fieldClass} font-mono`}
                         />
                     </label>
+                </>
+            ) : isApk ? (
+                <>
+                    <input type="hidden" name="profile" value="alpine" />
+                    <label className="text-sm">
+                        Branch
+                        <input
+                            name="release"
+                            defaultValue={definition?.kind === 'apk' ? definition.options.release : 'v3.22'}
+                            required
+                            maxLength={32}
+                            className={fieldClass}
+                        />
+                    </label>
+                    <label className="text-sm">
+                        Component
+                        <select
+                            name="repo_id"
+                            defaultValue={definition?.kind === 'apk' ? definition.options.repo_id : 'main'}
+                            className={fieldClass}
+                        >
+                            <option value="main">main</option>
+                            <option value="community">community</option>
+                        </select>
+                    </label>
+                    <label className="text-sm">
+                        Key trust
+                        <select
+                            name="scheme"
+                            defaultValue={definition?.verification.scheme === 'profile' ? 'profile' : 'pinned'}
+                            className={fieldClass}
+                        >
+                            <option value="pinned">Explicitly pinned Alpine key</option>
+                            <option value="profile">Pinned Alpine 3.22 profile key</option>
+                        </select>
+                    </label>
+                    <label className="text-sm">
+                        Key ID
+                        <input
+                            name="key_id"
+                            defaultValue={
+                                definition?.verification.key_id ?? 'alpine-devel@lists.alpinelinux.org-6165ee59.rsa.pub'
+                            }
+                            required
+                            maxLength={256}
+                            className={fieldClass}
+                        />
+                    </label>
+                    <label className="text-sm">
+                        Architecture
+                        <input
+                            name="architectures"
+                            defaultValue={definition?.options.architectures.join(' ') ?? 'x86_64'}
+                            required
+                            maxLength={32}
+                            className={fieldClass}
+                        />
+                    </label>
+                    <label className="text-sm sm:col-span-2">
+                        Alpine signing key (PEM)
+                        <textarea
+                            name="public_key"
+                            defaultValue={definition?.verification.public_key ?? ''}
+                            required
+                            rows={5}
+                            className={`${fieldClass} font-mono`}
+                        />
+                    </label>
+                    <p className="text-xs text-[#706f6c] dark:text-[#a1a09a] sm:col-span-2">
+                        Alpine packages are musl binaries and run only inside the pinned Alpine guest. The signed index
+                        and each package signature are verified with the pinned RSA key.
+                    </p>
                 </>
             ) : isAur ? (
                 <>
@@ -397,9 +473,11 @@ function SourceFields({ definition }: { definition?: SourceDefinition }) {
                     ? 'Enabled (verifies the signed InRelease now; unchecked saves a draft offline)'
                     : isPacman
                       ? 'Enabled (verifies the signed Arch sync database now; unchecked saves a draft offline)'
-                      : isAur
-                        ? 'Enabled (fetches bounded AUR recipe metadata now; unchecked saves a draft offline)'
-                        : 'Enabled (verifies the signed index now; unchecked saves a draft offline)'}
+                      : isApk
+                        ? 'Enabled (verifies the signed Alpine index now; unchecked saves a draft offline)'
+                        : isAur
+                          ? 'Enabled (fetches bounded AUR recipe metadata now; unchecked saves a draft offline)'
+                          : 'Enabled (verifies the signed index now; unchecked saves a draft offline)'}
             </label>
         </div>
     );
@@ -428,9 +506,9 @@ function Repositories({ sources }: Props) {
                 <header className="mb-8">
                     <h1 className="text-2xl font-semibold tracking-tight">Repositories</h1>
                     <p className="mt-2 text-sm text-[#706f6c] dark:text-[#a1a09a]">
-                        Signed portable, Debian/Ubuntu APT, Fedora DNF and Arch pacman sources, plus AUR recipe sources.
-                        Reviews and changes appear in Activity; installed applications are never removed by a source
-                        edit.
+                        Signed portable, Debian/Ubuntu APT, Fedora DNF, Arch pacman and Alpine apk sources, plus AUR
+                        recipe sources. Reviews and changes appear in Activity; installed applications are never removed
+                        by a source edit.
                     </p>
                 </header>
 
@@ -457,8 +535,8 @@ function Repositories({ sources }: Props) {
                     <section className="rounded-xl border border-dashed border-[#d8d7d2] px-6 py-12 text-center dark:border-[#33332f]">
                         <h2 className="text-base font-medium">No sources configured</h2>
                         <p className="mx-auto mt-2 max-w-sm text-sm text-[#706f6c] dark:text-[#a1a09a]">
-                            Add a signed portable index, APT mirror, Fedora DNF repository or Arch pacman mirror to make
-                            applications available.
+                            Add a signed portable index, APT mirror, Fedora DNF, Arch pacman or Alpine apk repository to
+                            make applications available.
                         </p>
                     </section>
                 ) : (

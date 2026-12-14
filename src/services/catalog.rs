@@ -264,6 +264,12 @@ pub async fn plan_sync(intent: &crate::services::operations::Intent) -> Result<C
             "Publish recipes as a complete invisible generation, then swap it atomically".to_owned(),
             "Mark every recipe manual review only; AUR is never a pacman binary mirror".to_owned(),
         ]
+    } else if source.kind == sources::KIND_APK {
+        vec![
+            "Verify the signed Alpine index against the pinned RSA key".to_owned(),
+            "Record exact package versions, architectures and index checksums".to_owned(),
+            "Publish the offers as a complete invisible generation, then swap it atomically".to_owned(),
+        ]
     } else {
         vec![
             "Fetch and verify the signed portable index".to_owned(),
@@ -303,6 +309,9 @@ pub async fn apply_sync(plan: &CatalogSyncPlan) -> Result<(), Failure> {
     }
     if source.kind == sources::KIND_AUR {
         return apply_aur_sync(&source, plan).await;
+    }
+    if source.kind == sources::KIND_APK {
+        return apply_apk_sync(&source, plan).await;
     }
     let verified = match sources::validate_remote(&definition).await {
         Ok(verified) => verified,
@@ -616,6 +625,124 @@ async fn apply_pacman_sync(source: &Source, plan: &CatalogSyncPlan) -> Result<()
             aliases_json: "[]".to_owned(),
             icon_digest: None,
             artifact_pin: entry.sha256.clone(),
+            download_bytes: Some(entry.size),
+            installed_bytes: Some(entry.installed_size),
+            metadata_json: metadata,
+            created_at: laravel::now(),
+        })
+        .await
+        {
+            let _ = delete_generation(source_id, &generation).await;
+            record_error(&plan.source_key, "offer_insert_failed").await;
+            return Err(Failure::Known(format!("database:{error}")));
+        }
+    }
+    let source_key = plan.source_key.clone();
+    let generation_for_update = generation.clone();
+    let revision = plan.source_revision;
+    let swapped = db::transaction(async |_| {
+        let updated = db::query!(
+            "UPDATE sources SET active_generation = {generation_for_update}, last_attempt_at = CURRENT_TIMESTAMP, \
+             last_success_at = CURRENT_TIMESTAMP, last_error_code = NULL, updated_at = CURRENT_TIMESTAMP \
+             WHERE public_key = {source_key} AND revision = {revision} AND enabled = TRUE AND retired_at IS NULL"
+        )
+        .update()
+        .await?;
+        if updated > 0 {
+            db::query!("UPDATE catalog_state SET revision = revision + 1, updated_at = CURRENT_TIMESTAMP WHERE id = 1")
+                .update()
+                .await?;
+            let generation = generation.clone();
+            db::query!("DELETE FROM offers WHERE source_id = {source_id} AND generation <> {generation}")
+                .update()
+                .await?;
+        }
+        Ok::<u64, laravel::Error>(updated)
+    })
+    .await
+    .map_err(|error| Failure::Known(format!("database:{error}")))?;
+    if swapped == 0 {
+        let _ = delete_generation(source_id, &generation).await;
+        record_error(&plan.source_key, "stale").await;
+        return Err(Failure::Known("stale".to_owned()));
+    }
+    Ok(())
+}
+
+async fn apply_apk_sync(source: &Source, plan: &CatalogSyncPlan) -> Result<(), Failure> {
+    use crate::services::packages::apk;
+    let definition = sources::normalize(&sources::definition_from_row(source))
+        .map_err(|error| Failure::Known(error.code.to_owned()))?;
+    let native = sources::apk_definition(&definition);
+    let snapshot = match apk::fetch_snapshot(&native).await {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            record_error(&plan.source_key, error.code).await;
+            return Err(Failure::Known(error.code.to_owned()));
+        }
+    };
+    let target = apk::target(&native);
+    let generation = generate_key();
+    let source_id = source.id;
+    for entry in &snapshot.offers {
+        let metadata = json!({
+            "filename": entry.filename,
+            "location": format!("{}/{}/{}/{}", entry.branch, entry.component, native.architectures[0], entry.filename),
+            "arch": entry.arch,
+            "depends": entry.depends,
+            "conflicts": entry.conflicts,
+            "provides": entry.provides,
+            "checksum": entry.checksum,
+            "branch": entry.branch,
+            "component": entry.component,
+            "snapshot": snapshot.snapshot,
+            "snapshot_digest": snapshot.digest,
+            "target_id": target.id,
+            "target_revision": target.revision(),
+            "profile_digest": target.profile_digest,
+            "trust": native.trust,
+            "metadata_trust": native.metadata_trust,
+            "source_revision": plan.source_revision,
+        })
+        .to_string();
+        let app_key = tuple_hash(&[
+            "single-v1",
+            &plan.source_key,
+            "alpine",
+            &entry.name,
+            &entry.arch,
+            &target.id,
+        ]);
+        let offer_key = tuple_hash(&[
+            "offer-v1",
+            &plan.source_key,
+            "alpine",
+            &entry.name,
+            &entry.version,
+            &entry.arch,
+            &target.id,
+            &entry.checksum,
+        ]);
+        if let Err(error) = create!(Offer {
+            source_id,
+            generation: generation.clone(),
+            offer_key,
+            app_key,
+            provider: "apk".to_owned(),
+            profile: "alpine".to_owned(),
+            native_id: entry.name.clone(),
+            version: entry.version.clone(),
+            arch: entry.arch.clone(),
+            channel: target.id.clone(),
+            display_name: entry.name.clone(),
+            summary: if entry.description.is_empty() {
+                None
+            } else {
+                Some(entry.description.clone())
+            },
+            aliases_json: "[]".to_owned(),
+            icon_digest: None,
+            artifact_pin: entry.checksum.clone(),
             download_bytes: Some(entry.size),
             installed_bytes: Some(entry.installed_size),
             metadata_json: metadata,
@@ -1000,7 +1127,7 @@ pub async fn prepare_offer(
         return Err(SourceFailure::new("artifact_too_large", "the artifact is too large"));
     }
     let digest = sha256_hex(bytes);
-    if !pin.is_empty() && digest != pin {
+    if provider != "apk" && !pin.is_empty() && digest != pin {
         return Err(SourceFailure::new(
             "artifact_changed",
             "the artifact digest does not match the signed offer",
@@ -1093,6 +1220,42 @@ pub async fn prepare_offer(
                 return Err(SourceFailure::new(
                     "artifact_changed",
                     "the downloaded RPM identity does not match the reviewed offer",
+                ));
+            }
+        }
+        "apk" => {
+            let target_revision = metadata
+                .get("target_revision")
+                .and_then(|value| value.as_str())
+                .unwrap_or_default();
+            if target_revision != crate::services::packages::apk::target_revision() {
+                return Err(SourceFailure::new(
+                    "wrong_target",
+                    "the offer was published for a different Alpine target",
+                ));
+            }
+            let checksum = metadata
+                .get("checksum")
+                .and_then(|value| value.as_str())
+                .unwrap_or_default();
+            if !crate::services::packages::apk::checksum_matches(checksum, bytes) {
+                return Err(SourceFailure::new(
+                    "artifact_changed",
+                    "the Alpine package checksum does not match the signed index",
+                ));
+            }
+            let inspected = crate::services::packages::apk::inspect(&staged)
+                .map_err(|error| SourceFailure::new(error.code, error.message))?;
+            let arch_matches = inspected.arch == arch
+                || (inspected.arch == "noarch" && arch == crate::services::packages::apk::profile().guest_arch);
+            if inspected.sha256 != digest
+                || inspected.name != native_id
+                || inspected.version != version
+                || !arch_matches
+            {
+                return Err(SourceFailure::new(
+                    "artifact_changed",
+                    "the downloaded Alpine package identity does not match the reviewed offer",
                 ));
             }
         }

@@ -354,6 +354,43 @@ fn stage_one(root: &Path, path: &Path) -> Preview {
             }
             Err(error) => (false, Some(error.code), error.message),
         }
+    } else if family == Family::Apk {
+        match crate::services::packages::apk::inspect(&target) {
+            Ok(package) => {
+                let target_id = crate::services::packages::apk::target_id();
+                let entry = package.entry_command.is_some()
+                    || package
+                        .files
+                        .iter()
+                        .any(|path| path == &format!("/usr/bin/{}", package.name));
+                if !package.compatible_with(&crate::services::packages::guest::alpine_profile().guest_arch) {
+                    (
+                        false,
+                        Some("incompatible_arch"),
+                        format!(
+                            "{} {} is built for {}, not the {target_id} target.",
+                            package.name, package.version, package.arch
+                        ),
+                    )
+                } else if !entry {
+                    (
+                        false,
+                        Some("no_entrypoint"),
+                        "The Alpine package has no desktop entry or package executable.".to_owned(),
+                    )
+                } else {
+                    (
+                        true,
+                        None,
+                        format!(
+                            "Alpine {} {} ({}) is ready to review for {target_id}. Nothing has run yet.",
+                            package.name, package.version, package.arch
+                        ),
+                    )
+                }
+            }
+            Err(error) => (false, Some(error.code), error.message),
+        }
     } else if family == Family::Pacman {
         match crate::services::packages::pacman::inspect(&target) {
             Ok(package) => {
@@ -644,6 +681,9 @@ fn classify(path: &Path, name: &str) -> Family {
     }
     if lower.ends_with(".flatpak") {
         return Family::Flatpak;
+    }
+    if lower.ends_with(".apk") {
+        return Family::Apk;
     }
     if lower.ends_with(".flatpakref") || bytes.starts_with(b"[Flatpak Ref]") {
         return Family::FlatpakRef;

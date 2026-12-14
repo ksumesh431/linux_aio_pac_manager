@@ -1,3 +1,4 @@
+pub mod apk;
 pub mod appimage;
 pub mod apt;
 pub mod archive;

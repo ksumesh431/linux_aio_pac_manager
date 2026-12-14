@@ -118,6 +118,7 @@ async fn a_local_rpm_moves_through_plan_apply_observe_and_remove(_app: laravel::
         deb: None,
         dnf: Some(plan.clone()),
         pacman: None,
+        apk: None,
         recipe: None,
     };
     let provider = AppImageProvider::new(data.path(), applications.path());
@@ -178,6 +179,7 @@ async fn a_local_rpm_moves_through_plan_apply_observe_and_remove(_app: laravel::
         deb: None,
         dnf: None,
         pacman: None,
+        apk: None,
         recipe: None,
     };
     assert_eq!(
@@ -339,6 +341,7 @@ async fn a_signed_fedora_source_syncs_and_installs_exact_rpms(_app: laravel::App
         deb: None,
         dnf: Some(plan.clone()),
         pacman: None,
+        apk: None,
         recipe: None,
     };
     assert_eq!(
@@ -410,6 +413,7 @@ async fn a_signed_fedora_source_syncs_and_installs_exact_rpms(_app: laravel::App
         deb: None,
         dnf: None,
         pacman: None,
+        apk: None,
         recipe: None,
     };
     assert_eq!(
@@ -555,6 +559,7 @@ async fn install_local_rpm(
         deb: None,
         dnf: Some(plan.clone()),
         pacman: None,
+        apk: None,
         recipe: None,
     };
     assert_eq!(
@@ -686,6 +691,7 @@ async fn paired_gtk_qt_and_noarch_images_launch_and_remove_independently(
             deb: None,
             dnf: None,
             pacman: None,
+            apk: None,
             recipe: None,
         };
         assert_eq!(provider.apply(&removal).await.unwrap(), Observation::Absent);
@@ -724,6 +730,7 @@ async fn paired_gtk_qt_and_noarch_images_launch_and_remove_independently(
         deb: None,
         dnf: None,
         pacman: None,
+        apk: None,
         recipe: None,
     };
     assert_eq!(provider.apply(&removal).await.unwrap(), Observation::Absent);
