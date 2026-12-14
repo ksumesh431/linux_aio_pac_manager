@@ -68,6 +68,7 @@ pub struct Review {
     pub source: Option<crate::services::sources::SourceChangePlan>,
     pub catalog: Option<crate::services::catalog::CatalogSyncPlan>,
     pub directory: Option<crate::services::directory::DirectorySyncPlan>,
+    pub selection: Option<crate::services::selection::SelectionEvidence>,
 }
 
 #[derive(Debug, Serialize)]
@@ -107,6 +108,7 @@ pub struct OperationDetail {
     pub source: Option<crate::services::sources::SourceChangePlan>,
     pub catalog: Option<crate::services::catalog::CatalogSyncPlan>,
     pub directory: Option<crate::services::directory::DirectorySyncPlan>,
+    pub selection: Option<crate::services::selection::SelectionEvidence>,
     pub installation: Option<InstallationAction>,
     pub events: Vec<OperationEventRow>,
 }
@@ -165,6 +167,7 @@ pub async fn show(Params(key): Params<OperationKey>) -> laravel::Result<Page> {
             source: plan.source.clone(),
             catalog: plan.catalog.clone(),
             directory: plan.directory.clone(),
+            selection: plan.selection.clone(),
         })
     } else {
         None
@@ -184,6 +187,7 @@ pub async fn show(Params(key): Params<OperationKey>) -> laravel::Result<Page> {
     let source = plan.as_ref().and_then(|plan| plan.source.clone());
     let catalog = plan.as_ref().and_then(|plan| plan.catalog.clone());
     let directory = plan.as_ref().and_then(|plan| plan.directory.clone());
+    let selection = plan.as_ref().and_then(|plan| plan.selection.clone());
     let choices = plan.map(|plan| plan.choices).unwrap_or_default();
     let installation_key = install
         .as_ref()
@@ -240,6 +244,7 @@ pub async fn show(Params(key): Params<OperationKey>) -> laravel::Result<Page> {
         source,
         catalog,
         directory,
+        selection,
         installation,
         events: events.into_iter().map(OperationEventRow::from).collect(),
     };

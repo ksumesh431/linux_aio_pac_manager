@@ -9,4 +9,5 @@ pub mod operations;
 pub mod packages;
 pub mod runner;
 pub mod search;
+pub mod selection;
 pub mod sources;

@@ -498,6 +498,7 @@ async fn a_deb_target_choice_renders_and_persists_through_the_review_pages(app: 
             xbps: None,
             slackware: None,
             recipe: None,
+            selection: None,
         })
         .await
         .expect("the Ubuntu installation removes");
@@ -611,6 +612,7 @@ async fn a_local_rpm_reaches_review_and_installs_through_the_queue(app: Applicat
             xbps: None,
             slackware: None,
             recipe: None,
+            selection: None,
         })
         .await
         .expect("the Fedora removal applies");
@@ -727,6 +729,7 @@ async fn a_local_arch_package_reaches_review_and_installs_through_the_queue(app:
             xbps: None,
             slackware: None,
             recipe: None,
+            selection: None,
         })
         .await
         .expect("the Arch removal applies");
@@ -841,6 +844,7 @@ async fn a_local_alpine_package_reaches_review_and_installs_through_the_queue(ap
             xbps: None,
             slackware: None,
             recipe: None,
+            selection: None,
         })
         .await
         .expect("the Alpine removal applies");
@@ -955,6 +959,7 @@ async fn a_local_void_package_reaches_review_and_installs_through_the_queue(app:
             xbps: None,
             slackware: None,
             recipe: None,
+            selection: None,
         })
         .await
         .expect("the Void removal applies");
@@ -1074,6 +1079,7 @@ async fn a_local_slackware_package_reaches_review_and_installs_through_the_queue
             xbps: None,
             slackware: None,
             recipe: None,
+            selection: None,
         })
         .await
         .expect("the Slackware removal applies");
@@ -1203,6 +1209,7 @@ async fn an_aur_snapshot_reaches_recipe_review_and_builds_after_acknowledgement(
             xbps: None,
             slackware: None,
             recipe: None,
+            selection: None,
         })
         .await
         .expect("the AUR removal applies");

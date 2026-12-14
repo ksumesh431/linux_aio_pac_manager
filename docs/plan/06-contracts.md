@@ -102,7 +102,7 @@ RepositoryRow = {
 
 | Page | Props beyond shared `name`, `status`, `errors` and `manager` |
 |---|---|
-| `Catalog/Index` | `groups` page, `filters` (`q`, `sourceKey`, `showSources`), `sourceFilters` (`sourceKey`, `label`, `kind`, `profile`, `enabled`, `reasonCode`, `offerCount`), `catalogRevision`, `total`, `page`, `perPage`, `hasNext`, optional `notice`, `catalogStatus`. When collapsed, omit bulky offer details but retain the source count and one explicit exact action when expanded. `q` is capped at 128 Unicode scalars and 8 non-empty tokens after NFKC/lowercase/whitespace normalization; a stale `catalog_revision` or disabled/unavailable `source_key` returns page 1/empty results with a notice. |
+| `Catalog/Index` | `groups` page, `filters` (`q`, `sourceKey`, `showSources`), `sourceFilters` (`sourceKey`, `label`, `kind`, `profile`, `enabled`, `reasonCode`, `offerCount`), `catalogRevision`, `total`, `page`, `perPage`, `hasNext`, optional `notice`, `catalogStatus`. When collapsed, omit bulky offer details but retain the source count; approved automatic groups render the default Install form (`policy=auto`, `catalog_revision`) and expanded rows retain one exact action per offer. `q` is capped at 128 Unicode scalars and 8 non-empty tokens after NFKC/lowercase/whitespace normalization; a stale `catalog_revision` or disabled/unavailable `source_key` returns page 1/empty results with a notice. |
 | `Installed/Index` | `installations` page, `filters`, optional `externalSummary`. Relative/abbreviated location labels; reveal via key. |
 | `Activity/Index` | `operations` page, `filter`; group multiple intake items by batch without claiming atomic batch success. |
 | `Activity/Show` | `operation`, `choices[]`, `review?`, `eventPage`, `result?`. Include choices only while awaiting a choice, actionable review only for its live revision. |
@@ -144,6 +144,8 @@ Corresponding form body to the operation's confirmations resource:
   "acknowledgements":[]
 }
 ```
+
+An automatic plan additionally projects `selection`: chosen exact identity, measurement time, candidate/eligible counts, per-candidate reason codes/estimates, probe bytes/origin count, cache/recent-measurement flag, comparison mode, explanation and reason code. It stores no origin URLs, response bodies or network identifiers. `POST /install-plans` rejects mixed exact/auto fields, rechecks `catalog_revision`, accepts only `policy=auto` with `request_key, app_key, catalog_revision`, and rechecks the chosen source/offer/pin before apply.
 
 Removal review replaces download information with exact identity, retained data and affected artifacts. A source-change review uses old/new typed fields and impact. AUR adds a bounded file manifest and reviewable, escaped recipe content, never arbitrary filesystem reads. See [AUR](08-subsystems.md#aur).
 

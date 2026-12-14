@@ -890,6 +890,63 @@ function ActivityShow({ operation }: Props) {
                     </section>
                 )}
 
+                {(review?.selection ?? operation.selection) && (
+                    <section className="mb-6 rounded-xl border border-[#e3e3e0] bg-white p-5 dark:border-[#2a2a27] dark:bg-[#161615]">
+                        <h2 className="text-base font-medium">Source selection</h2>
+                        {(() => {
+                            const selection = review?.selection ?? operation.selection;
+                            if (!selection) return null;
+                            return (
+                                <>
+                                    <dl className="mt-3 grid grid-cols-[9rem_1fr] gap-y-1 text-sm">
+                                        <dt className="text-[#706f6c] dark:text-[#a1a09a]">Chosen source</dt>
+                                        <dd>
+                                            {selection.chosenSourceLabel} · {selection.chosenProvider}/
+                                            {selection.chosenProfile} · {selection.chosenVersion} ·{' '}
+                                            {selection.chosenArch}
+                                        </dd>
+                                        <dt className="text-[#706f6c] dark:text-[#a1a09a]">Why</dt>
+                                        <dd>{selection.explanation}</dd>
+                                        <dt className="text-[#706f6c] dark:text-[#a1a09a]">Comparison</dt>
+                                        <dd>{selection.comparison.replaceAll('_', ' ')}</dd>
+                                        <dt className="text-[#706f6c] dark:text-[#a1a09a]">Measured</dt>
+                                        <dd>
+                                            {selection.measuredAt} · {selection.candidateCount} candidates ·{' '}
+                                            {selection.eligibleCount} eligible · {selection.measuredOriginCount} origins
+                                            · {selection.probeBytes} probe bytes
+                                        </dd>
+                                        <dt className="text-[#706f6c] dark:text-[#a1a09a]">Cache</dt>
+                                        <dd>
+                                            {selection.cacheFlag
+                                                ? 'already downloaded'
+                                                : selection.usedRecentMeasurements
+                                                  ? 'using recent measurements'
+                                                  : 'fresh probe'}
+                                        </dd>
+                                    </dl>
+                                    <ul className="mt-3 space-y-1 text-xs text-[#4b4b47] dark:text-[#c9c8c2]">
+                                        {selection.candidates.map((candidate) => (
+                                            <li key={candidate.offerKey}>
+                                                {candidate.provider}/{candidate.profile} · {candidate.sourceKey} ·{' '}
+                                                {candidate.state.replaceAll('_', ' ')}
+                                                {candidate.cached && ' · already downloaded'}
+                                                {candidate.estimatedMs !== null &&
+                                                    ` · ${candidate.estimatedMs} ms estimated`}
+                                                {candidate.reasonCodes.length > 0 &&
+                                                    ` · ${candidate.reasonCodes.join(', ')}`}
+                                            </li>
+                                        ))}
+                                    </ul>
+                                    <p className="mt-3 text-xs text-[#706f6c] dark:text-[#a1a09a]">
+                                        Manual override: cancel this plan and use Install from [source] in Discover to
+                                        pin a specific offer.
+                                    </p>
+                                </>
+                            );
+                        })()}
+                    </section>
+                )}
+
                 {operation.state === 'awaiting_review' && review && review.planDigest && (
                     <section className="mb-6 rounded-xl border border-[#e3e3e0] bg-white p-5 dark:border-[#2a2a27] dark:bg-[#161615]">
                         <h2 className="text-base font-medium">Review the plan</h2>

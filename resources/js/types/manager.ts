@@ -14,6 +14,7 @@ export interface Manager {
     capabilities: Capability[];
     activeCount: number;
     attentionCount: number;
+    connection?: 'unknown' | 'online' | 'offline' | 'metered';
 }
 
 export interface SharedProps {

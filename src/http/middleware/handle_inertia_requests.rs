@@ -18,6 +18,7 @@ pub struct ManagerProps {
     pub capabilities: Vec<serde_json::Value>,
     pub active_count: u64,
     pub attention_count: u64,
+    pub connection: &'static str,
 }
 
 impl HandleInertiaRequests {
@@ -29,6 +30,9 @@ impl HandleInertiaRequests {
             .map_or("ready", |state| state.readiness());
         let (active_count, attention_count) = visible_counts().await.unwrap_or((0, 0));
         let fuse = fuse_available(std::path::Path::new(FUSE_DEVICE));
+        let connection = laravel::resolve::<crate::services::selection::SelectionState>()
+            .await
+            .map_or("unknown", |state| state.policy().connection.as_str());
 
         ManagerProps {
             mode,
@@ -41,6 +45,7 @@ impl HandleInertiaRequests {
             })],
             active_count,
             attention_count,
+            connection,
         }
     }
 }

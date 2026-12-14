@@ -6,7 +6,7 @@
 
 use crate::services::library::sha256_hex;
 
-pub const REGISTRY_VERSION: i64 = 1;
+pub const REGISTRY_VERSION: i64 = 2;
 
 #[derive(Debug, Clone, Copy)]
 struct Entry {
@@ -22,6 +22,7 @@ struct Entry {
     display_name: &'static str,
     summary: &'static str,
     auto_allowed: bool,
+    fingerprint: Option<&'static str>,
 }
 
 /// Reviewed entries. The two fixture pairs are the installed lab proof; the
@@ -40,6 +41,7 @@ const ENTRIES: &[Entry] = &[
         display_name: "Desk Clock",
         summary: "A clock application offered by the Debian and Ubuntu fixtures.",
         auto_allowed: true,
+        fingerprint: None,
     },
     Entry {
         endpoint_key: "43403883f110a45a3e34bf2e4e19d52ddb9aa4c23f39ccb8e5ed157515493863",
@@ -54,6 +56,7 @@ const ENTRIES: &[Entry] = &[
         display_name: "Desk Clock",
         summary: "A clock application offered by the Debian and Ubuntu fixtures.",
         auto_allowed: true,
+        fingerprint: None,
     },
     Entry {
         endpoint_key: "c6dc152a2d6a23bd0eb2b26d8e96a9c9c337331340510de37dc2cdf97e217842",
@@ -68,6 +71,7 @@ const ENTRIES: &[Entry] = &[
         display_name: "gedit",
         summary: "GNOME text editor.",
         auto_allowed: true,
+        fingerprint: None,
     },
     Entry {
         endpoint_key: "e18530bc62d361b106ca9af4d99a3be5a9a63bf48c543c68e51d3032acd4a5d5",
@@ -82,6 +86,37 @@ const ENTRIES: &[Entry] = &[
         display_name: "gedit",
         summary: "GNOME text editor.",
         auto_allowed: true,
+        fingerprint: None,
+    },
+    Entry {
+        endpoint_key: "f997338706f1a98acd4c1ad28751e361a69c360067319f2989f164c25a21f6d2",
+        profile: "portable",
+        native_id: "org.example.Clock",
+        channel: "stable",
+        arch: "x86_64",
+        canonical_id: "org.example.clock",
+        edition: "portable",
+        release_line: "stable",
+        group_channel: "stable",
+        display_name: "Clock",
+        summary: "Fixture portable clock offered by two controlled origins.",
+        auto_allowed: true,
+        fingerprint: Some("61ffe62a475c1334e4b3de46026609d4cdf1e11093081c4547530a69608248e2"),
+    },
+    Entry {
+        endpoint_key: "33750be62360aeef1d036f83a9c437798df6f9699870da69da44c90e6fd8490a",
+        profile: "portable",
+        native_id: "org.example.Clock",
+        channel: "stable",
+        arch: "x86_64",
+        canonical_id: "org.example.clock",
+        edition: "portable",
+        release_line: "stable",
+        group_channel: "stable",
+        display_name: "Clock",
+        summary: "Fixture portable clock offered by two controlled origins.",
+        auto_allowed: true,
+        fingerprint: Some("61ffe62a475c1334e4b3de46026609d4cdf1e11093081c4547530a69608248e2"),
     },
 ];
 
@@ -138,6 +173,27 @@ pub fn classify(
         auto_allowed: false,
         registry_version: REGISTRY_VERSION,
     }
+}
+
+/// Expected pinned verification-key fingerprint for an approved reviewed entry, if one is recorded.
+#[must_use]
+pub fn approved_fingerprint(
+    source_endpoint_key: &str,
+    profile: &str,
+    native_id: &str,
+    arch: &str,
+    channel: &str,
+) -> Option<&'static str> {
+    ENTRIES
+        .iter()
+        .find(|entry| {
+            entry.endpoint_key == source_endpoint_key
+                && entry.profile == profile
+                && entry.native_id == native_id
+                && entry.channel == channel
+                && entry.arch == arch
+        })
+        .and_then(|entry| entry.fingerprint)
 }
 
 /// Whether an app key is a reviewed cross-source group rather than a single source.

@@ -146,6 +146,7 @@ async fn apply(
             xbps: None,
             slackware: None,
             recipe: None,
+            selection: None,
         })
         .await
         .expect("the Debian operation applies")

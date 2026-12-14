@@ -313,6 +313,7 @@ async fn a_reviewed_aur_recipe_builds_installs_launches_and_removes(_app: larave
                 xbps: None,
                 slackware: None,
                 recipe: None,
+                selection: None,
             })
             .await
             .unwrap(),

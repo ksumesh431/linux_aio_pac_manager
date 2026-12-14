@@ -480,6 +480,51 @@ export interface SourceChangePlan {
     warnings: string[];
 }
 
+export interface SelectionCandidateEvidence {
+    offerKey: string;
+    sourceKey: string;
+    provider: string;
+    profile: string;
+    version: string;
+    arch: string;
+    channel: string;
+    state: string;
+    reasonCodes: string[];
+    estimatedMs: number | null;
+    knownMissingBytes: number | null;
+    cached: boolean;
+    sampleCount: number;
+}
+
+export interface SelectionEvidence {
+    policy: string;
+    catalogRevision: number;
+    chosenAppKey: string;
+    chosenOfferKey: string;
+    chosenGeneration: string;
+    chosenSourceKey: string;
+    chosenSourceLabel: string;
+    chosenSourceRevision: number;
+    chosenProvider: string;
+    chosenProfile: string;
+    chosenVersion: string;
+    chosenArch: string;
+    chosenChannel: string;
+    chosenArtifactPin: string;
+    chosenDisplayName: string;
+    measuredAt: string;
+    candidateCount: number;
+    eligibleCount: number;
+    measuredOriginCount: number;
+    probeBytes: number;
+    cacheFlag: boolean;
+    usedRecentMeasurements: boolean;
+    comparison: string;
+    reasonCode: string;
+    explanation: string;
+    candidates: SelectionCandidateEvidence[];
+}
+
 export interface OperationReview {
     planDigest: string;
     expiresAt: string | null;
@@ -503,6 +548,7 @@ export interface OperationReview {
     source: SourceChangePlan | null;
     catalog: CatalogSyncPlan | null;
     directory: DirectorySyncPlan | null;
+    selection: SelectionEvidence | null;
 }
 
 export interface InstallationAction {
@@ -536,6 +582,7 @@ export interface OperationDetail extends OperationRow {
     source: SourceChangePlan | null;
     catalog: CatalogSyncPlan | null;
     directory: DirectorySyncPlan | null;
+    selection: SelectionEvidence | null;
     installation: InstallationAction | null;
     events: OperationEventRow[];
 }

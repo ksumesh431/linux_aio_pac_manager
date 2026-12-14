@@ -2374,6 +2374,10 @@ fn group_row(index: &SearchIndex, group_index: usize, offer_count: u64, source_c
     }
 }
 
+pub async fn catalog_revision() -> Result<i64, laravel::Error> {
+    current_catalog_revision().await
+}
+
 async fn current_catalog_revision() -> Result<i64, laravel::Error> {
     Ok(db::query!("SELECT revision FROM catalog_state WHERE id = 1")
         .select()

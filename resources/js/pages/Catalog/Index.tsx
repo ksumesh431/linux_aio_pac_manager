@@ -123,6 +123,10 @@ function Catalog({
             ),
         [catalogRevision, filters.showSources, groups],
     );
+    const autoKeys = useMemo(
+        () => Object.fromEntries(groups.map((group) => [group.appKey, requestKey()])),
+        [catalogRevision, groups],
+    );
     const flatpakKeys = useMemo(
         () => Object.fromEntries(flatpakOffers.map((offer) => [offer.reference, requestKey()])),
         [catalogRevision, flatpakOffers],
@@ -464,9 +468,41 @@ function Catalog({
                                                 )}
                                             </div>
                                         </div>
-                                        <span className="shrink-0 rounded-full bg-[#f3f2ee] px-2.5 py-1 text-xs font-medium text-[#4b4b47] dark:bg-[#222220] dark:text-[#c9c8c2]">
-                                            {group.canAutoInstall ? 'auto eligible' : 'manual'}
-                                        </span>
+                                        <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
+                                            {!preview && group.canAutoInstall && (
+                                                <Form action="/install-plans" method="post">
+                                                    {({ processing }) => (
+                                                        <>
+                                                            <input
+                                                                type="hidden"
+                                                                name="request_key"
+                                                                value={autoKeys[group.appKey]}
+                                                            />
+                                                            <input type="hidden" name="app_key" value={group.appKey} />
+                                                            <input type="hidden" name="policy" value="auto" />
+                                                            <input
+                                                                type="hidden"
+                                                                name="catalog_revision"
+                                                                value={catalogRevision}
+                                                            />
+                                                            <button
+                                                                type="submit"
+                                                                disabled={processing}
+                                                                aria-busy={processing}
+                                                                className="rounded-md bg-[#1b1b18] px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50 dark:bg-[#ededec] dark:text-[#111110]"
+                                                            >
+                                                                {processing
+                                                                    ? 'Comparing available sources…'
+                                                                    : 'Install'}
+                                                            </button>
+                                                        </>
+                                                    )}
+                                                </Form>
+                                            )}
+                                            <span className="rounded-full bg-[#f3f2ee] px-2.5 py-1 text-xs font-medium text-[#4b4b47] dark:bg-[#222220] dark:text-[#c9c8c2]">
+                                                {group.canAutoInstall ? 'auto eligible' : 'manual'}
+                                            </span>
+                                        </div>
                                     </div>
 
                                     {group.offers ? (

@@ -101,6 +101,8 @@ pub struct Intent {
     pub preset_digest: Option<String>,
     #[serde(default)]
     pub auto_confirm: Option<bool>,
+    #[serde(default)]
+    pub selection: Option<crate::services::selection::SelectionEvidence>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -145,6 +147,8 @@ pub struct Plan {
     pub slackware: Option<Box<crate::services::installations::SlackInstallPlan>>,
     #[serde(default)]
     pub recipe: Option<crate::services::installations::RecipePlan>,
+    #[serde(default)]
+    pub selection: Option<crate::services::selection::SelectionEvidence>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -961,6 +965,7 @@ async fn plan_operation(
             xbps: None,
             slackware: None,
             recipe: None,
+            selection: None,
         };
         finish_choice(&operation, &plan).await?;
         return Ok(());
@@ -988,7 +993,9 @@ async fn plan_operation(
         xbps: None,
         slackware: None,
         recipe: None,
+        selection: None,
     };
+    plan.selection = intent.selection.clone();
 
     if operation.kind == KIND_INSTALL
         && (intent.recipe_key.is_some() || intent.provider.as_deref() == Some(crate::services::packages::aur::KIND_AUR))
@@ -1463,6 +1470,20 @@ async fn plan_operation(
 }
 
 async fn apply_operation<P: OperationProvider>(operation: Operation, provider: &P) -> Result<(), OperationError> {
+    if let Ok(plan) = plan_for(&operation)
+        && plan.selection.is_some()
+        && let Err(code) = crate::services::selection::recheck_plan(&plan).await
+    {
+        finish(
+            &operation,
+            STATE_FAILED,
+            Some(&code),
+            None,
+            json!({ "reason": "the selected source changed; choose a source again" }),
+        )
+        .await?;
+        return Ok(());
+    }
     if !transition(
         &operation,
         STATE_QUEUED_APPLY,
