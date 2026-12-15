@@ -74,13 +74,36 @@ def podman(*args: str) -> str:
         return ""
 
 
-def managed_containers() -> list[str]:
-    out = podman("ps", "-a", "--filter", "label=io.aiopac.manager=aio-pac-manager", "--format", "{{.Names}}")
-    return [line for line in out.splitlines() if line]
+def managed_containers(keys: set[str] | None = None) -> list[str]:
+    out = podman(
+        "ps",
+        "-a",
+        "--filter",
+        "label=io.aiopac.manager=aio-pac-manager",
+        "--format",
+        '{{.Names}}\t{{.Label "io.aiopac.installation"}}',
+    )
+    names = []
+    for line in out.splitlines():
+        name, _, installation = line.partition("\t")
+        if name and (keys is None or installation in keys):
+            names.append(name)
+    return names
 
 
-def image_ids() -> set[str]:
-    return set(podman("images", "--format", "{{.ID}}").splitlines())
+def manager_images(keys: set[str]) -> set[str]:
+    out = podman("images", "--format", '{{.ID}}\t{{.Label "io.aiopac.installation"}}')
+    images = set()
+    for line in out.splitlines():
+        identifier, _, installation = line.partition("\t")
+        if identifier and installation in keys:
+            images.add(identifier)
+    return images
+
+
+def own_keys() -> set[str]:
+    with sqlite3.connect(DATABASE) as connection:
+        return {row[0] for row in connection.execute("SELECT public_key FROM installations")}
 
 
 def db_scalar(query: str, params=()):
@@ -214,26 +237,27 @@ def open_offer(port, session):
     ui.wait_for_text(port, session, "Install", timeout=30)
 
 
-def cycle(port, session, baseline_images: set[str]) -> float:
+def cycle(port, session) -> float:
     started = time.monotonic()
     open_offer(port, session)
     ui.click_exact(port, session, "Install")
     ui.wait_for_reloaded_text(port, session, "is ready in the library", timeout=TIMEOUT)
-    row = db_scalar("SELECT provider, state FROM installations ORDER BY id DESC LIMIT 1")
-    assert row == (PROVIDER, "installed"), row
+    row = db_scalar("SELECT provider, state, public_key FROM installations ORDER BY id DESC LIMIT 1")
+    assert row[:2] == (PROVIDER, "installed"), row
+    key = {row[2]}
 
     ui.navigate(port, session, "/installed")
     ui.wait_for_text(port, session, "desk-clock", timeout=60)
     ui.click_exact(port, session, "Open")
     end = time.time() + 300
     next_report = time.time()
-    while time.time() < end and not managed_containers():
+    while time.time() < end and not managed_containers(key):
         if time.time() >= next_report:
-            print(f"LAUNCH_WAIT {int(time.time() - (end - 300))}s containers={managed_containers()}", flush=True)
+            print(f"LAUNCH_WAIT {int(time.time() - (end - 300))}s containers={managed_containers(key)}", flush=True)
             next_report = time.time() + 10
         time.sleep(0.3)
-    assert managed_containers(), "the adapter did not start a managed container"
-    podman("stop", *managed_containers())
+    assert managed_containers(key), "the adapter did not start a managed container"
+    podman("stop", *managed_containers(key))
     time.sleep(1)
 
     ui.click_text(port, session, "Remove…")
@@ -242,8 +266,8 @@ def cycle(port, session, baseline_images: set[str]) -> float:
     ui.wait_for_reloaded_text(port, session, "Removed", timeout=TIMEOUT)
     row = db_scalar("SELECT state FROM installations ORDER BY id DESC LIMIT 1")
     assert row == ("removed",), row
-    assert not managed_containers(), f"containers survived removal: {managed_containers()}"
-    extra = image_ids() - baseline_images
+    assert not managed_containers(key), f"containers survived removal: {managed_containers(key)}"
+    extra = manager_images(key)
     assert not extra, f"derived images survived removal: {extra}"
     return time.monotonic() - started
 
@@ -270,10 +294,9 @@ def main() -> int:
         process, port, session = start_driver(root)
         add_source(port, session)
         refresh_catalog(port, session)
-        baseline_images = image_ids()
         manager = Path(MANAGER)
         for index in range(CYCLES):
-            timings.append(cycle(port, session, baseline_images))
+            timings.append(cycle(port, session))
             if (index + 1) % 10 == 0:
                 print(
                     f"CYCLE_PROGRESS {index + 1}/{CYCLES} median_s={sorted(timings)[len(timings) // 2]:.2f}",
@@ -294,8 +317,8 @@ def main() -> int:
             "residual_exports": len(exports),
             "residual_app_dirs": len(list((manager / "apps").iterdir())) if (manager / "apps").exists() else 0,
             "orphan_install_rows": db_scalar("SELECT count(*) FROM installations WHERE state != 'removed'")[0],
-            "managed_containers": managed_containers(),
-            "derived_images": sorted(image_ids() - baseline_images),
+            "managed_containers": managed_containers(own_keys()),
+            "derived_images": sorted(manager_images(own_keys())),
         }
         print("ADAPTER_SOAK_RESULT " + json.dumps(result, sort_keys=True), flush=True)
         assert result["residual_staging_dirs"] <= 16 and result["staging_bytes"] <= 64 * 1024 * 1024
