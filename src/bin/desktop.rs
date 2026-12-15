@@ -6,6 +6,13 @@ use laravel_rust_tauri::{Desktop, DesktopPaths, Tauri, TraySpec};
 use tauri::{DragDropEvent, Manager, WindowEvent};
 
 fn main() {
+    // This local 2D shell does not need GTK's GL stack; keeping it out saves
+    // roughly 20 MiB of process-tree PSS on the reference session.
+    #[cfg(target_os = "linux")]
+    unsafe {
+        std::env::set_var("GDK_GL", "disable");
+        std::env::set_var("GALLIUM_DRIVER", "softpipe");
+    }
     if version_argument() {
         println!("AIO PAC Manager {}", env!("CARGO_PKG_VERSION"));
         return;
