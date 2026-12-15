@@ -1064,3 +1064,46 @@ Detached OpenPGP signatures cover every artifact, the SBOM, provenance, release 
 **Recovery / upgrade drill.** First-release version `0.1.0` has no published N−1; the frozen starter and `0.1.0` candidate fixtures are the exercised prior states. Forward migration is transactional (failed conflicting migration rolls back partial columns and rows); a newer database is refused before a backup is written; restore requires stopped writers, verifies checksum/integrity/schema, retains the displaced DB and sidecars, marks missing/changed manifests as `needs_repair` without deleting copies, leaves post-backup/untracked copies untouched and reports unresolved operations. Rehearsal time on the fixture suite is sub-second (8 tests in 0.19 s); no external provider inventory is altered by restore.
 
 **X05 / budget.** Final package compressed size is 14.3 MB (Debian), 15.4 MB (Fedora), 20.1 MB (Arch) for 53.3 MiB installed root (`55,926,361 B` measured root before packaging; dpkg Installed-Size `54,616 KiB`); compressed JS+CSS `132,218 B` (raw `486,768 B`) vs S21 `131,890 B` (+328 B; raw +1,116 B). Release unstripped length `77,187,536 B` vs S21 `76,686,872 B` (+500,664 B) now includes the linked `flatpak` feature and static bzip2/xz; stripped candidate is `54,923,120 B`. No daemon, polling or new background work was added; S22 adds no Rust/npm dependency. The absolute 220 MiB idle aim and fresh-session series remain deferred to S23 by D15.
+
+### S23-01 · Per-user release certification audit — release blocked
+
+2026-12-15 · revision: frozen candidate `fc42d3f` (artifacts in `dist/`) · actor: builder agent · status: **blocked / release NO-GO** · card: S23 · R01–R26 (R18 deferred) · E23, X01–X08, X08 handoff
+
+**Frozen candidate.** `fc42d3f` candidate hashes are unchanged from S22-01: `.deb` `966d1dae…` (14,334,872 B), Fedora RPM `d5984b41…` (15,432,107 B), Arch package `d7b61cae…` (20,105,950 B), SBOM `ce7d6cf6…`, provenance `1441803b…`, release notes `bc387bfe…`, binary stripped `5a31f271…` (54,923,120 B). Hosted CI `49437227178` on `6160498` passed Frontend and Rust; 208 default tests passed with 70 ignored. The candidate is signed only by the local rehearsal key `47EE9E07C183E1BFFAF57979FBE09D7D6B14F7E1`; no production release channel or owner signing key exists.
+
+**Additional candidate checks completed in this audit.** On host **M2 (Plasma Wayland)** the staged candidate binary passed the complete controlled F07 network-reversal journey inside `unshare -rn` (`SELECTION_LIVE_PASS`): A-fast/B-slow selected Origin A (1.44 s, 131,072 probe bytes), reversed fresh-epoch selected B (1.41 s), receipt/launch/remove passed, exact manual B produced no new probes, source toggle and keyboard Enter passed, final counters Origin A 7 requests / 3 probes / 2 full / 468,780 B and Origin B 7 / 4 / 2 / 526,124 B. S22 already recorded clean Ubuntu 24.04 M1/M3 packaged lifecycle, M2 offline/malicious-env smoke, final M1/M3 offline/menu and uninstall/reinstall retention with `Check` exact, Arch/Fedora clean package installs, and 8 migration/recovery tests.
+
+**Release record (blocked).**
+
+```text
+Version / revision / artifact SHA-256 / signer / channel / date:
+  0.1.0 / candidate fc42d3f / hashes above / local rehearsal signer 47EE9E07… (not authorized production key) /
+  candidate artifacts only, no authorized release channel / 2026-12-15
+Host packages and supported CPU, distro, desktop, toolkit and profile versions:
+  x86_64 Ubuntu 24.04.5 (M1 GNOME/Mutter Wayland, M3 GNOME/Mutter Xorg) and host PikaOS 4 Plasma/KWin Wayland (M2);
+  .deb reference + Fedora 43 RPM + Arch rolling zstd package installed in clean distro containers;
+  M4 Plasma Xorg not provisioned; no production support matrix signed by release owner.
+Build toolchain, lockfiles, SBOM and provenance references:
+  Rust 1.100.1, Node 26.15.0, npm 11.21.3; Cargo.lock/package-lock.json hashes in build-info.json;
+  SBOM.cdx.json 981 components; provenance.json and build-info.json in dist/ and package.
+E00–E23 including E07.a, E17.a, E17.b; X01–X08 evidence by candidate and environment:
+  Per-card evidence exists for R01–R26 except R18 deferred; E07.a native picker/drop remains open from S07.a;
+  candidate-level reruns are missing for Flatpak, AppImage, Debian/Ubuntu, Fedora, Arch, AUR, Alpine, Void XBPS,
+  Slackware, cross-family/product journeys, and full desktop/drop/focus/scaling/IME matrix. X05 fresh-session
+  series/soak not run; X07 owner waiver remains and accessibility is not signed.
+Open issues and mitigations; stop/rollback triggers and responsible owner:
+  Release is blocked; do not publish as GA. Required before a new gate: owner-authorized production channel/key/
+  rotation and signer, support owner/contact, pilot results, second-operator handoff rehearsal, provisioned
+  maintained M1–M4/foreign-family images and fixtures, full R01–R26/E23 candidate reruns, X01–X06/X08 candidate
+  evidence and X05 20 cold/20 warm/5-min idle fresh-session plus 50-cycle reliability runs. Any code change
+  creates a new artifact hash and reruns affected checks.
+Release decision, pilot result, support contact and next review:
+  NO-GO / blocked. No pilot users or support contact assigned. Re-audit after the blocking evidence and owner
+  inputs are supplied.
+```
+
+**Requirement audit.** R01–R05: candidate desktop smoke/lifecycle on M1/M2/M3 and offline/menu checks pass, but Nautilus/Dolphin real drops on the candidate, focus/scale/IME matrix, X11-only-through-XWayland and M4 are not re-proven. R06 Flatpak: prior S10 evidence only (not candidate artifact); real file-manager drops and mid-apply candidate run absent. R07 AppImage: prior S05/S06 evidence only; no candidate rerun. R08/R09/R10 Debian/Ubuntu/Fedora/Arch: prior S12–S15 labs only; candidate package installs in Fedora/Arch containers passed, but full candidate manager install/launch/remove journeys and different-family host reruns are absent. R11 AUR: prior S16 evidence only. R12 cross-family: prior S11/S17 evidence only. R13/E07.a: portable tar candidate lifecycle passed; S07.a native picker/drop cell remains open. R14–R16: candidate tar path passed; all other formats/drag/picker/removal/recovery cells not rerun on candidate. R17 sources: prior S08–S17 evidence only (Popular excluded). **R18 is explicitly deferred to the final card after S36 and excluded from S23 claims.** R19–R21 search/group/selection: S19/S20 evidence is pre-candidate; candidate F07 selection reversal passed M2 host above, but the full search/loaded-catalog journey on the candidate is not rerun. R22/R23 process/context: maintained throughout; see this ledger and handoff. R24/X05: release binary/assets/package budgets are recorded in S21/S22 evidence, but the fresh-session X05 series, 220 MiB claim and soak are open. R25/R26 Void/Slackware: prior S17.a/S17.b evidence only; candidate reruns and guest images absent. No functional defect was found in the candidate checks run in this audit; the block is missing required certification evidence and release-owner inputs, not a green-by-assumption result.
+
+**X-suite audit.** X01: M1/M2/M3 candidate smoke/lifecycle and screenshots exist; M4 and full drag/focus/scale/IME matrix do not. X02: automated state/restore tests and candidate uninstall/reinstall retention pass. X03: existing recovery/interruption tests and restore drill pass; candidate end-to-end interruption matrix across providers not rerun. X04: M1/M2 offline candidate smoke and malicious-`.env` isolation pass; candidate network reversal passes; stale Popular feed is excluded with R18 deferral and must not be claimed. X05: blocked — D14/D15 fresh-session idle series, 20 cold/warm starts and 50 sequential cycles per adapter not run; 220 MiB aim/fresh-session ceiling not claimed. X06: starter/0.1.0 fixture migration, failed-migration rollback, newer-schema refusal, corrupted/incomplete backup handling, verified restore/reconciliation and clean VM first migration/uninstall/reinstall pass. X07: owner waiver remains; not signed/passed. X08: context and ledger updated; second-operator handoff walkthrough not available and is a release blocker.
+
+**Next action.** Keep S23 blocked (release NO-GO) and do not start Phase 2/S27 or Snap/S24 until the owner supplies the production channel/key/support inputs, a second operator performs the handoff/runbook walkthrough, and the candidate or a new frozen hash passes the full required matrix, X05 series/soak and X07 decision. If a code change is made, freeze its new hashes and repeat affected/regression checks.
