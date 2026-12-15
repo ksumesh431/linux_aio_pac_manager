@@ -52,7 +52,26 @@ os.makedirs(ui.ARTIFACTS, exist_ok=True)
 
 
 def podman(*args: str) -> str:
-    return subprocess.run(["podman", *args], check=False, capture_output=True, text=True).stdout.strip()
+    # The app runs Podman with only PATH, HOME and XDG_RUNTIME_DIR, so it uses the
+    # host store; the soak's own XDG_DATA_HOME points at the disposable manager
+    # root and must not leak into these queries.
+    env = {
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "HOME": os.environ.get("HOME", ""),
+        "XDG_RUNTIME_DIR": os.environ.get("XDG_RUNTIME_DIR", ""),
+    }
+    try:
+        result = subprocess.run(
+            ["podman", *args],
+            check=False,
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=float(os.environ.get("AIO_PODMAN_TIMEOUT", "20")),
+        )
+        return result.stdout.strip()
+    except subprocess.TimeoutExpired:
+        return ""
 
 
 def managed_containers() -> list[str]:
@@ -203,7 +222,11 @@ def cycle(port, session, baseline_images: set[str]) -> float:
     ui.wait_for_text(port, session, "desk-clock", timeout=60)
     ui.click_exact(port, session, "Open")
     end = time.time() + 300
+    next_report = time.time()
     while time.time() < end and not managed_containers():
+        if time.time() >= next_report:
+            print(f"LAUNCH_WAIT {int(time.time() - (end - 300))}s containers={managed_containers()}", flush=True)
+            next_report = time.time() + 10
         time.sleep(0.3)
     assert managed_containers(), "the adapter did not start a managed container"
     podman("stop", *managed_containers())

@@ -6131,7 +6131,7 @@ impl OperationProvider for AppImageProvider {
                     .as_ref()
                     .ok_or_else(|| Failure::Known("invalid_plan".to_owned()))?;
                 if remove.provider == crate::services::packages::guest::PROVIDER {
-                    apply_guest_remove(remove).await?;
+                    apply_guest_remove(&self.paths, remove).await?;
                     return Ok(Observation::Absent);
                 }
                 #[cfg(feature = "flatpak")]
@@ -6854,7 +6854,7 @@ async fn plan_guest_removal(
     })
 }
 
-async fn apply_guest_remove(plan: &RemovePlan) -> Result<(), Failure> {
+async fn apply_guest_remove(paths: &DesktopPaths, plan: &RemovePlan) -> Result<(), Failure> {
     use crate::services::packages::guest;
     let installation_key = plan.installation_key.clone();
     let installation = load_installation(&installation_key)
@@ -6910,6 +6910,11 @@ async fn apply_guest_remove(plan: &RemovePlan) -> Result<(), Failure> {
     .update()
     .await
     .map_err(|error| Failure::Known(format!("database:{error}")))?;
+    if let Err(error) = fs::remove_dir_all(paths.apps.join(&installation_key))
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(installation = %installation_key, kind = ?error.kind(), "guest manifest cleanup failed");
+    }
     Ok(())
 }
 

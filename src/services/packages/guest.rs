@@ -819,6 +819,22 @@ pub async fn remove_container(name: &str) -> Result<(), GuestError> {
     if name.is_empty() || name.len() > 128 || name.chars().any(char::is_control) {
         return Err(GuestError::new("invalid_label", "the container name is invalid"));
     }
+    // Package tools create private directories under the guest home as their own
+    // service users; hand them back to the host user so the staging tree can be
+    // removed after the container exits. Best effort: stopped or mountless
+    // containers simply skip it.
+    let _ = podman(
+        RunnerAction::Install,
+        [
+            "exec".to_owned(),
+            name.to_owned(),
+            "chown".to_owned(),
+            "-R".to_owned(),
+            "0:0".to_owned(),
+            "/home/ubuntu/aio".to_owned(),
+        ],
+    )
+    .await;
     let output = podman(
         RunnerAction::RemoveOwned,
         ["rm".to_owned(), "--force".to_owned(), name.to_owned()],
