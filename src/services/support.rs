@@ -3,7 +3,8 @@
 //! The summary is intentionally aggregate-only: it never contains paths, URLs,
 //! display labels, search text, cookies, credentials or raw process output.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{Value, json};
@@ -55,6 +56,51 @@ pub fn diagnostics(data_dir: &Path) -> Value {
             "retired": directory_stats(&data_dir.join("retired")),
         },
     })
+}
+
+/// Keep only the newest `keep` log files and cap each at `limit` bytes.
+///
+/// Daily files are written by the framework; trimming happens once at startup
+/// before the logger opens its file, so a desktop launch never grows logs
+/// without bound.
+pub fn trim_logs(directory: &Path, keep: usize, limit: u64) {
+    let Ok(entries) = std::fs::read_dir(directory) else {
+        return;
+    };
+    let mut files: Vec<(SystemTime, PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if !file_type.is_file() {
+            continue;
+        }
+        let path = entry.path();
+        if path.extension().and_then(|extension| extension.to_str()) != Some("log") {
+            continue;
+        }
+        let Ok(metadata) = entry.metadata() else {
+            continue;
+        };
+        files.push((metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH), path));
+    }
+    files.sort_by_key(|left| std::cmp::Reverse(left.0));
+    for (_, path) in files.iter().skip(keep) {
+        let _ = std::fs::remove_file(path);
+    }
+    for (_, path) in files.iter().take(keep) {
+        let Ok(metadata) = std::fs::metadata(path) else {
+            continue;
+        };
+        if metadata.len() <= limit {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(path) else {
+            continue;
+        };
+        let start = bytes.len().saturating_sub(limit as usize);
+        let _ = std::fs::write(path, &bytes[start..]);
+    }
 }
 
 fn display() -> &'static str {

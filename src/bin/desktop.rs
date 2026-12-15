@@ -37,6 +37,7 @@ fn main() {
     let _guard = app::services::library::prepare(&data_dir).unwrap_or_else(|error| exit(error));
     let desktop_paths = DesktopPaths::prepare(&data_dir, Some(app::services::library::DATABASE_FILE))
         .unwrap_or_else(|error| exit_message(&error.to_string()));
+    app::services::support::trim_logs(&desktop_paths.logs_dir, 5, 2 * 1024 * 1024);
     let app_key = desktop_paths
         .load_or_create_app_key()
         .unwrap_or_else(|error| exit_message(&error.to_string()));

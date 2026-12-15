@@ -81,7 +81,8 @@ fn production_environment_ignores_dotenv_and_development_overrides() {
     assert_eq!(env.get::<PathBuf>("APP_BASE_PATH"), Some(base.clone()));
     assert_eq!(env.get::<String>("APP_KEY").as_deref(), Some("base64:persisted"));
     assert_eq!(env.get::<String>("DATABASE_URL"), None);
-    assert_eq!(env.get::<String>("LOG_CHANNEL").as_deref(), Some("stderr"));
+    assert_eq!(env.get::<String>("LOG_CHANNEL").as_deref(), Some("stderr,daily"));
+    assert_eq!(env.get::<String>("LOG_DAILY_DAYS").as_deref(), Some("5"));
     assert_eq!(env.get::<String>("SESSION_DRIVER").as_deref(), Some("cookie"));
     assert_eq!(env.get::<String>("AIO_TRACE_MARKER").as_deref(), Some("kept"));
 }

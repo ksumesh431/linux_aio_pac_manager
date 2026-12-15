@@ -64,6 +64,13 @@ export default function ManagerLayout({ children }: Props) {
                     })}
                 </nav>
 
+                <a
+                    href="/diagnostics"
+                    className="mt-6 rounded-md px-3 py-2 text-xs font-medium text-[#4b4b47] hover:bg-[#1b1b18]/5 dark:text-[#c9c8c2] dark:hover:bg-white/10"
+                >
+                    Diagnostics
+                </a>
+
                 <p className="mt-auto px-2 pt-6 text-xs leading-relaxed text-[#706f6c] dark:text-[#a1a09a]">
                     {preview ? 'Installation is only available in the desktop app.' : 'No sources connected yet.'}
                 </p>

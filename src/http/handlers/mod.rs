@@ -1,4 +1,5 @@
 pub mod catalog;
+pub mod diagnostics;
 pub mod directory_refreshes;
 pub mod file_selections;
 #[cfg(feature = "flatpak")]
