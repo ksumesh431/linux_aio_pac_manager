@@ -6,7 +6,7 @@ Use this as an append-only record of work, decisions and actual proof. The root 
 
 ## Initial state
 
-**No implementation card is verified.** The planning baseline was source inspection at `44f39cf`. No application, provider, native desktop, latency or release results are implied by the design. The first implementation record belongs to [S00](work/01-foundation.md#s00).
+**Historical S00 baseline; no implementation card was verified at that time.** The planning baseline was source inspection at `44f39cf`. No application, provider, native desktop, latency or release results are implied by the design. The first implementation record belongs to [S00](work/01-foundation.md#s00).
 
 ## Record template
 
@@ -596,7 +596,7 @@ The earlier failure was the missing `desktop-file-validate` binary in the defaul
 
 2026-12-13 · actor: builder agent + owner authorization · status: **rootless Podman substrate, supervised runner, exact image lifecycle and M1–M4 GUI proof pass; full X-gate matrix remains open** · card: S11 · R01–R04, R12, R24 · E11.
 
-**Decision and profile.** [D05](../02-architecture.md#decision-record) uses optional rootless Podman, never an administrator/daemon path. The pinned manifest is `resources/guest-profiles/ubuntu-24.04-gui-test.json`:
+**Decision and profile.** [D05](02-architecture.md#decision-record) uses optional rootless Podman, never an administrator/daemon path. The pinned manifest is `resources/guest-profiles/ubuntu-24.04-gui-test.json`:
 
 - Ubuntu 24.04 OCI base `docker.io/library/ubuntu@sha256:b7521181b30c566b297c6b60a0a59124213353c05552c67c76285ffef2866486`;
 - GUI test image `sha256:89c3d4d35c482b8cfd9f15e13523da2da6dea481aa8bdde3634a6356ce97297e` (`localhost/aio-gui-test:dev`), size **998,157,611 B**;
@@ -1107,3 +1107,71 @@ Release decision, pilot result, support contact and next review:
 **X-suite audit.** X01: M1/M2/M3 candidate smoke/lifecycle and screenshots exist; M4 and full drag/focus/scale/IME matrix do not. X02: automated state/restore tests and candidate uninstall/reinstall retention pass. X03: existing recovery/interruption tests and restore drill pass; candidate end-to-end interruption matrix across providers not rerun. X04: M1/M2 offline candidate smoke and malicious-`.env` isolation pass; candidate network reversal passes; stale Popular feed is excluded with R18 deferral and must not be claimed. X05: blocked — D14/D15 fresh-session idle series, 20 cold/warm starts and 50 sequential cycles per adapter not run; 220 MiB aim/fresh-session ceiling not claimed. X06: starter/0.1.0 fixture migration, failed-migration rollback, newer-schema refusal, corrupted/incomplete backup handling, verified restore/reconciliation and clean VM first migration/uninstall/reinstall pass. X07: owner waiver remains; not signed/passed. X08: context and ledger updated; second-operator handoff walkthrough not available and is a release blocker.
 
 **Next action.** Keep S23 blocked (release NO-GO) and do not start Phase 2/S27 or Snap/S24 until the owner supplies the production channel/key/support inputs, a second operator performs the handoff/runbook walkthrough, and the candidate or a new frozen hash passes the full required matrix, X05 series/soak and X07 decision. If a code change is made, freeze its new hashes and repeat affected/regression checks.
+
+### S23-02 · Blocker-reduction measurements, failures and handoff fixes — release remains blocked
+
+2026-12-15 · revision: frozen candidate `fc42d3f` (artifacts unchanged in `dist/`) · actor: builder agent + independent clean-context audit session · status: **blocked / release NO-GO; required X05 defects found** · card: S23 · R01–R26 (R18 deferred) · E23, X01–X08
+
+**New candidate checks and failures.**
+
+- **X05 fresh-session idle (clean Ubuntu 24.04.5 GNOME/Mutter Wayland VM, fresh GDM login, candidate `.deb` 0.1.0-1 launched through its desktop entry, empty manager data, 60 s settle, 60 samples every 5 s over 5 min):** PSS median **362,007 kB = 353.52 MiB**, p95 **362,157 kB = 353.67 MiB**, min 361,995 / max 362,157 kB; components desktop `111,371 kB`, WebKitWebProcess `231,426 kB`, WebKitNetworkProcess `19,360 kB`; mean CPU **0.0203%** of one core; 107 open fds, 64 threads; manager tree `1,219,899 B`; SQLite main file `4,096 B`. **FAIL** against the 220 MiB aim and the proposed D14 232/248 MiB ceiling; idle stability over the 5-minute series is flat (no continuing work/leak), but the owner must decide D14/D15 rather than treat the ceiling as met.
+- **X05 cold/warm launch (host M2 Plasma Wayland, frozen candidate staged root, offline `unshare -rn` with loopback, tauri-driver + WebKitGTK WebDriver; 20 clean fresh XDG-root launches and 20 relaunches with current schema/cache):** cold median **0.930 s**, p95 **0.957 s**, min 0.669 / max 0.957 s; first-migration launch **0.853 s**; warm median **0.910 s**, p95 **0.938 s**, min 0.648 / max 0.953 s. Absolute ≤3 s cold and ≤1.5 s warm thresholds pass; the timer includes tauri-driver/WebDriver startup, so the S00 web-process B0 20% comparison is not method-matched and is not claimed.
+- **X05 50-cycle reliability soak (frozen candidate staged root on M2, portable-tar F07 auto-install/remove through the native UI, offline loopback origins, sentinel outside owned app dirs and preserved user document):** 50 cycles completed, median **4.983 s**, p95 **4.990 s**; sentinel and user document unchanged; no residual app dirs, desktop exports or active installation rows; warm PSS before `388,636 kB` → after `423,640 kB` = **+9.01%** (under 10%, high). **FAIL:** `staging/` grew by exactly one directory per cycle to **50 residual staging dirs / 13,233,750 B**, violating the zero-growing-orphan/residual requirement. Root cause is confirmed in source: `catalog::prepare_offer` stages the downloaded offer under a fresh `intake_key`, while `installations::complete_publication` removes `staging_root(operation_key)` and never removes the intake staging directory. Required remediation for a new candidate: remove the intake staging tree after verified completion (and safe failure/repair rules), add a regression test, rebuild/freeze new hashes and rerun affected packaging/VM/selection/search evidence. The remaining adapters were not soaked because their pinned test images/fixtures are not available in this cleanup state.
+- **Candidate search and loaded-catalog budgets (host M2 candidate staged root):** `tests/e2e/search_journey.py` passed (`SEARCH_JOURNEY_PASS`) over the 100k-offer/50k-group fixture including ranking/Unicode/IME/stale-response/source/revision states. `tests/e2e/search_budget.py`: empty PSS median `377,613 kB` (12 samples), first native load **7.21 s**, steady loaded median `406,726 kB` = **+28.43 MiB** (<64 MiB), 500 typed searches median **209 ms** / p95 **232 ms** (<300 ms), post-series loaded median `449,617 kB` = **+70.32 MiB**, exceeding the 64 MiB gate (S20 was 55.03 MiB on the pre-candidate build). **FAIL:** post-500-search loaded PSS must be remediated/explained in a new candidate; search correctness itself passes.
+- **Other blocker-reduction checks:** M2 candidate F07 network reversal repeated successfully (`SELECTION_LIVE_PASS`, 1.44 s / 1.41 s, 131,072 probe bytes, manual exact no probes, source toggle and keyboard pass). These tests plus the S22 candidate lifecycle/retention/offline/package checks are the only candidate-level passes; they do not close provider/desktop matrix gaps.
+
+**Independent X08 handoff audit.** A fresh-context independent operator session (disclosed as automated, not a human release approver) read only the handoff-ledger path, verified all six `dist/` hashes and signatures/public-key identity, found the active blocked card/next action reproducible, and reported documentation defects. Fixed in this follow-up: stale “no VM/no remote CI” statements, duplicated current-check text, status ordering/wording, X07 waiver scope made explicit (S10 pass-only; no S23 waiver), M1/M2/M3 evidence claims split per environment, X05 protocol linked with new scripts/measurements, Q10 owner checklist completed including supported host list, complete release-record fields and per-cell matrix added, concrete release/incident runbook added to `14-delivery.md`, broken D05 link fixed, initial-ledger historical framing clarified. A human/second-operator release approval is still absent and is recorded as a blocker.
+
+**Release-owner input checklist (must be supplied; not builder assumptions).** (1) authorized production distribution channel(s) and release signing key fingerprint/public key/custody/rotation procedure — candidate rehearsal key `47EE9E07…` is not authorized production trust; (2) signed supported host matrix (CPU/distro/desktop/toolkit/session/provider profile versions, including M4 disposition); (3) named release owner and support owner/contact/process; (4) pilot scope/users/results on the frozen candidate or new hash; (5) D14/D15 memory ceiling decision and X07 accessibility waiver/scope decision (or remediation); (6) explicit disposition/owner decision for any matrix cell that cannot be provisioned without changing scope. Production diagnostics redaction/user-facing summary has not been exercised on the candidate and remains a release support gap.
+
+**Candidate cell matrix (frozen `fc42d3f`).**
+
+| Area | Candidate result | Remaining evidence/defect |
+|---|---|---|
+| M1 GNOME/Mutter Wayland | Packaged lifecycle install/launch/check/remove, menu launch, offline smoke, uninstall/reinstall retention PASS (S22) | No fresh Nautilus/Dolphin drop on candidate; no full focus/scale/IME/XWayland matrix on candidate |
+| M2 Plasma/KWin Wayland | Packaged offline malicious-env smoke, F07 reversal, cold/warm launches, search journey PASS | 50-cycle soak FAIL staging leak; post-500 search PSS FAIL; loaded-catalog steady pass; no Dolphin drop/focus/scale/IME matrix on candidate |
+| M3 GNOME/Mutter Xorg | Packaged lifecycle install/launch/check/remove PASS (S22) | No Xorg picker/drop/focus/scale/IME matrix on candidate; no M4 waiver recorded for S23 |
+| M4 Plasma/KWin Xorg | Not run | Plasma overlay was removed during disk cleanup; maintain a provisioned M4 image or record explicit owner decision (S12 waiver was pass-only) |
+| Portable tar | F07 auto/manual candidate flows and S22 lifecycle PASS | 50-cycle leak defect and per-adapter soak incomplete |
+| AppImage / Flatpak / Debian / Ubuntu / Fedora / Arch / AUR / Alpine / Void / Slackware | Prior card evidence only | Not rerun on candidate `fc42d3f`; exact pinned guest/test images and fixture availability must be provisioned for candidate reruns; E07.a native picker/drop open |
+| Search / selection / offline | M2 candidate search journey, F07 reversal, M1/M2 offline smoke PASS | Loaded-catalog post-search PSS FAIL; stale Popular excluded with deferred R18 |
+| Recovery / schema | X06 fixture migration/rollback/newer-refusal/tampered-backup/restore reconciliation tests and clean VM first migration/uninstall/reinstall PASS | Candidate-wide provider interruption matrix not rerun; support diagnostics gap above |
+
+**Updated release record (blocked NO-GO).**
+
+```text
+Version / revision / artifact SHA-256 / signer / channel / date:
+  0.1.0 / fc42d3f / S22-01 hashes / local rehearsal signer 47EE9E07… (not production-authorized) / candidate artifacts only / 2026-12-15
+Host packages and supported CPU, distro, desktop, toolkit and profile versions:
+  Ubuntu 24.04.5 x86_64 M1 GNOME Wayland + M3 GNOME Xorg; PikaOS 4 Plasma/KWin Wayland M2 host;
+  Fedora 43 and Arch rolling package-install containers; no owner-signed host matrix; M4 absent
+Build toolchain, lockfiles, SBOM and provenance references:
+  Rust 1.100.1, Node 26.15.0, npm 11.21.3; lockfile hashes in build-info.json; SBOM 981 components;
+  provenance.json + build-info.json; detached signatures verified with candidate public key
+E00–E23 including E07.a, E17.a, E17.b; X01–X08 evidence by candidate and environment:
+  S22/S23 candidate passes above; full provider/product/desktop matrix not rerun; E07.a picker/drop open;
+  X05 fails idle ceiling, post-search PSS and staging-leak soak; cold/warm absolute pass; X07 no S23 waiver;
+  X06 passes; independent automated X08 audit complete; human second operator unavailable
+For a Snap candidate: Q11 decision, E24–E26, supported snapd range and retention proof:
+  Not applicable — Q11 open; S24–S26 not started
+For a Phase 2 candidate: E27–E36 incl. suffixes, update support and policy, advisory coverage/owner, CLI schema and packaged Open With evidence:
+  Not started — Phase 2 entry gate requires verified S23
+Performance vs B0 and previous release; disk cost of each provider:
+  Candidate stripped binary 54,923,120 B; packages 14.3 MB deb / 15.4 MB rpm / 20.1 MB Arch; JS+CSS 132,218 B gzip;
+  fresh-session idle 353.5 MiB median/353.7 MiB p95 (220 MiB aim and proposed 232/248 MiB fail);
+  first load 7.21 s; steady loaded +28.43 MiB; post-500-search +70.32 MiB (64 MiB gate fail);
+  50-cycle tar PSS +9.01% but 50 staging dirs/13,233,750 B leaked; provider images/storage not reprovisioned
+Schema + receipt versions, oldest supported upgrade, recovery rehearsal:
+  Schema 9 migrations; receipt version 1; frozen starter (3 migrations) and 0.1.0 candidate fixtures;
+  transactional failed-migration rollback, newer-schema refusal, corrupt/partial backup handling,
+  verified restore with displaced-state retention/manifest reconciliation all pass
+Open issues and mitigations; stop/rollback triggers and responsible owner:
+  NO-GO owner: release owner (unnamed/absent); stop triggers: staging leak, memory/search budgets, missing matrix,
+  absent production key/channel/support/pilot/D14-D15/X07 decisions. Remediate in new candidate and rerun affected checks.
+Release decision, pilot result, support contact and next review:
+  BLOCKED / NO-GO; no pilot users, no support contact; re-audit only after remediation and owner inputs.
+```
+
+**Reproduction commands.** Candidate staged binary `dist/build/root/usr/bin/aio-pac-manager`, `WEBKIT_WEBDRIVER=/tmp/wkdriver/usr/bin/WebKitWebDriver`, `TAURI_DRIVER=$HOME/.cargo/bin/tauri-driver`, `AIO_DESKTOP_BIN` pointing at that candidate binary. Fresh-session idle: copy `tests/e2e/release_idle.py` to the clean VM, launch the installed package through `gtk-launch com.kp.aiopacmanager` from a fresh login with empty XDG data, then run `python3 /tmp/release_idle.py` (60 s settle, 300 s, 5 s interval). Cold/warm and cycle soak: run `tests/e2e/release_launch_budget.py` / `release_cycle_soak.py` inside `unshare -rn` with `ip link set lo up` for offline isolation (the cycle script starts the F07 loopback origins and now fails if staging residue remains). Search: `python3 tests/e2e/search_journey.py` and `python3 tests/e2e/search_budget.py` with the same candidate binary/environment. Candidate `dist/` checksums/signatures verify with `cd dist && sha256sum -c SHA256SUMS` and `gpg --dearmor < release-public.asc > /tmp/release.gpg && gpgv --keyring /tmp/release.gpg SHA256SUMS.asc SHA256SUMS`.
+
+**Status.** S23 remains blocked; no candidate artifact was modified, rebuilt, released or claimed; no Phase 2/S24 work may start.

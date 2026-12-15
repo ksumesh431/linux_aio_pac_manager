@@ -8,7 +8,7 @@ are not part of the release and live under `~/.cache/aio-s10`.
 - Ubuntu 24.04 cloud image: `~/.cache/aio-s10/noble-server-cloudimg-amd64.img`
 - QEMU 11 and firmware extracted under `/tmp/aio-s10/qemu`
 - GNOME overlay: `~/.cache/aio-s10/vm-gnome` (SSH `127.0.0.1:2221`)
-- Plasma overlay: `~/.cache/aio-s10/vm-plasma` (SSH `127.0.0.1:2222`)
+- Plasma overlay: historically `~/.cache/aio-s10/vm-plasma` (SSH `127.0.0.1:2222`); **currently not provisioned** (deleted during S22 disk cleanup). Recreate M4 from a maintained Plasma/KWin Xorg image with exact pinned packages and record the new environment before claiming any M4 cell.
 
 Each overlay was created with `qemu-img create -f qcow2 -F qcow2 -b ...`.
 Cloud-init creates user `aio` with SSH key `id_ed25519` and passwordless sudo.
@@ -38,8 +38,7 @@ LD_LIBRARY_PATH=/tmp/aio-s10/qemu/root/usr/lib/x86_64-linux-gnu \
   `Type=wayland`.
 - **M3** — GNOME/Mutter Xorg: same VM, `WaylandEnable=false`, restart GDM, then
   `loginctl` must report `Type=x11`.
-- **M4** — Plasma/KWin Xorg: SDDM autologin with the `plasma`/X11 session; verify
-  `Type=x11` and `kwin_x11`.
+- **M4** — Plasma/KWin Xorg: provision a maintained Plasma/KWin Xorg guest (the historical overlay is gone); SDDM autologin with the `plasma`/X11 session; verify `Type=x11` and `kwin_x11`. Host `startplasma-x11` exists but is not a substitute for the recorded VM cell.
 
 ## Guest app build
 
