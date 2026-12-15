@@ -82,6 +82,18 @@ Provider and matrix work is part of the **current** card's evidence even when CI
 7. **Go/no-go and publication.** Record the completed [release record](#release-record-template). Publish only the frozen verified artifacts through the authorized channel with checksums, signatures, provenance, SBOM, release notes, known limitations, tested matrix, upgrade requirements, support contact and rollback/forward-repair instructions. Stop rollout on any severity 1/2 regression.
 8. **Incident and recovery drill.** Follow [failed startup/restore](#failed-startup--db-restore) and [release rollback](#upgrades-and-recovery): stop writers, preserve damaged/backup state, classify severity, reproduce in a disposable fixture, repair or roll forward, reconcile external app state without deleting unmatched copies, record affected IDs and restart rollback if the same failure recurs. Never distribute a replacement hash as if it were the tested candidate.
 
+### Production signing (CI, D38)
+
+The production channel is **GitHub Releases** for `github.com/ksumesh431/linux_aio_pac_manager`. Signing is **CI-only** and uses the tag-only [release workflow](../../.github/workflows/release.yml).
+
+1. **Create the key offline.** On a trusted machine, generate a dedicated release key (do not reuse the candidate rehearsal key or the S18 directory key), export the private key, public key and a revocation certificate, and keep offline backups. Publish the public key and full fingerprint in the repository and release notes.
+2. **Protect the workflow.** Create a GitHub Environment named `release` with required reviewers (the release owner), and add `RELEASE_GPG_PRIVATE_KEY`, `RELEASE_GPG_PASSPHRASE` and `RELEASE_GPG_KEY_ID` as environment secrets. Protect the release tags and `main`; the workflow runs only on `v*` tags or manual dispatch, never on pull requests. Pin third-party actions and keep the signing job minimal.
+3. **Sign the tested artifact.** The workflow builds from the tagged commit, packages the `.deb`, RPM and Arch artifacts, then signs the exact files with `packaging/finalize-release.py`. It verifies `SHA256SUMS` and every detached signature before publishing. A code change produces a new tag and a new release; never replace an artifact under an existing tag.
+4. **Publish.** `gh release create` uploads the packages, SBOM, provenance, release notes, `SHA256SUMS`, public key and signatures to GitHub Releases. Users verify the checksums and signatures against the published public key.
+5. **Rotate and revoke.** Publish the next public key in a signed release before switching the signing key; accept either key during the documented overlap. If a key is compromised, revoke it, publish a security notice, re-sign the affected release with the new key and keep the old artifacts for audit. Never lower a sequence or silently replace a hash.
+
+**Caveat:** a GitHub Actions secret is storage plus a protected workflow, not hardware custody. The private key is decrypted in the runner while signing. For stronger custody, switch to offline signing on a trusted machine and upload the signed files to the same GitHub Release. Do not describe CI signing as hardware-backed custody.
+
 ## Risk register
 
 Review at each relevant card. `H/M/L` are initial qualitative likelihood and impact, not observed rates.

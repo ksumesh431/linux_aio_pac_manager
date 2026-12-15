@@ -9,6 +9,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -95,12 +96,19 @@ def main() -> int:
     sums = DIST / "SHA256SUMS"
     sums.write_text("".join(checksum_lines))
     env = dict(os.environ, SOURCE_DATE_EPOCH=str(epoch))
-    for path in signable + [sums]:
-        output = path.with_name(path.name + ".asc")
-        if output.exists():
-            output.unlink()
-        run(
-            [
+    passphrase = os.environ.get("AIO_SIGNING_PASSPHRASE")
+    passphrase_file = None
+    if passphrase:
+        handle, passphrase_file = tempfile.mkstemp(prefix="aio-signing-", text=True)
+        with os.fdopen(handle, "w") as secret:
+            secret.write(passphrase)
+        os.chmod(passphrase_file, 0o600)
+    try:
+        for path in signable + [sums]:
+            output = path.with_name(path.name + ".asc")
+            if output.exists():
+                output.unlink()
+            command = [
                 "gpg",
                 "--batch",
                 "--yes",
@@ -108,13 +116,15 @@ def main() -> int:
                 "--detach-sign",
                 "--local-user",
                 key,
-                "--output",
-                str(output),
-                str(path),
-            ],
-            env=env,
-        )
-        run(["gpg", "--batch", "--verify", str(output), str(path)], capture=True)
+            ]
+            if passphrase_file:
+                command += ["--pinentry-mode", "loopback", "--passphrase-file", passphrase_file]
+            command += ["--output", str(output), str(path)]
+            run(command, env=env)
+            run(["gpg", "--batch", "--verify", str(output), str(path)], capture=True)
+    finally:
+        if passphrase_file:
+            os.unlink(passphrase_file)
     public_key = run(["gpg", "--armor", "--export", key], capture=True)
     if not public_key:
         raise SystemExit("the release public key could not be exported")
