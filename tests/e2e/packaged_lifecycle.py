@@ -184,6 +184,16 @@ def phase_install() -> None:
             live.stop_driver(process, port, session)
 
 
+def wait_check_terminal(timeout=60):
+    end = time.time() + timeout
+    while time.time() < end:
+        row = db_scalar("SELECT state FROM operations WHERE kind = 'check' ORDER BY id DESC LIMIT 1")
+        if row and row[0] in ("succeeded", "failed", "cancelled"):
+            return
+        time.sleep(0.2)
+    raise RuntimeError("the check operation did not reach a terminal state")
+
+
 def phase_verify() -> None:
     assert MANAGER.is_dir(), "retained manager data is missing after package uninstall"
     rows = db_scalar(
@@ -206,6 +216,7 @@ def phase_verify() -> None:
         wait_text(port, session, "exact", timeout=10)
         click_text(port, session, "Run check", exact=True)
         live.wait_for_reloaded_text(port, session, "Check complete", timeout=TIMEOUT)
+        wait_check_terminal()
         click_text(port, session, "Open library")
         wait_text(port, session, "Remove…", timeout=TIMEOUT)
         for marker in markers_under(app_dir):

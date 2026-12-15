@@ -1,9 +1,9 @@
 # AIO PAC Manager — current handoff
 
 **Last updated:** 2026-12-15 · **Phase:** S00–S17.b completed as recorded (S07.a/S08/S09 have documented open cells); S18 deferred; S19–S22 verified; **S23 candidate `2a43477` passes the measured X05 budgets and E07.a native picker/drops; release still NO-GO**.
-**Repository state:** `main` at `4d0b4dc` plus the owner-input/CI-release updates; candidate `2a43477` remains the latest frozen artifact. Frozen `fc42d3f` remains in ignored `dist/`; the final candidate is in ignored local `~/.cache/aio-s23/2a43477/`. [S23-03](docs/plan/evidence.md#s23-03--corrective-candidate-and-native-reruns)/[S23-04](docs/plan/evidence.md#s23-04--memory-pressure-corrective-candidate-2114638--x05-budgets-pass-release-remains-blocked)/[S23-05](docs/plan/evidence.md#s23-05--redacted-diagnostics-gl-free-idle-shell-and-native-intake-closure--release-still-blocked).
+**Repository state:** `main` at `3597237` plus the S23-08 evidence; candidate `3597237` (v5) is the latest frozen artifact in ignored `~/.cache/aio-s23/3597237/`. Frozen `fc42d3f` remains in ignored `dist/`; the final candidate is in ignored local `~/.cache/aio-s23/2a43477/`. [S23-03](docs/plan/evidence.md#s23-03--corrective-candidate-and-native-reruns)/[S23-04](docs/plan/evidence.md#s23-04--memory-pressure-corrective-candidate-2114638--x05-budgets-pass-release-remains-blocked)/[S23-05](docs/plan/evidence.md#s23-05--redacted-diagnostics-gl-free-idle-shell-and-native-intake-closure--release-still-blocked).
 
-**Current S23 work:** catalog staging is journal-owned and terminal cleanup is regression-tested. The Linux WebKit view disables accelerated compositing, uses the document cache model, applies WebKitGTK memory-pressure reclaim (150/201 MiB, no kill) through a one-file vendored Wry patch, and the shell disables GTK's GL stack. A redacted `--diagnostics` summary is implemented. Candidate `2a43477` measures **201.13/201.15 MiB** idle, **+39.29 MiB** after 500 searches, zero soak residue and sub-second startup; it passes real Nautilus/Dolphin picker/drop, M3/M4 packaged lifecycles, Fedora GTK, the Flatpak `beta` branch, the M4 Flatpak rerun and the mid-apply kill/recovery drill. Owner inputs are recorded in D38: GitHub Releases, CI signing via a protected `release` environment, Ubuntu 24.04/26.04 LTS + Fedora 43 + Arch rolling on x86_64, owner `ksumesh431`, pilot with friends including Ubuntu 26.04. D39 decides: bundle/ref and AppImage/guest soaks are not waived (use the OS drop path), guest soaks scope to Ubuntu/Fedora/Arch, add a read-only `/diagnostics` page, and keep stderr plus five 2 MiB local daily logs with startup trim. Remaining: Fedora/Arch/Ubuntu 26.04 VM provisioning and matrix, bundle/ref and soak runs, diagnostics UI/log code and a new candidate, first CI release run with the production key.
+**Current S23 work:** catalog staging is journal-owned and terminal cleanup is regression-tested. The Linux WebKit view disables accelerated compositing, uses the document cache model, applies WebKitGTK memory-pressure reclaim (150/201 MiB, no kill) through a one-file vendored Wry patch, and the shell disables GTK's GL stack. Candidate `3597237` (v5) adds the read-only `/diagnostics` page and bounded local daily logs (five 2 MiB files, startup trim). X05 on v5: Arch Plasma Wayland idle **202.44/202.46 MiB**, search steady **+20.71** / post-500 **+32.87 MiB** at p95 **193 ms**, tar soak **0 residue / +3.37%**, cold p95 **0.978 s** / warm **0.963 s**. Arch packaged install/launch/menu/removal passes; the packaged Check/Open sequence hit a WebDriver navigation timeout (harness). Fedora 43 desktop install is still running; Ubuntu 26.04 is downloaded but not provisioned; Flatpak bundle/ref and AppImage/guest soaks are pending via the OS drop path. Owner inputs are recorded in D38; CI signing uses the protected `release` environment and the production key fingerprint `EF85C147DAE8E2DC0E176BE838BC4D7ED5716891` (expires 2105-11-26).
 
 ## Read in this order
 
@@ -131,16 +131,17 @@
 - **QEMU after `/tmp` cleanup:** if `/tmp/aio-qemu` is gone, extract `qemu-system-x86` and its dependencies with `apt-get download` (no root install); `-L` must point at `/usr/share/seabios` and `LD_LIBRARY_PATH` at the extracted lib directory.
 - Known quirk: the server logs `GET 499` for static assets even when they load; direct curl and screenshots prove delivery. Do not “fix” working assets from that log alone. Activity pages do not auto-refresh; reload to see a plan reach review.
 
-## Next exact action: provision the remaining hosts and freeze the next candidate
+## Next exact action: finish Fedora/Ubuntu and the remaining cells
 
-Candidate `2a43477` remains the latest frozen artifact; the owner inputs and CI-signing workflow are now recorded (D38), and the delegated decisions are D39. S23 is still **blocked / release NO-GO**.
+Candidate `3597237` (v5) is frozen locally with the diagnostics page and bounded logs. S23 remains **blocked / release NO-GO**.
 
-1. **Provision Ubuntu 26.04 LTS, Fedora 43 and Arch rolling desktop VMs** (GNOME/Mutter and KDE/KWin, Wayland and Xorg where offered) and run the packaged lifecycle, picker/drop, provider journeys and matrix cells. Do not claim a host/desktop until it has real evidence.
-2. **Run the not-waived cells:** Flatpak bundle/`.flatpakref` via the OS drop path, AppImage 50-cycle soak, and Ubuntu/Fedora/Arch guest 50-cycle soaks. Record missing adapters as outside the official support list.
-3. **Implement D39:** read-only `/diagnostics` page and bounded local daily logs (five 2 MiB files, startup trim). Freeze a new candidate hash and rerun affected X05/native checks.
-4. **First CI release:** create the protected `release` environment, add the three GPG secrets and run the tag-only workflow. Verify the public key/fingerprint and checksums on the GitHub Release. The production key must be generated offline, not in CI.
+1. **Finish Fedora 43:** complete the desktop install, install the v5 RPM, and run the packaged lifecycle, picker/drop and GNOME/KDE cells.
+2. **Provision Ubuntu 26.04 LTS:** boot the downloaded image, install the v5 `.deb`, and run the pilot/matrix cells.
+3. **Run the not-waived cells:** Flatpak bundle/`.flatpakref` and AppImage/guest 50-cycle soaks via the OS drop path; record missing adapters as outside the official support list.
+4. **Close the support/log checks:** verify the daily log rotation/trim on a running candidate and decide whether the diagnostics page needs a copy button.
+5. **Release:** after all required cells pass and the owner go/no-go, push the `v*` tag; the protected `release` environment signs and publishes through GitHub Releases.
 
-Keep R18/Popular deferred to after S36. Do not publish or start Phase 2/S24 until the remaining evidence and the first CI release run are complete.
+Keep R18/Popular deferred to after S36. Do not publish before the remaining evidence and the owner go/no-go.
 
 ## Update protocol
 

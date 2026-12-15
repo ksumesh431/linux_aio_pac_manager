@@ -1292,4 +1292,23 @@ Stripped binary **55,048,304 B**, SHA-256 `3b2ae03bd70a7114821e6ba3cb3426775941e
 
 **Still blocking release.** Fedora/Arch/Ubuntu 26.04 desktop provisioning and matrix, Flatpak bundle/ref and AppImage/guest soak results, the diagnostics/log candidate, and the first CI release run. S23 remains **blocked / NO-GO**.
 
+### S23-08 · Diagnostics page, bounded logs and Arch rolling lifecycle — release still blocked
+
+2026-12-15 · predecessor `2a43477` · candidate `3597237` (code `9916247` plus formatting) · status **active / release NO-GO** · S23/E23 · [D39](02-architecture.md#decision-record).
+
+**Changes.** Added a desktop-only read-only `/diagnostics` route and a Diagnostics link in the shell; the page renders the existing redacted summary for inspection/copy. Production keeps stderr and adds a daily local log with a startup trim to the newest five 2 MiB files (10 MiB cap). Tests cover the redacted summary, the route (text/plain, no paths), and the trim. No search, selection, ownership or trust change.
+
+**Artifacts (local rehearsal).** `~/.cache/aio-s23/3597237/`: `.deb` 14,363,512 B `c5f83d76…`; Fedora RPM 15,475,711 B `ed264ea7…`; Arch 20,157,194 B `c5a07a1b…`; stripped binary 55,067,120 B `a73e284b…`; SBOM `1f34da04…`; provenance `ca14cce2…`. `sha256sum -c SHA256SUMS` and the local rehearsal signatures pass. Automated gate: fmt, default and `--features flatpak` clippy, `cargo test --locked` (**212 passed, 0 failed, 70 ignored**), Flatpak test, frontend typecheck/lint/build.
+
+| Workload | Result |
+|---|---|
+| Arch rolling Plasma 6.8.4 Wayland, WebKitGTK 2.54.5, installed Arch package, fresh login, empty data, 60 samples/5 min | PSS **202.44 MiB median / 202.46 MiB p95**, CPU **0.0203%**, 38 threads |
+| Host M2 loaded search, 100k offers/50k groups, 500 typed queries | steady **+20.71 MiB**, post-500 **+32.87 MiB**, median 176 ms, p95 **193 ms** |
+| Host M2 50-cycle portable tar soak | **0 residue**, **+3.37%** warm PSS, median 4.986 s, p95 5.030 s |
+| Host M2 offline startup, 20 cold / 20 warm | cold p95 **0.978 s**, warm p95 **0.963 s**, first migration **0.636 s** |
+
+**Native checks.** Arch rolling (Plasma 6.8.4 Wayland, GNOME 51.2, WebKitGTK 2.54.5) installed the Arch package, passed the packaged install/launch, menu launch without the manager, and removal with the app directory/export gone and the DB state `removed`. The packaged `verify` Check/Open sequence hit a WebDriver navigation timeout after `Check complete` (the launch marker was not observed); this is recorded as a harness failure, not a product pass. The read-only `/diagnostics` page rendered the redacted JSON natively on Arch; the daily log file appeared at `storage/logs/laravel.2026-12-15.log`.
+
+**Still open.** Fedora 43 desktop installation is still running (the group install is large); the Fedora package lifecycle and GNOME/KDE cells are pending. Ubuntu 26.04 LTS is downloaded but not provisioned. Flatpak bundle/`.flatpakref` and the AppImage/guest 50-cycle soaks remain to be run via the OS drop path (D39). S23 remains **blocked / NO-GO**.
+
 **Search experiment and next candidate.** The one-observer diagnostic completed the same 500 typed searches at 198 ms p95 and **+73.41 MiB** with zero swap PSS; thus changing the driver alone would still fail. A disposable profiling shim configured the documented construct-only WebKit pressure setting and ran the original polling workload on the `5499b18` runtime. That trial measured **+18.16 MiB** loaded steady, **+29.48 MiB** post-500-search and **196 ms p95**; WebKit web PSS grew 8,708 kB instead of 85,286 kB in the quiet unmodified run. The shim is diagnostic only. [D35](02-architecture.md#decision-record) puts the demonstrated policy into the pinned Wry context and requires new candidate checks. Neither diagnostic changes `5499b18`'s recorded quiet failure.
