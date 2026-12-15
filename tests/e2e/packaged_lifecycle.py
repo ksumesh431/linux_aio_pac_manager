@@ -205,7 +205,7 @@ def phase_verify() -> None:
         click_text(port, session, "Run check", exact=True)
         live.wait_for_reloaded_text(port, session, "Check complete", timeout=TIMEOUT)
         click_text(port, session, "Open library")
-        wait_text(port, session, "Installed", timeout=10)
+        wait_text(port, session, "Remove…", timeout=TIMEOUT)
         for marker in markers_under(app_dir):
             marker.unlink()
         click_text(port, session, "Open")
