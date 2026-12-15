@@ -202,7 +202,7 @@ def phase_verify() -> None:
         click_text(port, session, "Check")
         live.wait_for_reloaded_text(port, session, "Check result", timeout=TIMEOUT)
         wait_text(port, session, "exact", timeout=10)
-        click_text(port, session, "Confirm")
+        click_text(port, session, "Run check", exact=True)
         live.wait_for_reloaded_text(port, session, "Check complete", timeout=TIMEOUT)
         click_text(port, session, "Open library")
         wait_text(port, session, "Installed", timeout=10)
