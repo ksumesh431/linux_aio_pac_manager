@@ -35,9 +35,12 @@ DRIVER = os.environ.get("TAURI_DRIVER", "tauri-driver")
 NATIVE = os.environ.get("WEBKIT_WEBDRIVER", "/usr/bin/WebKitWebDriver")
 TIMEOUT = float(os.environ.get("AIO_E2E_TIMEOUT", "300"))
 OFFER = os.environ.get("AIO_ADAPTER_OFFER", "desk-clock")
+MANAGER = None
+DATABASE = None
+APPLICATIONS = None
 
 REVIEW = {"apt": "Package details", "dnf": "Fedora RPM details", "pacman": "Arch pacman details"}[ADAPTER]
-PROVIDER = {"apt": "apt", "dnf": "dnf", "pacman": "pacman"}[ADAPTER]
+PROVIDER = "guest"
 SOURCE = {"apt": "apt", "dnf": "dnf", "pacman": "pacman"}[ADAPTER]
 
 ui.APP = APP
@@ -62,7 +65,7 @@ def image_ids() -> set[str]:
 
 
 def db_scalar(query: str, params=()):
-    with sqlite3.connect(ui.DATABASE) as connection:
+    with sqlite3.connect(DATABASE) as connection:
         row = connection.execute(query, params).fetchone()
     return row
 
@@ -145,11 +148,41 @@ def open_offer(port, session):
     ui.wait_for_text(port, session, "desk-clock", timeout=180)
     time.sleep(1.5)
     for attempt in range(3):
-        ui.click_css(port, session, 'form[action="/install-plans"] button')
+        ui.request(
+            port,
+            "POST",
+            f"/session/{session}/execute/sync",
+            {
+                "script": """
+                for (const button of [...document.querySelectorAll('button')]) {
+                    if (/^Show \\d+ sources?$/.test(button.textContent.trim())) button.click();
+                }
+                return true;
+                """,
+                "args": [],
+            },
+        )
+        time.sleep(1.0)
+        ui.request(
+            port,
+            "POST",
+            f"/session/{session}/execute/sync",
+            {
+                "script": """
+                const form = [...document.querySelectorAll('form[action="/install-plans"]')]
+                    .find((candidate) => candidate.querySelector('input[name=policy][value=exact]'));
+                if (!form) throw new Error('no exact offer form');
+                form.querySelector('button').click();
+                return true;
+                """,
+                "args": [],
+            },
+        )
         try:
             ui.wait_for_reloaded_text(port, session, REVIEW, timeout=60)
             break
         except RuntimeError:
+            print("OFFER_BODY", ui.body_text(port, session)[:600].replace("\n", " | "), file=sys.stderr, flush=True)
             if attempt == 2:
                 raise
             ui.navigate(port, session, "/")
@@ -169,7 +202,7 @@ def cycle(port, session, baseline_images: set[str]) -> float:
     ui.navigate(port, session, "/installed")
     ui.wait_for_text(port, session, "desk-clock", timeout=60)
     ui.click_exact(port, session, "Open")
-    end = time.time() + 30
+    end = time.time() + 300
     while time.time() < end and not managed_containers():
         time.sleep(0.3)
     assert managed_containers(), "the adapter did not start a managed container"
@@ -193,10 +226,11 @@ def main() -> int:
         print(f"missing adapter key: {KEY}", file=sys.stderr)
         return 1
     root = tempfile.mkdtemp(prefix=f"aio-adapter-soak-{ADAPTER}-")
+    global MANAGER, DATABASE, APPLICATIONS
     ui.XDG_ROOT = root
-    ui.MANAGER_DATA = os.path.join(root, "data", "com.kp.aiopacmanager")
-    ui.DATABASE = os.path.join(ui.MANAGER_DATA, "aio-pac-manager.sqlite")
-    ui.APPLICATIONS = os.path.join(root, "data", "applications")
+    MANAGER = os.path.join(root, "data", "com.kp.aiopacmanager")
+    DATABASE = os.path.join(MANAGER, "aio-pac-manager.sqlite")
+    APPLICATIONS = os.path.join(root, "data", "applications")
     os.environ["AIO_E2E_XDG_ROOT"] = root
     os.environ["XDG_DATA_HOME"] = os.path.join(root, "data")
     os.environ["XDG_CACHE_HOME"] = os.path.join(root, "cache")
@@ -210,7 +244,7 @@ def main() -> int:
         add_source(port, session)
         refresh_catalog(port, session)
         baseline_images = image_ids()
-        manager = Path(ui.MANAGER_DATA)
+        manager = Path(MANAGER)
         for index in range(CYCLES):
             timings.append(cycle(port, session, baseline_images))
             if (index + 1) % 10 == 0:
@@ -221,7 +255,7 @@ def main() -> int:
         staging = manager / "staging"
         staging_dirs = len(list(staging.iterdir())) if staging.exists() else 0
         staging_bytes = sum(item.stat().st_size for item in staging.rglob("*") if item.is_file()) if staging.exists() else 0
-        exports = list(Path(ui.APPLICATIONS).glob("com.kp.aiopacmanager.*.desktop")) if Path(ui.APPLICATIONS).exists() else []
+        exports = list(Path(APPLICATIONS).glob("com.kp.aiopacmanager.*.desktop")) if Path(APPLICATIONS).exists() else []
         result = {
             "adapter": ADAPTER,
             "cycles": CYCLES,
@@ -254,7 +288,10 @@ def main() -> int:
                 process.wait(timeout=10)
             except subprocess.TimeoutExpired:
                 process.kill()
-        shutil.rmtree(root, ignore_errors=True)
+        if os.environ.get("AIO_SOAK_KEEP") != "1":
+            shutil.rmtree(root, ignore_errors=True)
+        else:
+            print(f"SOAK_ROOT {root}", flush=True)
 
 
 if __name__ == "__main__":

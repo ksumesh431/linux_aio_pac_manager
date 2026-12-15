@@ -511,7 +511,7 @@ pub async fn cancel(public_key: &str, revision: i64, workspace: Option<&Path>) -
     if operation.state != STATE_PLANNING
         && let Some(workspace) = workspace
     {
-        discard_offer_staging(workspace, &operation);
+        discard_offer_staging(workspace, &operation).await;
     }
     wake_executor().await;
     load(public_key).await
@@ -576,7 +576,7 @@ pub async fn run_once<P: OperationProvider>(provider: &P) -> Result<bool, Operat
         if owns_offer_stage && let Some(workspace) = workspace {
             let operation = load(&key).await?;
             if is_terminal(&operation.state) {
-                discard_offer_staging(workspace, &operation);
+                discard_offer_staging(workspace, &operation).await;
             }
         }
         return Ok(true);
@@ -635,7 +635,7 @@ pub async fn recover_pending(workspace: Option<&Path>) -> Result<(), OperationEr
         .await?;
         if updated > 0 {
             if let Some(workspace) = workspace {
-                discard_offer_staging(workspace, &operation);
+                discard_offer_staging(workspace, &operation).await;
             }
             append_event(
                 operation.id,
@@ -676,20 +676,14 @@ fn has_offer_staging(operation: &Operation) -> bool {
         })
 }
 
-fn discard_offer_staging(workspace: &Path, operation: &Operation) {
+async fn discard_offer_staging(workspace: &Path, operation: &Operation) {
     if !has_offer_staging(operation) {
         return;
     }
     let paths = DesktopPaths::from_data_dir(workspace);
-    let remove = |key: &str| {
-        if require_public_key(key).is_ok()
-            && let Err(error) = std::fs::remove_dir_all(paths.staging_root(key))
-            && error.kind() != std::io::ErrorKind::NotFound
-        {
-            tracing::warn!(operation = %operation.public_key, kind = ?error.kind(), "offer staging cleanup failed");
-        }
-    };
-    remove(&operation.public_key);
+    if require_public_key(&operation.public_key).is_ok() {
+        remove_staging(&paths.staging_root(&operation.public_key), &operation.public_key).await;
+    }
     if let Ok(plan) = plan_for(operation)
         && plan.operation_key == operation.public_key
     {
@@ -709,8 +703,24 @@ fn discard_offer_staging(workspace: &Path, operation: &Operation) {
         .next();
         if let Some(key) = legacy_key
             && key != operation.public_key
+            && require_public_key(key).is_ok()
         {
-            remove(key);
+            remove_staging(&paths.staging_root(key), &operation.public_key).await;
+        }
+    }
+}
+
+// A guest image build can briefly keep the staging tree busy; retry so a
+// terminal operation does not leave a per-cycle staging directory behind.
+async fn remove_staging(path: &Path, operation: &str) {
+    for attempt in 0..10 {
+        match std::fs::remove_dir_all(path) {
+            Ok(()) => return,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+            Err(error) if attempt == 9 => {
+                tracing::warn!(operation, kind = ?error.kind(), "offer staging cleanup failed");
+            }
+            Err(_) => tokio::time::sleep(std::time::Duration::from_millis(200)).await,
         }
     }
 }
@@ -747,7 +757,7 @@ async fn recover_terminal_offer_staging(workspace: &Path) -> Result<(), Operatio
         }
         for operation in rows {
             last_id = operation.id;
-            discard_offer_staging(workspace, &operation);
+            discard_offer_staging(workspace, &operation).await;
         }
     }
     Ok(())
@@ -2095,4 +2105,30 @@ pub async fn visible_counts() -> Result<(u64, u64), OperationError> {
         .count()
         .await?;
     Ok((active, attention))
+}
+
+#[cfg(all(test, unix))]
+mod staging_cleanup_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[tokio::test]
+    async fn staging_removal_retries_a_transient_permission_error() {
+        let root = std::env::temp_dir().join(format!("aio-staging-retry-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("guest")).unwrap();
+        std::fs::write(root.join("guest").join("input"), b"payload").unwrap();
+        let mut permissions = std::fs::metadata(&root).unwrap().permissions();
+        permissions.set_mode(0o500);
+        std::fs::set_permissions(&root, permissions).unwrap();
+        let unlock = root.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(350));
+            let mut permissions = std::fs::metadata(&unlock).unwrap().permissions();
+            permissions.set_mode(0o700);
+            std::fs::set_permissions(&unlock, permissions).unwrap();
+        });
+        remove_staging(&root, "test").await;
+        assert!(!root.exists());
+    }
 }
