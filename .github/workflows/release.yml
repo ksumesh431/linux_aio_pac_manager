@@ -12,7 +12,7 @@ name: Release
 
 on:
     push:
-        tags: ["v*"]
+        tags: ['v*']
 
 permissions:
     contents: read
@@ -28,7 +28,7 @@ jobs:
         env:
             CARGO_TERM_COLOR: always
             CARGO_INCREMENTAL: 0
-            CARGO_BUILD_BUILD_DIR: "{workspace-root}/target"
+            CARGO_BUILD_BUILD_DIR: '{workspace-root}/target'
             DB_CONNECTION: sqlite
             DATABASE_URL: sqlite://target/ci-test.sqlite?mode=rwc
         steps:
@@ -126,7 +126,7 @@ jobs:
 
             - name: Stage root and Debian package
               env:
-                  AIO_SKIP_BUILD: "1"
+                  AIO_SKIP_BUILD: '1'
                   AIO_BINARY: ${{ github.workspace }}/target/release/desktop
               run: python3 packaging/build-release.py
 

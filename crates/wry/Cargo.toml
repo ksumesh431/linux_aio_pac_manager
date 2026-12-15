@@ -16,12 +16,7 @@ name = "wry"
 version = "0.58.2"
 authors = ["Tauri Programme within The Commons Conservancy"]
 build = "build.rs"
-exclude = [
-    "/.changes",
-    "/.github",
-    "/audits",
-    "/wry-logo.svg",
-]
+exclude = ["/.changes", "/.github", "/audits", "/wry-logo.svg"]
 autolib = false
 autobins = false
 autoexamples = false
@@ -37,37 +32,17 @@ repository = "https://github.com/tauri-apps/wry"
 [package.metadata.docs.rs]
 no-default-features = true
 features = ["os-webview"]
-targets = [
-    "x86_64-unknown-linux-gnu",
-    "x86_64-pc-windows-msvc",
-    "x86_64-apple-darwin",
-]
+targets = ["x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc", "x86_64-apple-darwin"]
 
 [features]
-default = [
-    "os-webview",
-    "x11",
-]
+default = ["os-webview", "x11"]
 devtools = []
-linux-body = [
-    "webkit2gtk/v2_40",
-    "os-webview",
-]
+linux-body = ["webkit2gtk/v2_40", "os-webview"]
 mac-proxy = []
-os-webview = [
-    "javascriptcore-rs",
-    "webkit2gtk",
-    "webkit2gtk-sys",
-    "dep:gtk",
-    "soup3",
-]
+os-webview = ["javascriptcore-rs", "webkit2gtk", "webkit2gtk-sys", "dep:gtk", "soup3"]
 serde = ["dpi/serde"]
 tracing = ["dep:tracing"]
-x11 = [
-    "x11-dl",
-    "gdkx11",
-    "tao/x11",
-]
+x11 = ["x11-dl", "gdkx11", "tao/x11"]
 
 [lib]
 name = "wry"
@@ -335,17 +310,11 @@ version = "7"
 
 [target.'cfg(target_vendor = "apple")'.dependencies.objc2]
 version = "0.6.4"
-features = [
-    "exception",
-    "disable-encoding-assertions",
-]
+features = ["exception", "disable-encoding-assertions"]
 
 [target.'cfg(target_vendor = "apple")'.dependencies.objc2-core-foundation]
 version = "0.3.2"
-features = [
-    "std",
-    "CFCGTypes",
-]
+features = ["std", "CFCGTypes"]
 default-features = false
 
 [target.'cfg(target_vendor = "apple")'.dependencies.objc2-foundation]
@@ -414,16 +383,10 @@ version = "2.5"
 
 [target.'cfg(target_vendor = "apple")'.build-dependencies.objc2-foundation]
 version = "0.3.2"
-features = [
-    "std",
-    "NSProcessInfo",
-]
+features = ["std", "NSProcessInfo"]
 default-features = false
 
 [lints.rust.unexpected_cfgs]
 level = "warn"
 priority = 0
-check-cfg = [
-    "cfg(linux)",
-    "cfg(gtk)",
-]
+check-cfg = ["cfg(linux)", "cfg(gtk)"]
