@@ -85,9 +85,13 @@ def wait_for_text(port, session, expected, timeout=60):
 
 
 def wait_for_reloaded_text(port, session, expected, timeout=60):
-    time.sleep(1.0)
+    time.sleep(0.8)
     end = time.time() + timeout
     last = ""
+    # Give Inertia navigation and the queued operation time to render before
+    # reloading; an early reload aborts the POST response and leaves the UI on
+    # the review page even when the operation completed server-side.
+    poll_until = time.time() + min(30.0, timeout)
     while time.time() < end:
         try:
             last = body_text(port, session)
@@ -95,12 +99,14 @@ def wait_for_reloaded_text(port, session, expected, timeout=60):
                 return
         except (RuntimeError, urllib.error.HTTPError):
             pass
-        time.sleep(0.4)
+        if time.time() < poll_until:
+            time.sleep(0.4)
+            continue
         try:
             request(port, "POST", f"/session/{session}/execute/sync", {"script": "location.reload();", "args": []})
         except (RuntimeError, urllib.error.HTTPError):
             pass
-        time.sleep(0.4)
+        time.sleep(1.0)
     raise RuntimeError(f"body never contained {expected!r} after reload: {last}")
 
 
