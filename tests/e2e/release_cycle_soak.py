@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import hashlib
 import json
+import math
 import os
 import shutil
 import sqlite3
@@ -128,7 +129,6 @@ def main():
             active = db_scalar(database, "SELECT count(*) FROM installations WHERE state = 'installed'")[0]
             assert active == 0, f"cycle {index}: active={active}"
             assert sorted(p.name for p in apps.iterdir()) == ["sentinel.txt"], f"residual app dirs: {list(apps.iterdir())}"
-            staging_entries = list((manager / "staging").iterdir())
             time.sleep(0.35)
             times.append(time.time() - started)
             if (index + 1) % 10 == 0:
@@ -143,7 +143,7 @@ def main():
             "adapter": "portable-tar",
             "cycles": CYCLES,
             "median_cycle_s": round(statistics.median(times), 3),
-            "p95_cycle_s": round(sorted(times)[max(0, int(0.95 * len(times)) - 1)], 3),
+            "p95_cycle_s": round(sorted(times)[math.ceil(0.95 * len(times)) - 1], 3),
             "min_cycle_s": round(min(times), 3),
             "max_cycle_s": round(max(times), 3),
             "before_pss_kb": before_pss,
@@ -165,6 +165,8 @@ def main():
             f"staging residue grew to {result['residual_staging_dirs']} dirs / "
             f"{result['residual_staging_bytes']} bytes"
         )
+        assert result["residual_exports"] == 0, f"residual desktop exports: {exports}"
+        assert result["orphan_install_rows"] == 0, f"orphan installation rows: {result['orphan_install_rows']}"
         print("CYCLES_50_PASS", flush=True)
     finally:
         if process is not None:

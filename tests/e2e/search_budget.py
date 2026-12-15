@@ -101,27 +101,40 @@ def process_tree(root):
 def pss_sample(root):
     total = 0
     components = {}
+    swap_pss = 0
+    file_pss = 0
     for pid in process_tree(root):
         try:
             rollup = Path(f"/proc/{pid}/smaps_rollup").read_text().splitlines()
-            pss = next(int(line.split()[1]) for line in rollup if line.startswith("Pss:"))
+            fields = {}
+            for line in rollup:
+                key, _, value = line.partition(":")
+                if key in {"Pss", "Pss_File", "SwapPss"}:
+                    fields[key] = int(value.split()[0])
+            pss = fields["Pss"]
             comm = Path(f"/proc/{pid}/comm").read_text().strip()
             components[comm] = components.get(comm, 0) + pss
             total += pss
-        except (OSError, StopIteration, ValueError):
+            swap_pss += fields.get("SwapPss", 0)
+            file_pss += fields.get("Pss_File", 0)
+        except (OSError, KeyError, ValueError):
             continue
     if total == 0:
         raise RuntimeError("no PSS samples found for manager tree")
-    return total, components
+    return total, components, swap_pss, file_pss
 
 
 def sample_series(root, settle_seconds, samples=12, interval=2.0):
     time.sleep(settle_seconds)
     totals = []
+    swap_totals = []
+    file_totals = []
     last_components = {}
     for index in range(samples):
-        total, components = pss_sample(root)
+        total, components, swap_pss, file_pss = pss_sample(root)
         totals.append(total)
+        swap_totals.append(swap_pss)
+        file_totals.append(file_pss)
         last_components = components
         if index + 1 < samples:
             time.sleep(interval)
@@ -131,6 +144,8 @@ def sample_series(root, settle_seconds, samples=12, interval=2.0):
         "p95_kb": percentile(totals, 0.95),
         "min_kb": min(totals),
         "max_kb": max(totals),
+        "median_swap_pss_kb": statistics.median(swap_totals),
+        "median_file_pss_kb": statistics.median(file_totals),
         "components_kb": last_components,
     }
 
@@ -197,6 +212,7 @@ def main() -> int:
         print(
             f"EMPTY_PSS kB median={empty['median_kb']} p95={empty['p95_kb']} "
             f"min={empty['min_kb']} max={empty['max_kb']} samples={empty['samples']} "
+            f"file_pss_kb={empty['median_file_pss_kb']} swap_pss_kb={empty['median_swap_pss_kb']} "
             f"components={empty['components_kb']}"
         )
         journey.stop_driver(process, port, session)
@@ -224,6 +240,7 @@ def main() -> int:
         print(
             f"LOADED_STEADY_PSS kB median={pre_series['median_kb']} p95={pre_series['p95_kb']} "
             f"min={pre_series['min_kb']} max={pre_series['max_kb']} samples={pre_series['samples']} "
+            f"file_pss_kb={pre_series['median_file_pss_kb']} swap_pss_kb={pre_series['median_swap_pss_kb']} "
             f"components={pre_series['components_kb']}"
         )
         pre_delta = pre_series["median_kb"] - empty["median_kb"]
@@ -243,6 +260,7 @@ def main() -> int:
         print(
             f"LOADED_PSS kB median={loaded['median_kb']} p95={loaded['p95_kb']} "
             f"min={loaded['min_kb']} max={loaded['max_kb']} samples={loaded['samples']} "
+            f"file_pss_kb={loaded['median_file_pss_kb']} swap_pss_kb={loaded['median_swap_pss_kb']} "
             f"components={loaded['components_kb']}"
         )
         print(f"EXTRA_PSS_MIB delta_median={delta / 1024:.2f} limit_mib=64")
