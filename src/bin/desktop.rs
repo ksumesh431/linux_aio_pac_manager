@@ -13,6 +13,15 @@ fn main() {
     if let Some(installation_key) = launch_argument() {
         std::process::exit(app::services::launch::run_cli(&installation_key));
     }
+    if diagnostics_argument() {
+        let data_dir = app::services::library::desktop_data_dir().unwrap_or_else(|error| exit(error));
+        let summary = app::services::support::diagnostics(&data_dir);
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&summary).unwrap_or_else(|_| "{}".to_owned())
+        );
+        return;
+    }
 
     let executable = std::env::current_exe().unwrap_or_else(|error| exit_message(&error.to_string()));
     let resource_base = app::services::runtime::resolve_resource_base(&executable)
@@ -148,6 +157,10 @@ fn launch_argument() -> Option<String> {
 
 fn version_argument() -> bool {
     std::env::args().skip(1).any(|argument| argument == "--version")
+}
+
+fn diagnostics_argument() -> bool {
+    std::env::args().skip(1).any(|argument| argument == "--diagnostics")
 }
 
 fn drag_overlay(window: &tauri::Window, visible: bool) {

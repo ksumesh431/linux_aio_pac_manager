@@ -53,6 +53,26 @@ def click_offer(port, session, name):
     )
 
 
+def expand_offers(port, session):
+    ui.request(
+        port,
+        "POST",
+        f"/session/{session}/execute/sync",
+        {
+            "script": """
+            const button = [...document.querySelectorAll('button')].find(
+                (candidate) => /^Show \\d+ sources?$/.test(candidate.textContent.trim())
+            );
+            if (button) button.click();
+            return true;
+            """,
+            "args": [],
+        },
+        timeout=30,
+    )
+    ui.wait_for_text(port, session, "Install from", timeout=30)
+
+
 def main() -> int:
     if not os.path.isfile(ui.APP):
         print(f"desktop binary not found: {ui.APP}", file=sys.stderr)
@@ -119,6 +139,7 @@ def main() -> int:
         ui.navigate(port, session, "/")
         ui.wait_for_text(port, session, "desk-clock", timeout=120)
         ui.screenshot(port, session, "fedora-catalog.png")
+        expand_offers(port, session)
         if os.environ.get("AIO_S14_QT") == "1":
             click_offer(port, session, "desk-clock-qt")
         else:

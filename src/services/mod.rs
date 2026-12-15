@@ -13,3 +13,4 @@ pub mod runtime;
 pub mod search;
 pub mod selection;
 pub mod sources;
+pub mod support;
