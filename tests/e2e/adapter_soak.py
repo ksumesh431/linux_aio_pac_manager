@@ -98,7 +98,11 @@ def start_driver(root: str):
         XDG_CONFIG_HOME=os.path.join(root, "config"),
         WEBKIT_DISABLE_COMPOSITING_MODE="1",
     )
-    process = subprocess.Popen([DRIVER, "--port", str(port), "--native-driver", NATIVE], env=env)
+    native_port = ui.free_port()
+    process = subprocess.Popen(
+        [DRIVER, "--port", str(port), "--native-port", str(native_port), "--native-driver", NATIVE],
+        env=env,
+    )
     session = None
     try:
         ui.wait_for(port, time.time() + 30)
