@@ -21,7 +21,8 @@ the candidate):
 
 ```sh
 sha256sum -c SHA256SUMS
-gpgv --keyring ./release-public.asc SHA256SUMS.asc SHA256SUMS
+gpg --dearmor < release-public.asc > release.gpg
+gpgv --keyring ./release.gpg SHA256SUMS.asc SHA256SUMS
 ```
 
 The reference candidate is built for x86_64 Debian-family hosts with system WebKitGTK 4.1.
@@ -50,13 +51,13 @@ The pinned profiles embedded in the executable are:
 | Profile | Package manager range / pinned version | Base download |
 |---|---|---|
 | debian-trixie-apt-test | apt >=3.0,<4 | 78 MiB |
-| ubuntu-noble-apt-test | apt >=2.7,<3 | 161 MiB |
+| ubuntu-noble-apt-test | apt >=3.0,<4 | 161 MiB |
 | fedora-43-rpm-test | dnf >=3.0,<4 | 76 MiB |
 | arch-rolling-pacman-test | pacman >=7.1,<8 (7.1.0.r9) | 392 MiB |
 | alpine-322-apk-test | apk >=2.14,<3 (2.14.13) | 4 MiB |
-| void-rolling-xbps-test | xbps >=0.60,<0.61 (0.60.7) | 11 MiB |
+| void-rolling-xbps-test | xbps >=0.60,<1 (0.60.7) | 11 MiB |
 | slackware-150-pkgtools-test | pkgtools 15.0 | 200 MiB |
-| ubuntu-24.04-gui-test | shared GUI base 24.04 | 161 MiB |
+| ubuntu-24.04-gui-test | shared GUI base 24.04 (apt >=2.7,<3) | 161 MiB |
 
 Podman 5.8.x rootless is the tested runtime; a missing or incompatible Podman disables only
 the affected guest profiles and is shown in the source screen. Rootless image storage grows
@@ -82,12 +83,18 @@ schema backups. An incompatible newer database is refused rather than rewritten.
 - This first candidate is verified on the documented Debian-family reference environment and
   the distribution package variants listed in the tested matrix below; it does not claim
   universal portability to untested hosts.
+- The artifacts are signed with a candidate rehearsal key (`47EE9E07C183E1BFFAF57979FBE09D7D6B14F7E1`)
+  and its public key is published with the candidate. Production publication/key custody and
+  final channel ownership remain the S23 release handoff.
 
 ## Tested matrix for this candidate
 
 - Clean Ubuntu 24.04 x86_64 VM: package install, first migration, offline menu/working-directory
   launch, packaged lifecycle, package uninstall/reinstall retention and reconciliation.
-- Fedora 43 x86_64 and Arch rolling x86_64 clean package install and native desktop smoke.
+- Fedora 43 x86_64 and Arch rolling x86_64 clean container images: package install
+  with dependencies, `--version`, package verification and desktop/metainfo metadata
+  validation. Their full desktop journeys were not exercised in this pass; the full
+  packaged desktop lifecycle was exercised on Ubuntu 24.04 (M1/M3) and host M2.
 - Native host matrix M1/M2/M3; M4 Plasma Xorg is skipped only under the existing owner exception.
 
 ## Provenance and SBOM
