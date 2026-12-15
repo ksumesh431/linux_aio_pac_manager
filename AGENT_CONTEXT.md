@@ -1,9 +1,9 @@
 # AIO PAC Manager — current handoff
 
 **Last updated:** 2026-12-15 · **Phase:** S00–S17.b completed as recorded (S07.a/S08/S09 have documented open cells); S18 deferred; S19–S22 verified; **S23 candidate `2a43477` passes the measured X05 budgets and E07.a native picker/drops; release still NO-GO**.
-**Repository state:** `main` at `3597237` plus the S23-08 evidence; candidate `3597237` (v5) is the latest frozen artifact in ignored `~/.cache/aio-s23/3597237/`. Frozen `fc42d3f` remains in ignored `dist/`; the final candidate is in ignored local `~/.cache/aio-s23/2a43477/`. [S23-03](docs/plan/evidence.md#s23-03--corrective-candidate-and-native-reruns)/[S23-04](docs/plan/evidence.md#s23-04--memory-pressure-corrective-candidate-2114638--x05-budgets-pass-release-remains-blocked)/[S23-05](docs/plan/evidence.md#s23-05--redacted-diagnostics-gl-free-idle-shell-and-native-intake-closure--release-still-blocked).
+**Repository state:** `main` at `f250ad5` (S23-08/09 evidence and drop harness); candidate `3597237` (v5) is the latest frozen artifact in ignored `~/.cache/aio-s23/3597237/`; harness-only commits do not change it. Frozen `fc42d3f` remains in ignored `dist/`; the final candidate is in ignored local `~/.cache/aio-s23/2a43477/`. [S23-03](docs/plan/evidence.md#s23-03--corrective-candidate-and-native-reruns)/[S23-04](docs/plan/evidence.md#s23-04--memory-pressure-corrective-candidate-2114638--x05-budgets-pass-release-remains-blocked)/[S23-05](docs/plan/evidence.md#s23-05--redacted-diagnostics-gl-free-idle-shell-and-native-intake-closure--release-still-blocked).
 
-**Current S23 work:** catalog staging is journal-owned and terminal cleanup is regression-tested. The Linux WebKit view disables accelerated compositing, uses the document cache model, applies WebKitGTK memory-pressure reclaim (150/201 MiB, no kill) through a one-file vendored Wry patch, and the shell disables GTK's GL stack. Candidate `3597237` (v5) adds the read-only `/diagnostics` page and bounded local daily logs (five 2 MiB files, startup trim). X05 on v5: Arch Plasma Wayland idle **202.44/202.46 MiB**, search steady **+20.71** / post-500 **+32.87 MiB** at p95 **193 ms**, tar soak **0 residue / +3.37%**, cold p95 **0.978 s** / warm **0.963 s**. Arch packaged install/launch/menu/removal passes; the packaged Check/Open sequence hit a WebDriver navigation timeout (harness). Fedora 43 desktop install is still running; Ubuntu 26.04 is downloaded but not provisioned; Flatpak bundle/ref and AppImage/guest soaks are pending via the OS drop path. Owner inputs are recorded in D38; CI signing uses the protected `release` environment and the production key fingerprint `EF85C147DAE8E2DC0E176BE838BC4D7ED5716891` (expires 2105-11-26).
+**Current S23 work:** candidate `3597237` (v5) adds the read-only `/diagnostics` page and bounded local daily logs; catalogue/WebKit memory work is unchanged. Native matrix on v5 now passes: Ubuntu 24.04.5 GNOME Xorg (Flatpak bundle and `.flatpakref` via real Nautilus drop, both install/remove), Fedora 43 GNOME and KDE Wayland (full packaged lifecycle + offline retention), Arch rolling Plasma Wayland (full packaged lifecycle + diagnostics + daily log), Ubuntu 26.04.1 GNOME Wayland (full packaged lifecycle + diagnostics). Idle: Fedora **202.14/202.19 MiB** at 0.0169 % CPU, Arch **202.44/202.46 MiB**, Ubuntu 26.04 **234.68/234.74 MiB**. The AppImage 50-cycle drop soak passed (0 residue, bounded 16-batch staging, median 14.87 s, steady PSS −1.91 % from cycle 10 to 50). Arch verify initially failed on a blanked guest display and passed after reboot + disabling display-off. Remaining: guest-adapter 50-cycle soaks (Podman apt/dnf/pacman for Ubuntu/Fedora/Arch), owner pilot, owner go/no-go, then the first `v*` CI release. Owner inputs are in D38; CI signing uses the protected `release` environment and the production key fingerprint `EF85C147DAE8E2DC0E176BE838BC4D7ED5716891` (expires 2105-11-26).
 
 ## Read in this order
 
@@ -131,17 +131,16 @@
 - **QEMU after `/tmp` cleanup:** if `/tmp/aio-qemu` is gone, extract `qemu-system-x86` and its dependencies with `apt-get download` (no root install); `-L` must point at `/usr/share/seabios` and `LD_LIBRARY_PATH` at the extracted lib directory.
 - Known quirk: the server logs `GET 499` for static assets even when they load; direct curl and screenshots prove delivery. Do not “fix” working assets from that log alone. Activity pages do not auto-refresh; reload to see a plan reach review.
 
-## Next exact action: finish Fedora/Ubuntu and the remaining cells
+## Next exact action: guest soaks, pilot, then release
 
-Candidate `3597237` (v5) is frozen locally with the diagnostics page and bounded logs. S23 remains **blocked / release NO-GO**.
+Candidate `3597237` (v5) is frozen locally. S23 remains **blocked / release NO-GO**.
 
-1. **Finish Fedora 43:** complete the desktop install, install the v5 RPM, and run the packaged lifecycle, picker/drop and GNOME/KDE cells.
-2. **Provision Ubuntu 26.04 LTS:** boot the downloaded image, install the v5 `.deb`, and run the pilot/matrix cells.
-3. **Run the not-waived cells:** Flatpak bundle/`.flatpakref` and AppImage/guest 50-cycle soaks via the OS drop path; record missing adapters as outside the official support list.
-4. **Close the support/log checks:** verify the daily log rotation/trim on a running candidate and decide whether the diagnostics page needs a copy button.
-5. **Release:** after all required cells pass and the owner go/no-go, push the `v*` tag; the protected `release` environment signs and publishes through GitHub Releases.
+1. **Guest-adapter soaks.** M3 has rootless Podman 4.9.3 and the Ubuntu fixture key at `/tmp/ubuntu-public.asc`. Finish the Ubuntu `apt` source check, then run 50 install/launch/remove cycles for the Ubuntu, Fedora and Arch guest adapters (fixture source + offer; no simulations); record residue, PSS and timing. Fedora needs the `fedora-public.asc` fixture key (s14 key is missing locally).
+2. **Owner pilot.** Owner and friends install the v5 artifacts; at least one Ubuntu 26.04 LTS x86_64 machine; record results in the release record.
+3. **Owner go/no-go.** Only after the remaining evidence and pilot: push a `v*` tag; approve the protected `release` environment deployment so CI imports the production key, verifies, signs and publishes on GitHub Releases.
+4. **Post-release.** SMPTE/ledger update; S18/Popular stays deferred to after S36; R18 excluded.
 
-Keep R18/Popular deferred to after S36. Do not publish before the remaining evidence and the owner go/no-go.
+Do not publish before the guest soaks, pilot and owner go/no-go.
 
 ## Update protocol
 
