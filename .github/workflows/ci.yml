@@ -79,6 +79,12 @@ jobs:
             - name: Build feature-enabled desktop
               run: cargo build --locked --features flatpak --bin desktop
 
+            - name: Validate packaging metadata
+              run: |
+                  python3 -m py_compile packaging/build-release.py packaging/finalize-release.py
+                  sh -n packaging/package-rpm.sh packaging/package-arch.sh
+                  desktop-file-validate packaging/aio-pac-manager.desktop
+
     frontend:
         name: Frontend
         runs-on: ubuntu-latest

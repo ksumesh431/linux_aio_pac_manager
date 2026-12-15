@@ -39,6 +39,8 @@ Paths are relative to the guarded origin. Common controls: `request_key` is a fr
 | S18 | `POST /directory-refreshes` | `directory_refreshes::store` | `request_key` → `directory_sync`, activity |
 | S18 | `POST /popular-repositories/{preset}/additions` | `popular_repository_additions::store` | `request_key, directory_sequence, preset_digest` → one-click validated add or fresh review if changed |
 
+**S22 packaged runtime contract.** Native packages install `/usr/bin/aio-pac-manager` (symlink) to the real `/usr/lib/aio-pac-manager/aio-pac-manager` with sibling `public/` and `resources/views/` read-only. The executable accepts `--version` and the existing `--launch <key>` fast path; its normal launch resolves the resource base from the executable before Laravel boot, ignores `.env` development values, binds the loopback server under the production CSP and keeps all mutable state under the per-user XDG data root. Package identity remains `com.kp.aiopacmanager` and version `0.1.0` across Cargo, the lockfile and `tauri.conf.json`.
+
 Implement only the routes needed at the current card. The native drop callback calls the intake action directly in the trusted process. There is deliberately no `POST /drop` that accepts a local path. A global **Refresh** control submits bounded per-source refreshes using the same action, or opens the source selector when multiple targets are available.
 
 ## Request types
@@ -106,7 +108,7 @@ RepositoryRow = {
 | `Installed/Index` | `installations` page, `filters`, optional `externalSummary`. Relative/abbreviated location labels; reveal via key. |
 | `Activity/Index` | `operations` page, `filter`; group multiple intake items by batch without claiming atomic batch success. |
 | `Activity/Show` | `operation`, `choices[]`, `review?`, `eventPage`, `result?`. Include choices only while awaiting a choice, actionable review only for its live revision. |
-| `Repositories/Index` | `repositories` page, `availableProfiles`, `popular?`, `directoryStatus?`. Never ship private signing material or executable configuration. |
+| `Repositories/Index` | `repositories` page, `availableProfiles`, `popular?`, `directoryStatus?`, and `guestRuntimes` (`id`, `family`, `release`, `managerVersionRange`, `nativeManagerVersion?`, `baseDownloadBytes`, `optionalTool`). Never ship private signing material or executable configuration. |
 
 ## Review contract
 
