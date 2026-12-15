@@ -167,6 +167,8 @@ def phase_install() -> None:
         while time.time() < end and not markers_under(app_dir):
             time.sleep(0.2)
         assert markers_under(app_dir), "the packaged manager did not launch the installed copy"
+        for marker in markers_under(app_dir):
+            marker.unlink()
         live.note(port, session, "packaged-installed.png")
         print(
             f"PACKAGED_INSTALL_PASS key={installed[0]} data={MANAGER} export={export.name} "
@@ -191,6 +193,8 @@ def phase_verify() -> None:
     assert app_dir.is_dir(), "retained managed copy is missing before reinstall"
     export = APPLICATIONS / f"com.kp.aiopacmanager.i{key}.desktop"
     process = port = session = None
+    for marker in markers_under(app_dir):
+        marker.unlink()
     try:
         process, port, session = start_driver()
         live.execute(port, session, "location.href = '/installed'; return true;")
