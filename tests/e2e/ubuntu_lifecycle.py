@@ -90,13 +90,17 @@ def wait_for_reloaded_text(port, session, expected, timeout=60):
     last = ""
     while time.time() < end:
         try:
-            request(port, "POST", f"/session/{session}/execute/sync", {"script": "location.reload();", "args": []})
-            time.sleep(0.4)
             last = body_text(port, session)
             if expected in last:
                 return
         except (RuntimeError, urllib.error.HTTPError):
             pass
+        time.sleep(0.4)
+        try:
+            request(port, "POST", f"/session/{session}/execute/sync", {"script": "location.reload();", "args": []})
+        except (RuntimeError, urllib.error.HTTPError):
+            pass
+        time.sleep(0.4)
     raise RuntimeError(f"body never contained {expected!r} after reload: {last}")
 
 
