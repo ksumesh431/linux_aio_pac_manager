@@ -1236,4 +1236,33 @@ Stripped binary **54,944,624 B**, SHA-256 `1e84972419c610b2e8efa8054b0b8f694f6ff
 
 **Still open.** E07.a real file-manager drops were attempted under Nautilus/Dolphin but the OS-level drag did not reach the manager (no preview, no install row); they are **not passed**. M3 packaged lifecycle and picker/drop on this candidate, other toolkit/branch/bundle/interruption cells, per-adapter soak, X07 accessibility, diagnostics redaction, owner channel/key/host-list/support/pilot and the human second-operator runbook walkthrough remain open. S23 stays **blocked / NO-GO**; do not publish or start Phase 2/S24.
 
+### S23-05 · Redacted diagnostics, GL-free idle shell and native intake closure — release still blocked
+
+2026-12-15 · predecessor `2114638` → `7588c84` → candidate `2a43477c0e5de7ef73624255a3c0a9e5d3611953` · status **active / release NO-GO** · S23/E23, X01–X08 · [D36](02-architecture.md#decision-record).
+
+**Changes.** A user-initiated `--diagnostics` summary prints aggregate versions, capabilities, schema counts, anonymized installation keys, last operation phases, failure-code counts and storage totals. It never includes paths, URLs, display labels, search text, cookies, credentials or raw process output; a marker-string test proves redaction. The Linux shell now sets `GDK_GL=disable` and `GALLIUM_DRIVER=softpipe` before GTK initialises, removing Mesa/LLVM from the UI process; this saved about 20 MiB of idle PSS with the UI, picker, drops and search still working. The native harness now expands catalog offers, uses single-file picker selections, and drives real Nautilus/Dolphin drags with deterministic window placement and XDND motion. A provider-level Flatpak 50-cycle soak was added. No schema, receipt, trust or ranking change.
+
+**Artifacts (local rehearsal).** `~/.cache/aio-s23/2a43477/` holds the signed set; `sha256sum -c SHA256SUMS` and every detached signature verify with local rehearsal fingerprint `08A12CDC2C1207D97FB6522B21BF0B6E5EF43430` (not production).
+
+| Artifact | Bytes | SHA-256 |
+|---|---:|---|
+| `aio-pac-manager_0.1.0-1_amd64.deb` | 14,369,644 | `4c9174ac0221c25e965a6e91572f79baca154e27f1a72e4a6ae6900d3e7087f9` |
+| `aio-pac-manager-0.1.0-1.fc43.x86_64.rpm` | 15,479,424 | `8fb6aaa856da1db089aafa4a220f8c5e8f98ff8408df743bade4f22f8a63c969` |
+| `aio-pac-manager-0.1.0-1-x86_64.pkg.tar.zst` | 20,158,793 | `e488072c313ab3f41ada35eb1a235252fc862d2de0f1b7fe942ee50a257d79b5` |
+| `SBOM.cdx.json` | — | `f08be33d1d27d39a3ed2c94987279d294ebbed458ccf4b363a26108a91ead29a` |
+| `provenance.json` | — | `2198159d05d66245d029a1701301450c8ec5827d89b07d8bdc00fa93546446d6` |
+
+Stripped binary **55,048,304 B**, SHA-256 `3b2ae03bd70a7114821e6ba3cb3426775941eab27f030156457aef5e389758dd` (unstripped 77,333,536 B). Automated gate: `cargo fmt --all --check`, default and `--features flatpak` clippy with `-D warnings`, `cargo test --locked` (**210 passed, 0 failed, 70 ignored**), `cargo test --locked --features flatpak --test flatpak` (**1 passed, 13 ignored**), `npm run types:check`, `npm run check`, `npm run build`. No hosted CI run is claimed.
+
+| Workload | Frozen `fc42d3f` | `2114638` | `2a43477` | Gate |
+|---|---|---|---|---|
+| M1 GNOME Wayland installed `.deb`, fresh login, empty data, 60 samples/5 min | 366.69 / 366.83 MiB | 217.13 / 217.33 MiB | **201.13 / 201.15 MiB**, CPU **0.0203%**, 40 threads; manager 98,050 kB, web 87,748 kB, network 20,124 kB | ≤220 MiB, ≤1% CPU |
+| M2 loaded search, 100k offers/50k groups, 500 typed queries | steady +28.42; post **+85.10** MiB; p95 230 ms | steady +21.52; post +35.99 MiB; p95 194 ms | steady **+23.99**; post **+39.29 MiB**; median 176 ms, p95 **193 ms** | ≤64 MiB, ≤300 ms |
+| M2 50-cycle portable tar soak | 50 dirs / 13,233,750 B; +9.01% | 0 / 0 B; +5.28% | 0 / 0 B; **+0.38%**; median 4.984 s, p95 5.031 s | zero residue, ≤10% |
+| M2 offline startup, 20 cold / 20 warm | cold p95 0.957 s, warm 0.938 s | cold 1.009, warm 0.978 | cold median **0.749 s**, p95 **0.972 s**; warm median **0.750 s**, p95 **0.984 s**; first migration **0.863 s** | ≤3 s / ≤1.5 s |
+
+**Native cells on the final candidate.** M3 GNOME/Mutter Xorg (Ubuntu 24.04.5, GNOME 46, WebKitGTK 2.52.6): real picker over all 15 F09 fixtures (`NATIVE_PICKER_PASS 15`), real Nautilus OS drag of two batches with correct family/action and no install row (`FILE_MANAGER_DROP_PASS nautilus 8` / `7`), and packaged lifecycle first migration, offline F07 install/launch, menu launch without the manager, purge/reinstall retention, Check exact and removal (`PACKAGED_INSTALL_PASS`, `MENU_WITHOUT_MANAGER_PASS`, `PACKAGED_VERIFY_PASS`, `PACKAGE_RETENTION_AND_OFFLINE_PASS`). M4 Plasma 5.27.12/KWin 5.27.11 Xorg with Dolphin 23.08.5: real picker 15 and real Dolphin drops 8/7 (`NATIVE_PICKER_PASS 15`, `FILE_MANAGER_DROP_PASS dolphin 8` / `7`). **E07.a native picker and both file-manager drops now pass on the candidate.** Fedora 43 GTK journey passed on `2a43477`; Fedora Qt and Arch GTK/Qt journeys passed on `2114638`; the M4 Flatpak GTK install/launch/removal passed on `5499b18`. A provider-level Flatpak 50-cycle soak passed with 0 residual app refs/exports/app dirs, runtime retained, system inventory unchanged (`FLATPAK_SOAK_PASS`).
+
+**Remaining blockers.** X07 accessibility/Orca/zoom/contrast/IME/RTL still needs human sign-off or an owner decision; the human second-operator runbook walkthrough is absent; production channel, authorized signing key/custody/rotation, supported host list, release/support owners and pilot results are still owner inputs. Flatpak branch/bundle/ref and mid-apply interruption, AppImage and guest-adapter 50-cycle soaks, the M4 Flatpak rerun on `2a43477`, diagnostics UI export (the summary is CLI-only), and local log-size retention (production logs use stderr/journal) remain open. S23 stays **blocked / NO-GO**; do not publish or start Phase 2/S24.
+
 **Search experiment and next candidate.** The one-observer diagnostic completed the same 500 typed searches at 198 ms p95 and **+73.41 MiB** with zero swap PSS; thus changing the driver alone would still fail. A disposable profiling shim configured the documented construct-only WebKit pressure setting and ran the original polling workload on the `5499b18` runtime. That trial measured **+18.16 MiB** loaded steady, **+29.48 MiB** post-500-search and **196 ms p95**; WebKit web PSS grew 8,708 kB instead of 85,286 kB in the quiet unmodified run. The shim is diagnostic only. [D35](02-architecture.md#decision-record) puts the demonstrated policy into the pinned Wry context and requires new candidate checks. Neither diagnostic changes `5499b18`'s recorded quiet failure.
