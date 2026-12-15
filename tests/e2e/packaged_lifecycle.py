@@ -213,6 +213,8 @@ def phase_verify() -> None:
         while time.time() < end and not markers_under(app_dir):
             time.sleep(0.2)
         assert markers_under(app_dir), "launch after reinstall did not run the retained copy"
+        for marker in markers_under(app_dir):
+            marker.unlink()
         live.note(port, session, "packaged-retained.png")
         click_text(port, session, "Remove…")
         live.wait_for_reloaded_text(port, session, "Review the plan", timeout=TIMEOUT)
