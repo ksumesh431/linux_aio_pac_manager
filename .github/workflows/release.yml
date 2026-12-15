@@ -13,11 +13,6 @@ name: Release
 on:
     push:
         tags: ["v*"]
-    workflow_dispatch:
-        inputs:
-            tag:
-                description: Existing version tag to release
-                required: true
 
 permissions:
     contents: read
@@ -38,8 +33,6 @@ jobs:
             DATABASE_URL: sqlite://target/ci-test.sqlite?mode=rwc
         steps:
             - uses: actions/checkout@v7
-              with:
-                  ref: ${{ inputs.tag || github.ref }}
 
             - name: Install build dependencies
               run: |
@@ -94,8 +87,6 @@ jobs:
         runs-on: ubuntu-latest
         steps:
             - uses: actions/checkout@v7
-              with:
-                  ref: ${{ inputs.tag || github.ref }}
 
             - name: Install packaging dependencies
               run: |
@@ -163,8 +154,6 @@ jobs:
             contents: read
         steps:
             - uses: actions/checkout@v7
-              with:
-                  ref: ${{ inputs.tag || github.ref }}
 
             - uses: actions/download-artifact@v4
               with:
@@ -216,12 +205,14 @@ jobs:
             - name: Create the release
               env:
                   GH_TOKEN: ${{ github.token }}
-                  TAG: ${{ inputs.tag || github.ref_name }}
+                  TAG: ${{ github.ref_name }}
               run: |
                   gh release create "$TAG" \
                     --title "AIO PAC Manager $TAG" \
                     --notes-file dist/RELEASE-NOTES.md \
-                    dist/aio-pac-manager* \
+                    dist/aio-pac-manager_*.deb \
+                    dist/aio-pac-manager-*.rpm \
+                    dist/aio-pac-manager-*.pkg.tar.zst \
                     dist/SBOM.cdx.json dist/provenance.json \
-                    dist/SHA256SUMS dist/release-public.asc \
+                    dist/RELEASE-NOTES.md dist/SHA256SUMS \
                     dist/*.asc
