@@ -1,0 +1,46 @@
+Name:           aio-pac-manager
+Version:        @VERSION@
+Release:        1%{?dist}
+Summary:        Install, launch and remove per-user Linux applications
+License:        MIT
+URL:            https://github.com/ksumesh431/linux_aio_pac_manager
+Source0:        aio-pac-manager-@VERSION@-root.tar.gz
+BuildArch:      x86_64
+ExclusiveArch:  x86_64
+Requires:       webkit2gtk4.1
+Requires:       gtk3
+Requires:       libsoup3
+Requires:       libayatana-appindicator-gtk3
+Requires:       flatpak-libs
+Requires:       flatpak
+Requires:       xdg-utils
+Recommends:     podman
+
+%description
+AIO PAC Manager is a lightweight per-user desktop application for installing,
+launching and removing applications from one library.
+
+%prep
+
+%build
+
+%install
+mkdir -p %{buildroot}
+tar -xzf %{SOURCE0} -C %{buildroot}
+
+%files
+%license /usr/share/doc/aio-pac-manager/LICENSE.md
+%doc /usr/share/doc/aio-pac-manager/README.md
+%doc /usr/share/doc/aio-pac-manager/KNOWN-LIMITATIONS.md
+/usr/share/doc/aio-pac-manager/build-info.json
+/usr/share/doc/aio-pac-manager/sbom.cdx.json
+/usr/share/doc/aio-pac-manager/copyright
+/usr/bin/aio-pac-manager
+/usr/lib/aio-pac-manager
+/usr/share/applications/com.kp.aiopacmanager.desktop
+/usr/share/icons/hicolor/64x64/apps/com.kp.aiopacmanager.png
+/usr/share/metainfo/com.kp.aiopacmanager.metainfo.xml
+
+%changelog
+* Tue Dec 15 2026 AIO PAC Manager maintainers <maintainers@example.invalid> - @VERSION@-1
+- First installable release candidate.

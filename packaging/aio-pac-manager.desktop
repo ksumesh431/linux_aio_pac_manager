@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=AIO PAC Manager
+Comment=Install, launch and remove per-user Linux applications
+Exec=/usr/bin/aio-pac-manager
+Icon=com.kp.aiopacmanager
+Terminal=false
+Categories=Utility;
+Keywords=package;install;flatpak;appimage;repository;
+StartupNotify=true

@@ -1,0 +1,17 @@
+pkgname=aio-pac-manager
+pkgver=@VERSION@
+pkgrel=1
+pkgdesc='Install, launch and remove per-user Linux applications'
+arch=('x86_64')
+url='https://github.com/ksumesh431/linux_aio_pac_manager'
+license=('MIT')
+options=('!debug' '!strip')
+depends=('glibc' 'gcc-libs' 'webkit2gtk-4.1' 'gtk3' 'libsoup3' 'libayatana-appindicator' 'flatpak' 'xdg-utils')
+optdepends=('podman: optional rootless guest runtimes for distribution packages')
+source=('aio-pac-manager-@VERSION@-root.tar.gz')
+sha256sums=('@ROOT_TAR_SHA256@')
+
+package() {
+    install -d "$pkgdir"
+    tar -xzf "$srcdir/aio-pac-manager-@VERSION@-root.tar.gz" -C "$pkgdir"
+}

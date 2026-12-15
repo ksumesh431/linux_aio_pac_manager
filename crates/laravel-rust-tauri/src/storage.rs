@@ -112,10 +112,20 @@ pub fn sqlite_url_for_path(path: &Path) -> String {
 }
 
 fn create_dir(path: &Path) -> Result<()> {
+    let existed = path.exists();
     fs::create_dir_all(path).map_err(|source| TauriError::Storage {
         path: path.to_path_buf(),
         source,
-    })
+    })?;
+    #[cfg(unix)]
+    if !existed {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).map_err(|source| TauriError::Storage {
+            path: path.to_path_buf(),
+            source,
+        })?;
+    }
+    Ok(())
 }
 
 fn write_secret_file(path: &Path, contents: &str) -> Result<()> {

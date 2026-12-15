@@ -225,9 +225,11 @@ pub async fn index(Query(query): Query<RepositoryQuery>) -> laravel::Result<Page
         })
         .collect::<Vec<_>>();
 
+    let guest_runtimes = crate::services::packages::guest::runtime_info();
+
     Ok(inertia::render(
         "Repositories/Index",
-        props! { sources, popular => directory, draft },
+        props! { sources, popular => directory, draft, guestRuntimes => guest_runtimes },
     ))
 }
 

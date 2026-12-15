@@ -10,8 +10,11 @@ Why it is vendored instead of pulled from crates.io:
   `Router` traits/types).
 - The only change from the published crate is the `laravel-rust` requirement in
   `Cargo.toml` (`[dependencies]` and `[dev-dependencies]`): `0.1.4` -> `0.3.0`.
-- The crate compiles unmodified against `laravel-rust` 0.3.0 (`cargo check --lib`
-  and the desktop binary both build), so no source patches were needed.
+- The crate compiles against `laravel-rust` 0.3.0 (`cargo check --lib` and
+  the desktop binary both build). S22 adds one local packaging hardening patch:
+  `storage.rs` sets newly created per-user storage directories to mode `0700`
+  (previously they inherited the process umask under an already private data
+  root). No other source changes.
 
 When upstream publishes a release that depends on `laravel-rust` 0.3, switch
 `Cargo.toml` back to `laravel-rust-tauri = "0.1"` and delete this directory.

@@ -20,3 +20,5 @@
 Thumbs.db
 /crates/*/target
 /gen
+/dist
+__pycache__/

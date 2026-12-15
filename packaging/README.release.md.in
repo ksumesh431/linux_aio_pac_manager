@@ -1,0 +1,98 @@
+# AIO PAC Manager @VERSION@ (@REVISION@)
+
+Released @DATE@. This document is installed with the package and copied to the release
+directory.
+
+## Install and run
+
+The stable command and desktop entry use `/usr/bin/aio-pac-manager`; the real executable is
+`/usr/lib/aio-pac-manager/aio-pac-manager`. The immutable runtime tree is
+`/usr/lib/aio-pac-manager/public/` and `/usr/lib/aio-pac-manager/resources/views/`. Laravel's
+base path is resolved explicitly from the installed executable before framework boot, so the
+application does not depend on the working directory, a checkout, `.env`, Node, Rust or a
+development asset server.
+
+- Debian/Ubuntu: `sudo apt install ./aio-pac-manager_@VERSION@-1_amd64.deb`
+- Fedora: `sudo dnf install ./aio-pac-manager-@VERSION@-1.fc43.x86_64.rpm`
+- Arch: `sudo pacman -U ./aio-pac-manager-@VERSION@-1-x86_64.pkg.tar.zst`
+
+Verify artifacts before installing (the release public key is distributed separately with
+the candidate):
+
+```sh
+sha256sum -c SHA256SUMS
+gpgv --keyring ./release-public.asc SHA256SUMS.asc SHA256SUMS
+```
+
+The reference candidate is built for x86_64 Debian-family hosts with system WebKitGTK 4.1.
+Desktop integration requires a Wayland or X11 session with GTK 3, libsoup 3 and the system
+graphics stack. The full build enables the Flatpak provider and declares `libflatpak0` /
+`flatpak` (or the distribution equivalents). Podman is an optional external capability for
+distribution-package profiles; portable archives, AppImage and Flatpak work without it.
+
+## Data and permissions
+
+The manager keeps all mutable state per user under
+`${XDG_DATA_HOME:-$HOME/.local/share}/com.kp.aiopacmanager` (created mode 0700). The SQLite
+database and `storage/` directories live there, `.app_key` is mode 0600, backups are kept under
+`backups/` (two verified schema backups), managed copies under `apps/<installationKey>/`, and
+exported launchers under `${XDG_DATA_HOME:-$HOME/.local/share}/applications/`. Nothing in
+`/usr/lib/aio-pac-manager` is written at runtime.
+
+Removing or uninstalling the manager package leaves per-user data and managed applications in
+place. Reinstalling the same candidate restores access to the existing library and launchers;
+an unsafe newer database is refused instead of being modified.
+
+## Optional Podman guest runtimes
+
+The pinned profiles embedded in the executable are:
+
+| Profile | Package manager range / pinned version | Base download |
+|---|---|---|
+| debian-trixie-apt-test | apt >=3.0,<4 | 78 MiB |
+| ubuntu-noble-apt-test | apt >=2.7,<3 | 161 MiB |
+| fedora-43-rpm-test | dnf >=3.0,<4 | 76 MiB |
+| arch-rolling-pacman-test | pacman >=7.1,<8 (7.1.0.r9) | 392 MiB |
+| alpine-322-apk-test | apk >=2.14,<3 (2.14.13) | 4 MiB |
+| void-rolling-xbps-test | xbps >=0.60,<0.61 (0.60.7) | 11 MiB |
+| slackware-150-pkgtools-test | pkgtools 15.0 | 200 MiB |
+| ubuntu-24.04-gui-test | shared GUI base 24.04 | 161 MiB |
+
+Podman 5.8.x rootless is the tested runtime; a missing or incompatible Podman disables only
+the affected guest profiles and is shown in the source screen. Rootless image storage grows
+by the downloaded base plus each installed guest layer; remove unused guest copies from the
+Installed screen to reclaim them.
+
+## Upgrade, restore and rollback
+
+This is the first installable release (`0.1.0`), so there is no earlier published package to
+downgrade from; the frozen starter database and the `0.1.0` pre-packaging schema fixture are
+exercised by the upgrade rehearsal. Forward migrations are transactional and a verified
+pre-migration backup is written first. Restoring the latest verified backup requires all
+manager writers stopped, retains a displaced copy of the current database, reconciles
+manager-owned manifests without deleting unmatched copies, and refuses tampered or newer
+schema backups. An incompatible newer database is refused rather than rewritten.
+
+## Known limitations
+
+- The signed Popular repository directory (S18/R18) is deferred to the final card after S36;
+  manual source configuration is the supported path and R18 is not claimed.
+- Accessibility/Orca verification (X07) remains owner-waived; the 220 MiB absolute idle aim and
+  the fresh-session memory series (X05/D15) remain deferred to S23.
+- This first candidate is verified on the documented Debian-family reference environment and
+  the distribution package variants listed in the tested matrix below; it does not claim
+  universal portability to untested hosts.
+
+## Tested matrix for this candidate
+
+- Clean Ubuntu 24.04 x86_64 VM: package install, first migration, offline menu/working-directory
+  launch, packaged lifecycle, package uninstall/reinstall retention and reconciliation.
+- Fedora 43 x86_64 and Arch rolling x86_64 clean package install and native desktop smoke.
+- Native host matrix M1/M2/M3; M4 Plasma Xorg is skipped only under the existing owner exception.
+
+## Provenance and SBOM
+
+`/usr/share/doc/aio-pac-manager/build-info.json` records the revision, toolchain, target ABI,
+enabled features and dependency manifest digests. `sbom.cdx.json` is the CycloneDX 1.5 software
+bill of materials. Detached OpenPGP signatures and SHA-256 checksums are published next to
+the candidate artifacts.

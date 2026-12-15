@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.kp.aiopacmanager</id>
+  <metadata_license>MIT</metadata_license>
+  <project_license>MIT</project_license>
+  <name>AIO PAC Manager</name>
+  <summary>Install, launch and remove per-user Linux applications</summary>
+  <description>
+    <p>
+      AIO PAC Manager is a lightweight per-user desktop application for installing, launching and
+      removing applications from one library. It supports Flatpak, AppImage, portable archives,
+      Debian/Ubuntu APT, Fedora DNF, Arch pacman, AUR recipes, Alpine apk, Void XBPS and Slackware
+      packages without mixing host package databases.
+    </p>
+    <p>
+      Every managed copy keeps one predictable directory and verified receipt. Package operations
+      are reviewed before they run. Foreign distribution packages run in isolated rootless Podman
+      guests; Podman is optional for portable, AppImage and Flatpak applications.
+    </p>
+  </description>
+  <launchable type="desktop-id">com.kp.aiopacmanager.desktop</launchable>
+  <provides>
+    <binary>aio-pac-manager</binary>
+  </provides>
+  <url type="homepage">https://github.com/ksumesh431/linux_aio_pac_manager</url>
+  <developer_name>AIO PAC Manager maintainers</developer_name>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.1.0" date="2026-12-15">
+      <description>
+        <p>First installable release candidate: packaged runtime, verified backup restore and per-user lifecycle.</p>
+      </description>
+    </release>
+  </releases>
+</component>

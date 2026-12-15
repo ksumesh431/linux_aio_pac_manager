@@ -14,6 +14,19 @@ pub const DATA_DIR_NAME: &str = "com.kp.aiopacmanager";
 pub const DATABASE_FILE: &str = "aio-pac-manager.sqlite";
 const RECEIPT_LIMIT: usize = 64 * 1024;
 
+/// Every migration compiled into the first supported release schema.
+pub const KNOWN_MIGRATIONS: [&str; 9] = [
+    "0001_01_01_000000_create_users_table",
+    "0001_01_01_000001_create_cache_table",
+    "0001_01_01_000002_create_jobs_table",
+    "2026_12_12_000000_create_installations_table",
+    "2026_12_12_010000_create_operations_tables",
+    "2026_12_12_020000_create_sources_table",
+    "2026_12_12_030000_create_catalog_tables",
+    "2026_12_12_040000_create_directory_state_table",
+    "2026_12_12_050000_add_catalog_group_columns",
+];
+
 #[derive(Debug, thiserror::Error)]
 pub enum LibraryError {
     #[error("another AIO PAC Manager window is already open")]
@@ -34,6 +47,12 @@ pub enum LibraryError {
     InvalidKey,
     #[error("the installation is in use")]
     InUse,
+    #[error("this library was created by a newer AIO PAC Manager version")]
+    NewerSchema,
+    #[error("the library backup is invalid: {0}")]
+    InvalidBackup(String),
+    #[error("no verified library backup is available")]
+    NoBackup,
 }
 
 #[derive(Debug, Clone)]
@@ -86,6 +105,23 @@ impl DesktopPaths {
 pub struct DesktopGuard {
     _lock: File,
     pub paths: DesktopPaths,
+}
+
+/// Holds the exclusive storage lock while an offline maintenance action runs.
+#[derive(Debug)]
+pub struct StorageLock {
+    _file: File,
+}
+
+/// Acquire the exclusive storage lock while no manager window is open.
+pub fn acquire_storage_lock(paths: &DesktopPaths) -> Result<StorageLock, LibraryError> {
+    ensure_private_dir(&paths.locks)?;
+    let lock = private_file(paths.locks.join("ui"))?;
+    flock(&lock, FlockOperation::NonBlockingLockExclusive).map_err(|error| match error {
+        rustix::io::Errno::WOULDBLOCK => LibraryError::AlreadyOpen,
+        other => LibraryError::Io(other.into()),
+    })?;
+    Ok(StorageLock { _file: lock })
 }
 
 /// Holds a shared launch lock or an exclusive change lock for one installation.
@@ -211,9 +247,42 @@ pub fn prepare(data_dir: impl AsRef<Path>) -> Result<DesktopGuard, LibraryError>
         user_data,
     };
 
+    verify_schema_compatibility(&paths)?;
     backup_before_migration(&paths)?;
 
     Ok(DesktopGuard { _lock: lock, paths })
+}
+
+/// Refuse a database whose recorded migrations are newer than this build understands.
+pub fn verify_schema_compatibility(paths: &DesktopPaths) -> Result<(), LibraryError> {
+    if !paths.database.exists() {
+        return Ok(());
+    }
+    let connection = Connection::open_with_flags(&paths.database, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|error| LibraryError::Backup(error.to_string()))?;
+    let has_migrations: bool = connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'migrations')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|error| LibraryError::Backup(error.to_string()))?;
+    if !has_migrations {
+        return Ok(());
+    }
+    let mut statement = connection
+        .prepare("SELECT migration FROM migrations ORDER BY migration")
+        .map_err(|error| LibraryError::Backup(error.to_string()))?;
+    let rows = statement
+        .query_map([], |row| row.get::<_, String>(0))
+        .map_err(|error| LibraryError::Backup(error.to_string()))?;
+    let names: Vec<String> = rows
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| LibraryError::Backup(error.to_string()))?;
+    if names.len() > KNOWN_MIGRATIONS.len() {
+        return Err(LibraryError::NewerSchema);
+    }
+    Ok(())
 }
 
 pub fn generate_key() -> String {
@@ -277,6 +346,7 @@ fn private_file(path: PathBuf) -> Result<File, LibraryError> {
 }
 
 fn backup_before_migration(paths: &DesktopPaths) -> Result<(), LibraryError> {
+    cleanup_incomplete_backups(&paths.backups);
     let metadata = match fs::metadata(&paths.database) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -318,6 +388,22 @@ fn backup_before_migration(paths: &DesktopPaths) -> Result<(), LibraryError> {
         rotate_backups(&paths.backups, 2);
     }
     result
+}
+
+fn cleanup_incomplete_backups(backups: &Path) {
+    let Ok(entries) = fs::read_dir(backups) else {
+        return;
+    };
+    for entry in entries.filter_map(Result::ok) {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !name.starts_with("schema-") || name.starts_with('.') {
+            continue;
+        }
+        let path = entry.path();
+        if path.is_dir() && !(path.join("database.sqlite").is_file() && path.join("summary.json").is_file()) {
+            let _ = fs::remove_dir_all(path);
+        }
+    }
 }
 
 fn rotate_backups(backups: &Path, keep: usize) {

@@ -85,10 +85,21 @@ interface RepositoryDraft {
     presetDigest: string | null;
 }
 
+interface GuestRuntime {
+    id: string;
+    family: string;
+    release: string;
+    managerVersionRange: string;
+    nativeManagerVersion: string | null;
+    baseDownloadBytes: number;
+    optionalTool: string;
+}
+
 interface Props {
     sources: SourceRow[];
     popular: DirectoryView;
     draft: RepositoryDraft | null;
+    guestRuntimes: GuestRuntime[];
 }
 
 const fieldClass =
@@ -699,7 +710,12 @@ function SourceFields({ definition }: { definition?: SourceDefinition }) {
     );
 }
 
-function Repositories({ sources, popular, draft }: Props) {
+function formatDownload(bytes: number): string {
+    if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GiB`;
+    return `${Math.round(bytes / (1024 * 1024))} MiB`;
+}
+
+function Repositories({ sources, popular, draft, guestRuntimes }: Props) {
     const autoRefresh = useRef(false);
     useEffect(() => {
         if (!popular.configured || !popular.stale || autoRefresh.current) {
@@ -761,6 +777,30 @@ function Repositories({ sources, popular, draft }: Props) {
                         are never removed by a source edit.
                     </p>
                 </header>
+
+                <section className="mb-8 rounded-xl border border-[#e3e3e0] bg-white p-5 dark:border-[#2a2a27] dark:bg-[#161615]">
+                    <h2 className="text-base font-medium">
+                        Optional {guestRuntimes[0]?.optionalTool ?? 'Podman'} guest runtimes
+                    </h2>
+                    <p className="mt-1 text-sm text-[#706f6c] dark:text-[#a1a09a]">
+                        Podman is an optional external capability for distribution-package sources; portable packages,
+                        AppImage and Flatpak work without it. Each pinned guest base downloads once and uses disk space
+                        in rootless Podman storage.
+                    </p>
+                    <ul className="mt-3 divide-y divide-[#e3e3e0] text-sm dark:divide-[#2a2a27]">
+                        {guestRuntimes.map((runtime) => (
+                            <li key={runtime.id} className="flex flex-wrap justify-between gap-2 py-2">
+                                <span>
+                                    {runtime.family} {runtime.release} ·{' '}
+                                    {runtime.nativeManagerVersion ?? runtime.managerVersionRange}
+                                </span>
+                                <span className="text-[#706f6c] dark:text-[#a1a09a]">
+                                    {formatDownload(runtime.baseDownloadBytes)} base download
+                                </span>
+                            </li>
+                        ))}
+                    </ul>
+                </section>
 
                 <section className="mb-8 rounded-xl border border-[#e3e3e0] bg-white p-5 dark:border-[#2a2a27] dark:bg-[#161615]">
                     <div className="flex flex-wrap items-start justify-between gap-3">

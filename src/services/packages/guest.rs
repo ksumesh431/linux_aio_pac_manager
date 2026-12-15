@@ -192,6 +192,44 @@ pub fn profile_digest() -> String {
     sha256_hex(PROFILE_JSON.as_bytes())
 }
 
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GuestRuntimeInfo {
+    pub id: String,
+    pub family: String,
+    pub release: String,
+    pub manager_version_range: String,
+    pub native_manager_version: Option<String>,
+    pub base_download_bytes: u64,
+    pub optional_tool: &'static str,
+}
+
+/// Embedded optional guest profiles for the Repositories capability display.
+#[must_use]
+pub fn runtime_info() -> Vec<GuestRuntimeInfo> {
+    [
+        &*DEBIAN_PROFILE,
+        &*UBUNTU_APT_PROFILE,
+        &*FEDORA_PROFILE,
+        &*ARCH_PROFILE,
+        &*ALPINE_PROFILE,
+        &*VOID_PROFILE,
+        &*SLACKWARE_PROFILE,
+        &*UBUNTU_PROFILE,
+    ]
+    .into_iter()
+    .map(|profile| GuestRuntimeInfo {
+        id: profile.id.clone(),
+        family: profile.family.clone(),
+        release: profile.release.clone(),
+        manager_version_range: profile.manager_version_range.clone(),
+        native_manager_version: profile.native_manager_version.clone(),
+        base_download_bytes: profile.base_download_bytes,
+        optional_tool: "Podman",
+    })
+    .collect()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GuestError {
     pub code: &'static str,

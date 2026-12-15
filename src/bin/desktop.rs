@@ -2,23 +2,38 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use laravel_rust_tauri::{Desktop, Tauri, TraySpec};
+use laravel_rust_tauri::{Desktop, DesktopPaths, Tauri, TraySpec};
 use tauri::{DragDropEvent, Manager, WindowEvent};
 
 fn main() {
+    if version_argument() {
+        println!("AIO PAC Manager {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
     if let Some(installation_key) = launch_argument() {
         std::process::exit(app::services::launch::run_cli(&installation_key));
     }
 
+    let executable = std::env::current_exe().unwrap_or_else(|error| exit_message(&error.to_string()));
+    let resource_base = app::services::runtime::resolve_resource_base(&executable)
+        .unwrap_or_else(|error| exit_message(&error.to_string()));
     let data_dir = app::services::library::desktop_data_dir().unwrap_or_else(|error| exit(error));
     let _guard = app::services::library::prepare(&data_dir).unwrap_or_else(|error| exit(error));
+    let desktop_paths = DesktopPaths::prepare(&data_dir, Some(app::services::library::DATABASE_FILE))
+        .unwrap_or_else(|error| exit_message(&error.to_string()));
+    let app_key = desktop_paths
+        .load_or_create_app_key()
+        .unwrap_or_else(|error| exit_message(&error.to_string()));
+    let production_env = app::services::runtime::production_env(std::env::vars(), &resource_base, &app_key);
+    let log_dir = desktop_paths.logs_dir.clone();
+    let session_dir = desktop_paths.storage_dir.join("framework/sessions");
 
     Desktop::new(app::configure)
         .data_dir(data_dir)
         .title("AIO PAC Manager")
         .size(1180.0, 780.0)
         .min_size(800.0, 560.0)
-        .sqlite("aio-pac-manager.sqlite")
+        .sqlite(app::services::library::DATABASE_FILE)
         .auto_migrate(true)
         .default_menu()
         .tray(TraySpec::new().tooltip("AIO PAC Manager").menu(|menu| {
@@ -26,6 +41,12 @@ fn main() {
                 .separator()
                 .quit("quit", "Quit")
         }))
+        .configure_laravel(move |builder| {
+            builder.replace_env(production_env).with_config(move |config, _| {
+                config.logging.path = log_dir.clone();
+                config.session.files = session_dir.clone();
+            })
+        })
         .configure_tauri(|builder| {
             builder.on_window_event(|window, event| {
                 if window.label() != "main" {
@@ -107,6 +128,10 @@ fn launch_argument() -> Option<String> {
     None
 }
 
+fn version_argument() -> bool {
+    std::env::args().skip(1).any(|argument| argument == "--version")
+}
+
 fn drag_overlay(window: &tauri::Window, visible: bool) {
     if let Some(webview) = window.app_handle().get_webview_window("main") {
         let event = if visible { "aio:drag-enter" } else { "aio:drag-leave" };
@@ -115,6 +140,10 @@ fn drag_overlay(window: &tauri::Window, visible: bool) {
 }
 
 fn exit(error: app::services::library::LibraryError) -> ! {
-    eprintln!("AIO PAC Manager: {error}");
+    exit_message(&error.to_string())
+}
+
+fn exit_message(message: &str) -> ! {
+    eprintln!("AIO PAC Manager: {message}");
     std::process::exit(1);
 }
