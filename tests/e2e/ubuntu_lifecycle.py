@@ -91,7 +91,7 @@ def wait_for_reloaded_text(port, session, expected, timeout=60):
     # Give Inertia navigation and the queued operation time to render before
     # reloading; an early reload aborts the POST response and leaves the UI on
     # the review page even when the operation completed server-side.
-    poll_until = time.time() + min(30.0, timeout)
+    poll_until = time.time() + min(3.0, timeout)
     while time.time() < end:
         try:
             last = body_text(port, session)
