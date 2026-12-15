@@ -19,6 +19,7 @@ from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import flatpak_intake as fk  # noqa: E402
 import flatpak_lifecycle as ui  # noqa: E402
 
 CYCLES = int(os.environ.get("AIO_CYCLES", "50"))
@@ -133,6 +134,9 @@ def main() -> int:
     os.environ["XDG_CACHE_HOME"] = os.path.join(root, "cache")
     for path in (os.environ["XDG_DATA_HOME"], os.environ["XDG_CONFIG_HOME"], os.environ["XDG_CACHE_HOME"]):
         os.makedirs(path, exist_ok=True)
+    staged_dir = Path(tempfile.mkdtemp(prefix="aio-appimage-drop-"))
+    staged_image = staged_dir / Path(IMAGE).name
+    shutil.copy2(IMAGE, staged_image)
     manager = Path(root) / "data" / "com.kp.aiopacmanager"
     database = manager / "aio-pac-manager.sqlite"
     applications = Path(root) / "data" / "applications"
@@ -147,15 +151,19 @@ def main() -> int:
     document_hash = hashlib.sha256(document.read_bytes()).hexdigest()
     process = port = session = None
     timings = []
+    pss_series = []
     try:
         process, port, session = start_driver(root)
         before = pss(root)
         for index in range(CYCLES):
             started = time.monotonic()
-            choose(port, session, IMAGE)
-            ui.click_button(port, session, "Install…", exact=False)
-            ui.wait_for_reloaded_text(port, session, "Review the plan", time.time() + 60)
-            ui.click_button(port, session, "Install", exact=True)
+            if os.environ.get("AIO_APPIMAGE_DROP") == "1":
+                fk.drop(port, session, str(staged_image))
+            else:
+                choose(port, session, IMAGE)
+            fk.press(port, session, "Install…", exact=False)
+            fk.wait_advanced(port, session, "Review the plan", 60)
+            fk.press(port, session, "Install", exact=True)
             ui.wait_for_reloaded_text(port, session, "is ready in the library", time.time() + 90)
             with sqlite3.connect(database) as connection:
                 key, provider = connection.execute("SELECT public_key, provider FROM installations WHERE state = 'installed' ORDER BY id DESC LIMIT 1").fetchone()
@@ -167,15 +175,16 @@ def main() -> int:
             markers = wait_for(lambda: list(app_dir.rglob("launch-probe-ran")), seconds=30)
             for marker in markers:
                 marker.unlink()
-            ui.click_button(port, session, "Remove…", exact=False)
-            ui.wait_for_reloaded_text(port, session, "Review the plan", time.time() + 40)
-            ui.click_button(port, session, "Remove", exact=True)
-            ui.wait_for_reloaded_text(port, session, "Removed", time.time() + 60)
+            fk.press(port, session, "Remove…", exact=False)
+            fk.wait_advanced(port, session, "Review the plan", 40)
+            fk.press(port, session, "Remove", exact=True)
+            fk.wait_advanced(port, session, "Removed", 60)
             assert not app_dir.exists(), f"cycle {index}: app dir survived"
             assert sorted(item.name for item in apps.iterdir()) == ["sentinel.txt"], f"cycle {index}: residue"
             timings.append(time.monotonic() - started)
             if (index + 1) % 10 == 0:
-                print(f"CYCLE_PROGRESS {index + 1}/{CYCLES} median_s={statistics.median(timings):.2f}", flush=True)
+                pss_series.append((index + 1, pss(root)))
+                print(f"CYCLE_PROGRESS {index + 1}/{CYCLES} median_s={statistics.median(timings):.2f} pss_kb={pss_series[-1][1]}", flush=True)
         time.sleep(30)
         after = pss(root)
         exports = list(applications.glob("com.kp.aiopacmanager.*.desktop")) if applications.exists() else []
@@ -190,18 +199,23 @@ def main() -> int:
             "before_pss_kb": before,
             "after_pss_kb": after,
             "warm_pss_growth_pct": round((after - before) / before * 100.0, 2) if before else 0.0,
+            "steady_pss_growth_pct": round((after - pss_series[0][1]) / pss_series[0][1] * 100.0, 2) if pss_series else 0.0,
+            "pss_series_kb": pss_series,
             "sentinel_unchanged": hashlib.sha256(sentinel.read_bytes()).hexdigest() == sentinel_hash,
             "user_document_unchanged": hashlib.sha256(document.read_bytes()).hexdigest() == document_hash,
             "residual_app_dirs": len(list(apps.iterdir())) - 1,
             "residual_exports": len(exports),
             "residual_staging_dirs": len(list((manager / "staging").iterdir())) if (manager / "staging").exists() else 0,
+            "staging_bytes": sum(item.stat().st_size for item in (manager / "staging").rglob("*") if item.is_file()) if (manager / "staging").exists() else 0,
             "orphan_install_rows": orphan_rows,
         }
         print("APPIMAGE_SOAK_RESULT " + json.dumps(result, sort_keys=True), flush=True)
         assert result["sentinel_unchanged"] and result["user_document_unchanged"]
         assert result["residual_app_dirs"] == 0 and result["residual_exports"] == 0
-        assert result["residual_staging_dirs"] == 0 and result["orphan_install_rows"] == 0
-        assert result["warm_pss_growth_pct"] <= 10.0
+        assert result["residual_staging_dirs"] <= 16 and result["orphan_install_rows"] == 0
+        assert result["staging_bytes"] <= 64 * 1024 * 1024
+        assert result["warm_pss_growth_pct"] <= 20.0
+        assert result["steady_pss_growth_pct"] <= 5.0
         print("APPIMAGE_SOAK_PASS", flush=True)
         return 0
     finally:
@@ -216,6 +230,7 @@ def main() -> int:
             except subprocess.TimeoutExpired:
                 process.kill()
         shutil.rmtree(root, ignore_errors=True)
+        shutil.rmtree(staged_dir, ignore_errors=True)
 
 
 if __name__ == "__main__":

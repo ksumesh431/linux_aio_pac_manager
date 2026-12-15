@@ -57,34 +57,41 @@ def click_text(port, session, text, exact=False):
     return live.click_text(port, session, text, exact=exact)
 
 
-def start_driver():
-    port = live.free_port()
-    env = dict(
-        os.environ,
-        XDG_DATA_HOME=str(XDG_DATA),
-        XDG_CACHE_HOME=str(XDG_CACHE),
-        WEBKIT_DISABLE_COMPOSITING_MODE="1",
-        SSL_CERT_FILE=str(CA),
-    )
+def start_driver(attempts=3):
     driver = shutil.which(DRIVER) if os.sep not in DRIVER else DRIVER
     native = shutil.which(NATIVE) if os.sep not in NATIVE else NATIVE
     if not driver or not native:
         raise RuntimeError(f"tauri-driver or WebKitWebDriver not found: {driver} {native}")
-    process = subprocess.Popen(
-        [driver, "--port", str(port), "--native-driver", native],
-        env=env,
-        start_new_session=True,
-    )
-    session = None
-    try:
-        live.wait_for(port, time.time() + 30)
-        caps = {"capabilities": {"alwaysMatch": {"browserName": "wry", "tauri:options": {"application": APP}}}}
-        session = live.request(port, "POST", "/session", caps)["value"]["sessionId"]
-        wait_text(port, session, "Applications")
-        return process, port, session
-    except Exception:
-        live.stop_driver(process, port, session)
-        raise
+    last = None
+    for _ in range(attempts):
+        port = live.free_port()
+        env = dict(
+            os.environ,
+            XDG_DATA_HOME=str(XDG_DATA),
+            XDG_CACHE_HOME=str(XDG_CACHE),
+            WEBKIT_DISABLE_COMPOSITING_MODE="1",
+            SSL_CERT_FILE=str(CA),
+        )
+        process = subprocess.Popen(
+            [driver, "--port", str(port), "--native-driver", native],
+            env=env,
+            start_new_session=True,
+        )
+        session = None
+        try:
+            live.wait_for(port, time.time() + 30)
+            caps = {"capabilities": {"alwaysMatch": {"browserName": "wry", "tauri:options": {"application": APP}}}}
+            session = live.request(port, "POST", "/session", caps)["value"]["sessionId"]
+            wait_text(port, session, "Applications")
+            return process, port, session
+        except Exception as error:
+            last = error
+            try:
+                live.stop_driver(process, port, session)
+            except Exception:
+                process.terminate()
+            time.sleep(1.0)
+    raise RuntimeError(f"tauri-driver never served the app: {last}")
 
 
 def markers_under(path: Path) -> list[Path]:

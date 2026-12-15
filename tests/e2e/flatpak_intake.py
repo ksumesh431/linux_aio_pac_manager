@@ -42,7 +42,63 @@ def wait_for(predicate, seconds=20):
     raise AssertionError(f"timed out waiting for {predicate}")
 
 
+def drop(port, session, path):
+    fl.execute(port, session, "location.href = '/';")
+    fl.wait_for_text(port, session, "Open package…", time.time() + 30)
+    source_manager = os.environ.get("AIO_FLATPAK_SOURCE", "nautilus")
+    folder = os.path.dirname(os.path.abspath(path))
+    main = next(row[0] for row in windows() if "AIO PAC Manager" in row[-1])
+    run("wmctrl", "-ir", main, "-b", "remove,maximized_vert,maximized_horz")
+    run("wmctrl", "-ir", main, "-e", "0,466,40,800,680")
+    existing = {row[0] for row in windows()}
+    subprocess.Popen(
+        [source_manager, "--new-window", folder],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    source = wait_for(
+        lambda: next(
+            (
+                row[0]
+                for row in windows()
+                if row[0] not in existing and os.path.basename(folder) in row[-1]
+            ),
+            None,
+        )
+    )
+    run("wmctrl", "-ir", source, "-e", "0,0,40,450,610")
+    run("wmctrl", "-ia", source)
+    wait_for(lambda: int(run("xdotool", "getactivewindow")) == int(source, 16))
+    time.sleep(2)
+    if source_manager == "dolphin":
+        run("xdotool", "key", "ctrl+1")
+        time.sleep(0.8)
+        start_x, start_y = 313, 140
+    else:
+        start_x, start_y = 126, 200
+    run("xdotool", "key", "ctrl+a")
+    time.sleep(0.6)
+    run("xdotool", "mousemove", "--sync", str(start_x), str(start_y))
+    time.sleep(0.3)
+    run("xdotool", "mousedown", "1")
+    time.sleep(0.35)
+    for step in (8, 20, 40, 80, 160, 260):
+        run("xdotool", "mousemove", "--sync", str(start_x + step), str(start_y + step // 3))
+        time.sleep(0.12)
+    run("xdotool", "mousemove", "--sync", "640", "300")
+    time.sleep(0.35)
+    run("xdotool", "mousemove", "--sync", "755", "325")
+    time.sleep(0.8)
+    run("xdotool", "mouseup", "1")
+    time.sleep(0.6)
+    fl.wait_for_text(port, session, "Inspect files", time.time() + 40)
+    run("wmctrl", "-ic", source)
+
+
 def choose(port, session, path):
+    if os.environ.get("AIO_FLATPAK_DROP") == "1":
+        drop(port, session, path)
+        return
     fl.execute(port, session, "location.href = '/';")
     fl.wait_for_text(port, session, "Open package…", time.time() + 30)
     existing = {row[0] for row in windows()}
@@ -57,6 +113,38 @@ def choose(port, session, path):
     time.sleep(0.5)
     run("xdotool", "key", "Return")
     fl.wait_for_text(port, session, "Inspect files", time.time() + 40)
+
+
+def press(port, session, label, exact=True, attempts=8):
+    last = None
+    for _ in range(attempts):
+        try:
+            fl.click_button(port, session, label, exact=exact)
+            return
+        except Exception as error:
+            last = error
+            time.sleep(0.8)
+    raise RuntimeError(f"could not click {label!r}: {last}")
+
+
+def wait_advanced(port, session, expected, timeout=90):
+    time.sleep(1.0)
+    end = time.time() + timeout
+    last = ""
+    while time.time() < end:
+        try:
+            last = fl.body_text(port, session)
+            if expected in last:
+                return
+        except Exception:
+            pass
+        time.sleep(0.4)
+        try:
+            fl.reload(port, session)
+        except Exception:
+            pass
+        time.sleep(0.4)
+    raise RuntimeError(f"body never contained {expected!r}: {last}")
 
 
 def start_driver(root):
@@ -95,8 +183,8 @@ def install_from_catalog(port, session):
         return true;
         """,
     )
-    fl.wait_for_reloaded_text(port, session, "Review the plan", time.time() + 60)
-    fl.click_button(port, session, "Install", exact=True)
+    wait_advanced(port, session, "Review the plan", 60)
+    press(port, session, "Install", exact=True)
     fl.wait_for_reloaded_text(port, session, "is ready in the library", time.time() + 90)
 
 
@@ -105,10 +193,10 @@ def remove_app(port, session, key):
     app_dir = os.path.join(manager, "apps", key)
     fl.execute(port, session, "location.href = '/installed';")
     fl.wait_for_text(port, session, "Remove…", time.time() + 40)
-    fl.click_button(port, session, "Remove…", exact=True)
-    fl.wait_for_reloaded_text(port, session, "Review the plan", time.time() + 40)
-    fl.click_button(port, session, "Remove", exact=True)
-    fl.wait_for_reloaded_text(port, session, "removed", time.time() + 60)
+    press(port, session, "Remove…", exact=True)
+    wait_advanced(port, session, "Review the plan", 40)
+    press(port, session, "Remove", exact=True)
+    wait_advanced(port, session, "removed", 60)
     assert not os.path.exists(app_dir), "manager-owned app dir survived removal"
 
 
@@ -116,6 +204,11 @@ def main() -> int:
     if not FILE or not os.path.isfile(FILE):
         print(f"missing Flatpak file: {FILE}", file=sys.stderr)
         return 1
+    chosen_file = FILE
+    if os.environ.get("AIO_FLATPAK_DROP") == "1":
+        staged = tempfile.mkdtemp(prefix=f"aio-flatpak-drop-{MODE}-")
+        shutil.copy2(FILE, staged)
+        chosen_file = os.path.join(staged, os.path.basename(FILE))
     root = tempfile.mkdtemp(prefix=f"aio-flatpak-{MODE}-")
     os.environ["AIO_E2E_XDG_ROOT"] = root
     fl.XDG_ROOT = root
@@ -133,18 +226,18 @@ def main() -> int:
     process = port = session = None
     try:
         process, port, session = start_driver(root)
-        choose(port, session, FILE)
+        choose(port, session, chosen_file)
         if MODE == "bundle":
-            fl.click_button(port, session, "Review install…", exact=False)
-            fl.wait_for_reloaded_text(port, session, "Review the plan", time.time() + 60)
-            fl.click_button(port, session, "Install", exact=True)
+            press(port, session, "Review install…", exact=False)
+            wait_advanced(port, session, "Review the plan", 60)
+            press(port, session, "Install", exact=True)
             fl.wait_for_reloaded_text(port, session, "is ready in the library", time.time() + 90)
             print("FLATPAK_BUNDLE_PASS", flush=True)
         else:
-            fl.click_button(port, session, "Review remote…", exact=False)
-            fl.wait_for_reloaded_text(port, session, "Review the plan", time.time() + 60)
-            fl.click_button(port, session, "Confirm")
-            fl.wait_for_reloaded_text(port, session, "Source updated", time.time() + 90)
+            press(port, session, "Review remote…", exact=False)
+            wait_advanced(port, session, "Review the plan", 60)
+            press(port, session, "Apply source change", exact=True)
+            wait_advanced(port, session, "Source updated", 90)
             install_from_catalog(port, session)
             print("FLATPAK_REF_PASS" if MODE == "ref" else "FLATPAK_REPO_PASS", flush=True)
         import sqlite3
