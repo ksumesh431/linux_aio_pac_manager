@@ -492,7 +492,7 @@ mod integration {
     use app::services::catalog_identity;
     use app::services::installations::AppImageProvider;
     use app::services::library::{generate_key, sha256_file};
-    use app::services::operations::{self, Plan};
+    use app::services::operations::{self, Observation, OperationProvider, Plan};
     use laravel::http::client;
     use laravel::time::ToSpan;
     use laravel_rust_tauri::testing::TauriFake;
@@ -1002,6 +1002,7 @@ mod integration {
         )
         .update()
         .await?;
+        assert_eq!(provider.apply(&plan).await.unwrap(), Observation::Exact);
 
         operations::recover_pending(Some(&data)).await.unwrap();
         let repairing = find_operation(key).await;
@@ -1010,10 +1011,8 @@ mod integration {
         assert_eq!(std::fs::read(legacy_stage.join("input"))?, artifact);
         operations::reconcile(key, repairing.revision).await.unwrap();
         operations::run_until_idle(&provider, 8).await.unwrap();
-        assert_eq!(
-            find_operation(key).await.error_code.as_deref(),
-            Some("provider_reported_absent")
-        );
+        assert_eq!(find_operation(key).await.state, "succeeded");
+        assert_eq!(Installation::query().first().await?.unwrap().state, "installed");
         assert!(!legacy_stage.exists());
         assert_eq!(std::fs::read(original)?, artifact);
         assert_eq!(std::fs::read(preview)?, artifact);
