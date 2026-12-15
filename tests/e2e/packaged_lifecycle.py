@@ -166,13 +166,15 @@ def phase_install() -> None:
         end = time.time() + 20
         while time.time() < end and not markers_under(app_dir):
             time.sleep(0.2)
-        assert markers_under(app_dir), "the packaged manager did not launch the installed copy"
-        for marker in markers_under(app_dir):
+        markers = markers_under(app_dir)
+        assert markers, "the packaged manager did not launch the installed copy"
+        marker_name = markers[0].relative_to(app_dir)
+        for marker in markers:
             marker.unlink()
         live.note(port, session, "packaged-installed.png")
         print(
             f"PACKAGED_INSTALL_PASS key={installed[0]} data={MANAGER} export={export.name} "
-            f"marker={markers_under(app_dir)[0].relative_to(app_dir)}"
+            f"marker={marker_name}"
         )
     finally:
         for server in servers:
