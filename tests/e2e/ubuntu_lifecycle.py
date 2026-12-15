@@ -305,6 +305,7 @@ def main() -> int:
         navigate(port, session, "/")
         wait_for_text(port, session, "desk-clock", timeout=120)
         screenshot(port, session, "ubuntu-catalog.png")
+        time.sleep(1.5)
         click_css(port, session, 'form[action="/install-plans"] button')
         wait_for_reloaded_text(port, session, "Package details", timeout=120)
         wait_for_text(port, session, "ubuntu:noble:amd64")
