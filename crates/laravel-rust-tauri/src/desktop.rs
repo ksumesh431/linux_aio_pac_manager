@@ -40,7 +40,7 @@ use std::time::Duration;
 
 use laravel::Application;
 use laravel::foundation::ApplicationBuilder;
-use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 
 use crate::config::TauriConfig;
 use crate::error::{Result, TauriError};
@@ -55,6 +55,7 @@ use crate::server::{EmbeddedServer, ServerOptions};
 type ConfigureFn = Box<dyn FnOnce() -> ApplicationBuilder + Send + 'static>;
 type BuilderHook = Box<dyn FnOnce(ApplicationBuilder) -> ApplicationBuilder + Send + 'static>;
 type TauriHook = Box<dyn FnOnce(tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> + 'static>;
+type MainWebviewHook = Box<dyn FnOnce(&WebviewWindow) -> tauri::Result<()> + Send + 'static>;
 type ReadyHook = Box<dyn FnOnce(Application, Tauri) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + 'static>;
 
 /// Builder that boots a Laravel for Rust application inside a native Tauri v2 desktop shell.
@@ -62,6 +63,7 @@ pub struct Desktop {
     configure: ConfigureFn,
     builder_hook: Option<BuilderHook>,
     tauri_hook: Option<TauriHook>,
+    main_webview_hook: Option<MainWebviewHook>,
     ready_hook: Option<ReadyHook>,
     title: Option<String>,
     width: Option<f64>,
@@ -110,6 +112,7 @@ impl Desktop {
             configure: Box::new(configure),
             builder_hook: None,
             tauri_hook: None,
+            main_webview_hook: None,
             ready_hook: None,
             title: None,
             width: None,
@@ -171,6 +174,16 @@ impl Desktop {
     #[must_use]
     pub fn dev_url(mut self, url: impl Into<String>) -> Self {
         self.dev_url = Some(url.into());
+        self
+    }
+
+    /// Configure the main webview on the UI thread before navigating to the app.
+    #[must_use]
+    pub fn configure_main_webview(
+        mut self,
+        hook: impl FnOnce(&WebviewWindow) -> tauri::Result<()> + Send + 'static,
+    ) -> Self {
+        self.main_webview_hook = Some(Box::new(hook));
         self
     }
 
@@ -392,6 +405,7 @@ impl Desktop {
         let builder_hook = self.builder_hook;
         let ready_hook = self.ready_hook;
         let title_override = self.title;
+        let main_webview_hook = self.main_webview_hook;
         let width_override = self.width;
         let height_override = self.height;
         let min_size = self.min_size;
@@ -541,10 +555,18 @@ impl Desktop {
 
                 let main_window = if let Some(existing) = app.get_webview_window("main") {
                     existing.set_title(&window_title)?;
+                    if let Some(hook) = main_webview_hook {
+                        hook(&existing)?;
+                    }
                     existing.navigate(parsed_url)?;
                     existing
                 } else {
-                    let mut builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(parsed_url))
+                    let initial_url = if main_webview_hook.is_some() {
+                        url::Url::parse("about:blank").expect("valid blank webview URL")
+                    } else {
+                        parsed_url.clone()
+                    };
+                    let mut builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(initial_url))
                         .title(&window_title)
                         .inner_size(width, height)
                         .resizable(resizable)
@@ -556,7 +578,12 @@ impl Desktop {
                     if center {
                         builder = builder.center();
                     }
-                    builder.build()?
+                    let window = builder.build()?;
+                    if let Some(hook) = main_webview_hook {
+                        hook(&window)?;
+                        window.navigate(parsed_url)?;
+                    }
+                    window
                 };
 
                 #[cfg(any(debug_assertions, feature = "devtools"))]

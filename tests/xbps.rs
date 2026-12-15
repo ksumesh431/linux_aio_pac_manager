@@ -355,7 +355,7 @@ async fn prepare_xbps_offer(
         installation_key: Some(generate_key()),
         ..Intent::default()
     };
-    let prepared = app::services::catalog::prepare_offer(paths, &prepare)
+    let prepared = app::services::catalog::prepare_offer(paths, &generate_key(), &prepare)
         .await
         .expect("the Void offer downloads");
     let intent = Intent {

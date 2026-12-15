@@ -28,7 +28,7 @@ fn main() {
     let log_dir = desktop_paths.logs_dir.clone();
     let session_dir = desktop_paths.storage_dir.join("framework/sessions");
 
-    Desktop::new(app::configure)
+    let desktop = Desktop::new(app::configure)
         .data_dir(data_dir)
         .title("AIO PAC Manager")
         .size(1180.0, 780.0)
@@ -40,7 +40,25 @@ fn main() {
             menu.show_main_window("show", "Show Window")
                 .separator()
                 .quit("quit", "Quit")
-        }))
+        }));
+    #[cfg(target_os = "linux")]
+    let desktop = desktop.configure_main_webview(|window| {
+        use webkit2gtk::{CacheModel, HardwareAccelerationPolicy, SettingsExt, WebContextExt, WebViewExt};
+
+        window.with_webview(|webview| {
+            let view = webview.inner();
+            if let Some(settings) = view.settings() {
+                // This local 2D UI does not need an accelerated compositor or its software GPU fallback.
+                settings.set_hardware_acceleration_policy(HardwareAccelerationPolicy::Never);
+            }
+            if let Some(context) = view.context() {
+                // Inertia owns navigation state; the embedded server can serve assets directly from disk.
+                context.set_cache_model(CacheModel::DocumentViewer);
+            }
+        })
+    });
+
+    desktop
         .configure_laravel(move |builder| {
             builder.replace_env(production_env).with_config(move |config, _| {
                 config.logging.path = log_dir.clone();
@@ -96,12 +114,12 @@ fn main() {
             let result = app
                 .scope(async || {
                     let state = laravel::resolve::<app::services::operations::OperationsState>().await?;
-                    state.begin();
-                    let recovered = app::services::operations::recover_pending().await;
-                    state.finish(recovered.is_ok());
-                    recovered?;
                     let tauri = laravel::resolve::<Tauri>().await?;
                     let data_dir = tauri.data_dir()?;
+                    state.begin();
+                    let recovered = app::services::operations::recover_pending(Some(&data_dir)).await;
+                    state.finish(recovered.is_ok());
+                    recovered?;
                     let applications = app::services::installations::applications_dir()
                         .map_err(|error| laravel::Error::msg(error.to_string()))?;
                     let provider = app::services::installations::AppImageProvider::new(data_dir, applications);

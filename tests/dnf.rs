@@ -287,7 +287,7 @@ async fn a_signed_fedora_source_syncs_and_installs_exact_rpms(_app: laravel::App
         installation_key: Some(generate_key()),
         ..Intent::default()
     };
-    let prepared = app::services::catalog::prepare_offer(&paths, &prepare)
+    let prepared = app::services::catalog::prepare_offer(&paths, &generate_key(), &prepare)
         .await
         .expect("the Fedora offer downloads");
     let operation = generate_key();
@@ -495,7 +495,7 @@ async fn fedora_negative_cases_reject_bad_keys_missing_deps_conflicts_and_src(
             installation_key: Some(generate_key()),
             ..Intent::default()
         };
-        let prepared = app::services::catalog::prepare_offer(&paths, &prepare)
+        let prepared = app::services::catalog::prepare_offer(&paths, &generate_key(), &prepare)
             .await
             .expect("the offer downloads");
         let intent = Intent {

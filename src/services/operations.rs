@@ -1,3 +1,4 @@
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use laravel::container::Inject;
@@ -11,7 +12,7 @@ use serde_json::{Value, json};
 use tokio::sync::Notify;
 
 use crate::models::{Operation, OperationEvent};
-use crate::services::library::{generate_key, sha256_hex};
+use crate::services::library::{DesktopPaths, generate_key, require_public_key, sha256_hex};
 
 pub const KIND_INSTALL: &str = "install";
 pub const KIND_REMOVE: &str = "remove";
@@ -458,13 +459,18 @@ pub async fn choose(public_key: &str, revision: i64, choice_id: &str) -> Result<
     load(public_key).await
 }
 
-pub async fn cancel(public_key: &str, revision: i64) -> Result<Operation, OperationError> {
+pub async fn cancel(public_key: &str, revision: i64, workspace: Option<&Path>) -> Result<Operation, OperationError> {
     let operation = load(public_key).await?;
     if is_terminal(&operation.state) {
         return Err(OperationError::Conflict("this operation already finished".to_owned()));
     }
     if operation.revision != revision {
         return Err(OperationError::Conflict("the operation changed; reload it".to_owned()));
+    }
+    if matches!(operation.state.as_str(), STATE_NEEDS_REPAIR | STATE_QUEUED_RECONCILE) {
+        return Err(OperationError::Conflict(
+            "check the uncertain operation before proceeding".to_owned(),
+        ));
     }
 
     if matches!(
@@ -500,6 +506,12 @@ pub async fn cancel(public_key: &str, revision: i64) -> Result<Operation, Operat
     .await?;
     if updated == 0 {
         return Err(OperationError::Conflict("the operation changed; reload it".to_owned()));
+    }
+    // A planner can still be writing its stage; the executor will clean it when it returns.
+    if operation.state != STATE_PLANNING
+        && let Some(workspace) = workspace
+    {
+        discard_offer_staging(workspace, &operation);
     }
     wake_executor().await;
     load(public_key).await
@@ -549,16 +561,24 @@ pub async fn run_until_idle<P: OperationProvider>(provider: &P, max_steps: usize
 }
 
 pub async fn run_once<P: OperationProvider>(provider: &P) -> Result<bool, OperationError> {
-    if let Some(operation) = first_in_state(STATE_QUEUED_APPLY).await? {
-        Box::pin(apply_operation(operation, provider)).await?;
-        return Ok(true);
-    }
-    if let Some(operation) = first_in_state(STATE_QUEUED_RECONCILE).await? {
-        Box::pin(reconcile_operation(operation, provider)).await?;
-        return Ok(true);
-    }
-    if let Some(operation) = first_in_state(STATE_QUEUED_PLAN).await? {
-        Box::pin(plan_operation(operation, provider.workspace(), provider.applications())).await?;
+    let workspace = provider.workspace();
+    for state in [STATE_QUEUED_APPLY, STATE_QUEUED_RECONCILE, STATE_QUEUED_PLAN] {
+        let Some(operation) = first_in_state(state).await? else {
+            continue;
+        };
+        let key = operation.public_key.clone();
+        let owns_offer_stage = has_offer_staging(&operation);
+        match state {
+            STATE_QUEUED_APPLY => Box::pin(apply_operation(operation, provider)).await?,
+            STATE_QUEUED_RECONCILE => Box::pin(reconcile_operation(operation, provider)).await?,
+            _ => Box::pin(plan_operation(operation, workspace, provider.applications())).await?,
+        }
+        if owns_offer_stage && let Some(workspace) = workspace {
+            let operation = load(&key).await?;
+            if is_terminal(&operation.state) {
+                discard_offer_staging(workspace, &operation);
+            }
+        }
         return Ok(true);
     }
     Ok(false)
@@ -584,7 +604,7 @@ pub fn spawn<P: OperationProvider + Send + Sync + 'static>(
     })
 }
 
-pub async fn recover_pending() -> Result<(), OperationError> {
+pub async fn recover_pending(workspace: Option<&Path>) -> Result<(), OperationError> {
     for operation in Operation::query()
         .filter(Operation::state.eq(STATE_PLANNING))
         .get()
@@ -614,6 +634,9 @@ pub async fn recover_pending() -> Result<(), OperationError> {
         .update()
         .await?;
         if updated > 0 {
+            if let Some(workspace) = workspace {
+                discard_offer_staging(workspace, &operation);
+            }
             append_event(
                 operation.id,
                 "approval_cleared",
@@ -639,6 +662,94 @@ pub async fn recover_pending() -> Result<(), OperationError> {
         }
     }
 
+    if let Some(workspace) = workspace {
+        recover_terminal_offer_staging(workspace).await?;
+    }
+
+    Ok(())
+}
+
+fn has_offer_staging(operation: &Operation) -> bool {
+    operation.kind == KIND_INSTALL
+        && serde_json::from_str::<Intent>(&operation.intent_json).is_ok_and(|intent| {
+            intent.offer_key.is_some() && intent.intake_key.is_none() && intent.flatpak_ref.is_none()
+        })
+}
+
+fn discard_offer_staging(workspace: &Path, operation: &Operation) {
+    if !has_offer_staging(operation) {
+        return;
+    }
+    let paths = DesktopPaths::from_data_dir(workspace);
+    let remove = |key: &str| {
+        if require_public_key(key).is_ok()
+            && let Err(error) = std::fs::remove_dir_all(paths.staging_root(key))
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(operation = %operation.public_key, kind = ?error.kind(), "offer staging cleanup failed");
+        }
+    };
+    remove(&operation.public_key);
+    if let Ok(plan) = plan_for(operation)
+        && plan.operation_key == operation.public_key
+    {
+        // Older reviewed plans recorded a separate key for each downloaded offer.
+        let legacy_key = [
+            plan.install.as_ref().map(|plan| plan.intake_key.as_str()),
+            plan.tar.as_ref().map(|plan| plan.intake_key.as_str()),
+            plan.deb.as_ref().map(|plan| plan.intake_key.as_str()),
+            plan.dnf.as_ref().map(|plan| plan.intake_key.as_str()),
+            plan.pacman.as_ref().map(|plan| plan.intake_key.as_str()),
+            plan.apk.as_ref().map(|plan| plan.intake_key.as_str()),
+            plan.xbps.as_ref().map(|plan| plan.intake_key.as_str()),
+            plan.slackware.as_ref().map(|plan| plan.intake_key.as_str()),
+        ]
+        .into_iter()
+        .flatten()
+        .next();
+        if let Some(key) = legacy_key
+            && key != operation.public_key
+        {
+            remove(key);
+        }
+    }
+}
+
+async fn recover_terminal_offer_staging(workspace: &Path) -> Result<(), OperationError> {
+    let staging = DesktopPaths::from_data_dir(workspace).staging;
+    let mut entries = match std::fs::read_dir(staging) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(OperationError::Invalid(format!("cannot read offer staging: {error}"))),
+    };
+    if entries.next().is_none() {
+        return Ok(());
+    }
+    // The worker has not started. Only the journal can distinguish older offer stages from previews.
+    let mut last_id = 0;
+    loop {
+        let rows = Operation::query()
+            .filter(Operation::kind.eq(KIND_INSTALL))
+            .filter(
+                Operation::state.is_in(
+                    [STATE_SUCCEEDED, STATE_FAILED, STATE_CANCELLED]
+                        .map(str::to_owned)
+                        .to_vec(),
+                ),
+            )
+            .filter(Operation::id.gt(last_id))
+            .order_by(Operation::id.asc())
+            .limit(64)
+            .get()
+            .await?;
+        if rows.is_empty() {
+            break;
+        }
+        for operation in rows {
+            last_id = operation.id;
+            discard_offer_staging(workspace, &operation);
+        }
+    }
     Ok(())
 }
 
@@ -1063,8 +1174,12 @@ async fn plan_operation(
             .await?;
             return Ok(());
         };
-        match crate::services::catalog::prepare_offer(&crate::services::installations::paths_for(workspace), &intent)
-            .await
+        match crate::services::catalog::prepare_offer(
+            &DesktopPaths::from_data_dir(workspace),
+            &operation.public_key,
+            &intent,
+        )
+        .await
         {
             Ok(prepared) => {
                 let is_tar = prepared.provider == "tar";
@@ -1754,15 +1869,18 @@ async fn finish(
     checkpoint: Value,
 ) -> Result<(), OperationError> {
     let public_key = operation.public_key.clone();
+    let previous_state = &operation.state;
     let checkpoint = serde_json::to_string(&checkpoint)?;
     db::transaction(async |_| {
-        db::query!(
+        let updated = db::query!(
             "UPDATE operations SET state = {state}, phase = NULL, error_code = {error}, progress_permille = {progress}, checkpoint_json = {checkpoint}, finished_at = CURRENT_TIMESTAMP, revision = revision + 1, updated_at = CURRENT_TIMESTAMP \
-             WHERE public_key = {public_key}"
+             WHERE public_key = {public_key} AND state = {previous_state}"
         )
         .update()
         .await?;
-        append_event(operation.id, state, state, None, json!({})).await?;
+        if updated > 0 {
+            append_event(operation.id, state, state, None, json!({})).await?;
+        }
         Ok::<(), laravel::Error>(())
     })
     .await?;

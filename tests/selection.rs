@@ -868,6 +868,8 @@ mod integration {
             Some(offer_a.offer_key.as_str())
         );
         assert_eq!(plan.selection.as_ref().unwrap().candidates.len(), 2);
+        let staged = data.join("staging").join(&plan.tar.as_ref().unwrap().intake_key);
+        assert!(staged.join("input").is_file());
 
         operations::confirm(
             &planned.public_key,
@@ -880,6 +882,7 @@ mod integration {
         operations::run_until_idle(&provider, 8).await.unwrap();
         let done = find_operation(&operation_key).await;
         assert_eq!(done.state, "succeeded", "{:?}", done.error_code);
+        assert!(!staged.exists(), "completed offer left its staged download");
         let installation = Installation::query().first().await?.unwrap();
         assert_eq!(installation.source_key.as_deref(), Some(a.public_key.as_str()));
         assert_eq!(installation.source_revision, Some(1));
@@ -889,6 +892,13 @@ mod integration {
         )?;
         assert_eq!(receipt.origin.source_key.as_deref(), Some(a.public_key.as_str()));
 
+        // A restart after the terminal commit but before cleanup is safe and idempotent.
+        std::fs::create_dir_all(&staged)?;
+        std::fs::write(staged.join("input"), &artifact)?;
+        operations::recover_pending(Some(&data)).await.unwrap();
+        operations::recover_pending(Some(&data)).await.unwrap();
+        assert!(!staged.exists());
+        assert_eq!(Installation::query().count().await?, 1);
         Ok(())
     }
 
@@ -915,6 +925,9 @@ mod integration {
         operations::run_until_idle(&provider, 8).await.unwrap();
         let planned = find_operation(&operation_key).await;
         assert_eq!(planned.state, "awaiting_review");
+        let plan: Plan = serde_json::from_str(planned.plan_json.as_deref().unwrap())?;
+        let staged = data.join("staging").join(plan.tar.unwrap().intake_key);
+        assert!(staged.join("input").is_file());
         operations::confirm(
             &planned.public_key,
             planned.revision,
@@ -931,7 +944,79 @@ mod integration {
         let failed = find_operation(&operation_key).await;
         assert_eq!(failed.state, "failed");
         assert_eq!(failed.error_code.as_deref(), Some("selection_stale"));
+        assert!(!staged.exists(), "known failure left its staged download");
         assert_eq!(Installation::query().count().await?, 0);
+        Ok(())
+    }
+
+    #[laravel::test]
+    async fn cancelled_review_and_reconciled_offer_release_only_their_owned_stages(
+        app: Application,
+    ) -> laravel::Result<()> {
+        let temporary = tempdir().unwrap();
+        let data = temporary.path().join("data");
+        let _tauri = app.swap(TauriFake::new().with_data_dir(&data).handle());
+        let provider = AppImageProvider::new(&data, temporary.path().join("applications"));
+        let original = temporary.path().join("original.tar.gz");
+        let artifact = artifact_bytes();
+        std::fs::write(&original, &artifact)?;
+        let previews = app::services::intake::IntakeRegistry::default();
+        let batch = app::services::intake::accept_paths(&previews, &data, vec![original.clone()]).await?;
+        let preview = previews.staged_file(&batch.key, &batch.items[0].intake_key).unwrap();
+        let _group = seed_group().await;
+        let _http = client::fake()
+            .with("127.0.0.1:18443/*", client::response().body(artifact.clone()))
+            .with("127.0.0.1:18444/*", client::response().body(artifact.clone()));
+        let _state = configure_state(&transport_a_faster(), ConnectionState::Online).await;
+        let revision = catalog::catalog_revision().await?;
+
+        let response = app.post("/install-plans").form(auto_form(GROUP_KEY, revision)).await;
+        let location = response.header("location").expect("activity location");
+        let key = location.trim_start_matches("/activity/");
+        operations::run_until_idle(&provider, 8).await.unwrap();
+        let reviewed = find_operation(key).await;
+        let plan: Plan = serde_json::from_str(reviewed.plan_json.as_deref().unwrap())?;
+        let staged = data.join("staging").join(&plan.tar.unwrap().intake_key);
+        assert!(staged.join("input").is_file());
+        app.post(format!("/activity/{key}/cancellations"))
+            .form([("revision", reviewed.revision.to_string())])
+            .await
+            .assert_redirect();
+        assert_eq!(find_operation(key).await.state, "cancelled");
+        assert!(!staged.exists());
+
+        let response = app.post("/install-plans").form(auto_form(GROUP_KEY, revision)).await;
+        let location = response.header("location").expect("activity location");
+        let key = location.trim_start_matches("/activity/");
+        operations::run_until_idle(&provider, 8).await.unwrap();
+        let reviewed = find_operation(key).await;
+        let mut plan: Plan = serde_json::from_str(reviewed.plan_json.as_deref().unwrap())?;
+        let intake_key = &mut plan.tar.as_mut().unwrap().intake_key;
+        let legacy_key = generate_key();
+        let legacy_stage = data.join("staging").join(&legacy_key);
+        std::fs::rename(data.join("staging").join(&*intake_key), &legacy_stage)?;
+        *intake_key = legacy_key;
+        let plan_json = serde_json::to_string(&plan)?;
+        laravel::db::query!(
+            "UPDATE operations SET state = 'applying', plan_json = {plan_json} WHERE public_key = {key}"
+        )
+        .update()
+        .await?;
+
+        operations::recover_pending(Some(&data)).await.unwrap();
+        let repairing = find_operation(key).await;
+        assert_eq!(repairing.state, "needs_repair");
+        assert!(operations::cancel(key, repairing.revision, Some(&data)).await.is_err());
+        assert_eq!(std::fs::read(legacy_stage.join("input"))?, artifact);
+        operations::reconcile(key, repairing.revision).await.unwrap();
+        operations::run_until_idle(&provider, 8).await.unwrap();
+        assert_eq!(
+            find_operation(key).await.error_code.as_deref(),
+            Some("provider_reported_absent")
+        );
+        assert!(!legacy_stage.exists());
+        assert_eq!(std::fs::read(original)?, artifact);
+        assert_eq!(std::fs::read(preview)?, artifact);
         Ok(())
     }
 

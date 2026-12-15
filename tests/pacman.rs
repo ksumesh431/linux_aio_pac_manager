@@ -330,7 +330,7 @@ async fn a_signed_arch_source_syncs_and_installs_an_exact_package(_app: laravel:
         installation_key: Some(generate_key()),
         ..Intent::default()
     };
-    let prepared = app::services::catalog::prepare_offer(&paths, &prepare)
+    let prepared = app::services::catalog::prepare_offer(&paths, &generate_key(), &prepare)
         .await
         .expect("the Arch offer downloads");
     let operation = generate_key();
@@ -512,7 +512,7 @@ async fn prepare_offer(
         installation_key: Some(generate_key()),
         ..Intent::default()
     };
-    let prepared = app::services::catalog::prepare_offer(paths, &prepare)
+    let prepared = app::services::catalog::prepare_offer(paths, &generate_key(), &prepare)
         .await
         .expect("the offer downloads");
     let intent = Intent {

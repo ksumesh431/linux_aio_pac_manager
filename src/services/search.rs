@@ -322,30 +322,28 @@ fn subsequence_score(token: &str, word: &str, token_len: usize, word_len: usize)
     if token_len < 3 || word_len < token_len || word_len > token_len + 3 {
         return None;
     }
-    let token_chars: Vec<char> = token.chars().collect();
-    let word_chars: Vec<char> = word.chars().collect();
+    let mut remaining = token.chars();
+    let first = remaining.next()?;
     let mut best_skipped: Option<usize> = None;
-    for start in 0..word_chars.len() {
-        if word_chars[start] != token_chars[0] {
-            continue;
-        }
-        let mut token_index = 1;
-        for (end, character) in word_chars.iter().enumerate().skip(start + 1) {
-            if *character == token_chars[token_index] {
-                token_index += 1;
-                if token_index == token_chars.len() {
-                    let skipped = (end - start + 1) - token_chars.len();
-                    if best_skipped.is_none_or(|current| skipped < current) {
-                        best_skipped = Some(skipped);
-                    }
+    for (start, _) in word.match_indices(first) {
+        let mut wanted = remaining.clone();
+        let mut next = wanted.next()?;
+        let mut skipped = 0;
+        for character in word[start + first.len_utf8()..].chars() {
+            if character != next {
+                skipped += 1;
+                if skipped > 3 || best_skipped.is_some_and(|best| skipped >= best) {
                     break;
                 }
+            } else if let Some(following) = wanted.next() {
+                next = following;
+            } else {
+                best_skipped = Some(skipped);
+                break;
             }
         }
     }
-    best_skipped
-        .filter(|&skipped| skipped <= 3)
-        .map(|skipped| 500_u32.saturating_sub(10 * skipped as u32))
+    best_skipped.map(|skipped| 500 - 10 * skipped as u32)
 }
 
 const FIELD_NAME: u8 = 0;
@@ -513,7 +511,9 @@ impl CompactIndexBuilder {
             }
         }
         for word in word_texts {
-            let start = self.push_string(word);
+            // Split tokens borrow from the normalized literal already stored in the arena.
+            let offset = word.as_ptr().addr() - literal.as_ptr().addr();
+            let start = literal_start + offset as u32;
             let len = word.len() as u32;
             let chars = word.chars().count() as u16;
             self.words.push(CompactWord { start, len, chars });

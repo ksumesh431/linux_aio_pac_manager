@@ -2785,11 +2785,8 @@ pub async fn plan_slackware_install(
         .clone()
         .filter(|name| name.ends_with(".tgz") || name.ends_with(".txz"))
         .ok_or_else(|| PlanFailure::new("invalid_name", "the Slackware package basename is missing"))?;
-    let inspect_path = paths.staging_root(&intake_key).join(&package_name);
-    if !inspect_path.exists() {
-        fs::copy(&staged, &inspect_path).map_err(|error| PlanFailure::new("storage", error.to_string()))?;
-    }
-    let package = slackware::inspect(&inspect_path).map_err(|error| PlanFailure::new(error.code, error.message))?;
+    let package = slackware::inspect_named(&staged, &package_name)
+        .map_err(|error| PlanFailure::new(error.code, error.message))?;
     if let Some(expected) = intent.source_sha256.as_deref()
         && expected != package.sha256
     {
@@ -6449,7 +6446,7 @@ async fn apply_install(paths: &DesktopPaths, applications: &Path, plan: &Install
                 Failure::Unknown(message) => Err(Failure::Unknown(message.clone())),
             };
         }
-        let _ = fs::remove_dir_all(paths.staging_root(&plan.operation_key));
+        discard_portable_entry(paths, &plan.operation_key);
         close_reservation(&plan.installation_key).await;
     }
     result
@@ -6541,7 +6538,7 @@ async fn apply_tar_install(paths: &DesktopPaths, applications: &Path, plan: &Tar
                 Failure::Unknown(message) => Err(Failure::Unknown(message.clone())),
             };
         }
-        let _ = fs::remove_dir_all(paths.staging_root(&plan.operation_key));
+        discard_portable_entry(paths, &plan.operation_key);
         close_reservation(&plan.installation_key).await;
     }
     result
@@ -6667,9 +6664,8 @@ async fn publish_portable<F>(
 where
     F: FnOnce(&Path) -> Result<(), Failure>,
 {
-    let stage_root = paths.staging_root(spec.operation_key);
-    let _ = fs::remove_dir_all(&stage_root);
-    let entry_dir = stage_root.join("entry");
+    discard_portable_entry(paths, spec.operation_key);
+    let entry_dir = paths.staging_root(spec.operation_key).join("entry");
     let payload = entry_dir.join("payload");
     fs::create_dir_all(&payload).map_err(io_failure)?;
     set_mode(&entry_dir, 0o700).map_err(io_failure)?;
@@ -6790,8 +6786,14 @@ async fn complete_publication(
     if updated == 0 {
         return Err(Failure::Known("not_installed".to_owned()));
     }
-    let _ = fs::remove_dir_all(paths.staging_root(operation_key));
+    discard_portable_entry(paths, operation_key);
     Ok(())
+}
+
+fn discard_portable_entry(paths: &DesktopPaths, operation_key: &str) {
+    let staging = paths.staging_root(operation_key);
+    let _ = fs::remove_dir_all(staging.join("entry"));
+    let _ = fs::remove_dir(staging);
 }
 
 async fn plan_guest_removal(

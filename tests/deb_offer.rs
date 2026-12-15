@@ -84,10 +84,10 @@ async fn a_signed_debian_source_syncs_and_installs_an_exact_offer(_app: Applicat
         installation_key: Some(generate_key()),
         ..Intent::default()
     };
-    let prepared = app::services::catalog::prepare_offer(&paths, &prepare_intent)
+    let operation = generate_key();
+    let prepared = app::services::catalog::prepare_offer(&paths, &operation, &prepare_intent)
         .await
         .expect("the exact offer downloads");
-    let operation = generate_key();
     let intent = Intent {
         marker: "offer".to_owned(),
         mode: Some("exact".to_owned()),

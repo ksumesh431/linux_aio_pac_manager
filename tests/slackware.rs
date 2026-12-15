@@ -152,7 +152,7 @@ async fn prepare_slack_offer(
         installation_key: Some(generate_key()),
         ..Intent::default()
     };
-    let prepared = app::services::catalog::prepare_offer(paths, &prepare)
+    let prepared = app::services::catalog::prepare_offer(paths, &generate_key(), &prepare)
         .await
         .expect("the Slackware offer downloads");
     Intent {

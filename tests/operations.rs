@@ -76,7 +76,7 @@ async fn cancelling_before_apply_leaves_no_effect(_app: Application) -> laravel:
     let provider = TestProvider::new(root.path());
     let operation = review_operation(&provider, "cancelled").await;
 
-    let cancelled = operations::cancel(&operation.public_key, operation.revision)
+    let cancelled = operations::cancel(&operation.public_key, operation.revision, None)
         .await
         .unwrap();
     assert_eq!(cancelled.state, operations::STATE_CANCELLED);

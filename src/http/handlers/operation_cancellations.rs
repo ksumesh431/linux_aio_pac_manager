@@ -1,4 +1,5 @@
 use laravel::prelude::*;
+use laravel_rust_tauri::Tauri;
 
 use super::operations::OperationKey;
 use crate::services::operations;
@@ -14,9 +15,11 @@ pub struct CancellationInput {
 
 pub async fn store(
     Params(key): Params<OperationKey>,
+    tauri: Inject<Tauri>,
     Valid(input): Valid<CancellationInput>,
 ) -> laravel::Result<Redirect> {
-    match operations::cancel(&key.key, input.revision).await {
+    let workspace = tauri.data_dir()?;
+    match operations::cancel(&key.key, input.revision, Some(&workspace)).await {
         Ok(operation) => {
             if input.destination.as_deref() == Some("installed") {
                 Ok(Redirect::to("/installed"))

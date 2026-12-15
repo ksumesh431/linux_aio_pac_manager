@@ -1,5 +1,5 @@
 import { Form, Head, Link, router, usePage } from '@inertiajs/react';
-import { type ReactNode, useEffect, useMemo, useState } from 'react';
+import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 
 import AppIcon from '../../components/AppIcon';
 import SearchBox from '../../components/SearchBox';
@@ -115,7 +115,7 @@ function Catalog({
     const { props } = usePage<SharedProps>();
     const preview = props.manager?.mode === 'preview';
     const [draggingOffer, setDraggingOffer] = useState<DragOffer | null>(null);
-    const [searching, setSearching] = useState(false);
+    const resultsRef = useRef<HTMLElement>(null);
     const keys = useMemo(
         () =>
             Object.fromEntries(
@@ -124,7 +124,10 @@ function Catalog({
         [catalogRevision, filters.showSources, groups],
     );
     const autoKeys = useMemo(
-        () => Object.fromEntries(groups.map((group) => [group.appKey, requestKey()])),
+        () =>
+            Object.fromEntries(
+                groups.filter((group) => group.canAutoInstall).map((group) => [group.appKey, requestKey()]),
+            ),
         [catalogRevision, groups],
     );
     const flatpakKeys = useMemo(
@@ -237,7 +240,13 @@ function Catalog({
                         sourceKey={filters.sourceKey}
                         showSources={filters.showSources}
                         catalogRevision={catalogRevision}
-                        onBusyChange={setSearching}
+                        onBusyChange={(busy) => {
+                            const results = resultsRef.current;
+                            if (results) {
+                                results.ariaBusy = String(busy);
+                                results.dataset.searching = String(busy);
+                            }
+                        }}
                     />
                     <div className="mt-4 flex flex-wrap items-center gap-2">
                         <button
@@ -382,13 +391,14 @@ function Catalog({
                 )}
 
                 <section
+                    ref={resultsRef}
                     aria-label="Catalog results"
-                    aria-busy={searching}
+                    aria-busy={false}
                     data-catalog-results
                     data-filter-query={filters.q ?? ''}
                     data-source-key={filters.sourceKey ?? ''}
                     data-page-number={page}
-                    data-searching={searching ? 'true' : 'false'}
+                    data-searching="false"
                     data-result-count={total}
                 >
                     {groups.length === 0 ? (
@@ -440,7 +450,7 @@ function Catalog({
                                     data-catalog-group
                                     data-app-key={group.appKey}
                                     data-app-name={group.name}
-                                    className="bg-white/60 px-5 py-4 dark:bg-[#161615]"
+                                    className="bg-white/60 px-5 py-4 [contain-intrinsic-block-size:auto_7rem] [content-visibility:auto] dark:bg-[#161615]"
                                 >
                                     <div className="flex items-start justify-between gap-4">
                                         <div className="flex min-w-0 items-start gap-3">

@@ -347,7 +347,7 @@ async fn prepare_alpine_offer(
         installation_key: Some(generate_key()),
         ..Intent::default()
     };
-    let prepared = app::services::catalog::prepare_offer(paths, &prepare)
+    let prepared = app::services::catalog::prepare_offer(paths, &generate_key(), &prepare)
         .await
         .expect("the Alpine offer downloads");
     let intent = Intent {

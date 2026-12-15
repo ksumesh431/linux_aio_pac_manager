@@ -45,7 +45,7 @@ fn main() {
                 app::services::library::desktop_data_dir().map_err(|error| laravel::Error::msg(error.to_string()))?;
             let applications =
                 installations::applications_dir().map_err(|error| laravel::Error::msg(error.to_string()))?;
-            let provider = AppImageProvider::new(data_dir, applications);
+            let provider = AppImageProvider::new(&data_dir, applications);
             let key = if phase == "apply" {
                 let intent = Intent {
                     marker: "mid-apply".to_owned(),
@@ -74,7 +74,7 @@ fn main() {
                     .to_owned()
             };
 
-            operations::recover_pending().await?;
+            operations::recover_pending(Some(&data_dir)).await?;
             operations::run_until_idle(&provider, 16).await?;
             let mut operation = load(&key).await?;
             for _ in 0..3 {

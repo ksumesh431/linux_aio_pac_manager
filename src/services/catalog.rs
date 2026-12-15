@@ -1,5 +1,6 @@
 //! Verified portable catalog publication and reads.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap};
 use std::os::unix::fs::OpenOptionsExt;
 use std::sync::Arc;
@@ -1424,8 +1425,20 @@ pub struct PreparedOffer {
 /// Download one exact offer and stage its verified bytes for the portable planner.
 pub async fn prepare_offer(
     paths: &crate::services::library::DesktopPaths,
+    operation_key: &str,
     intent: &crate::services::operations::Intent,
 ) -> Result<PreparedOffer, SourceFailure> {
+    use crate::services::library::{ensure_private_dir, require_public_key};
+
+    require_public_key(operation_key).map_err(|error| SourceFailure::new("storage", error.to_string()))?;
+    let directory = paths.staging_root(operation_key);
+    // A replan follows a choice or a restart before any external effect.
+    if let Err(error) = std::fs::remove_dir_all(&directory)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        return Err(SourceFailure::new("storage", error.to_string()));
+    }
+
     let offer_key = intent
         .offer_key
         .as_deref()
@@ -1510,14 +1523,7 @@ pub async fn prepare_offer(
             "the artifact digest does not match the signed offer",
         ));
     }
-    let intake_key = generate_key();
-    let directory = paths.staging_root(&intake_key);
-    std::fs::create_dir_all(&directory).map_err(|error| SourceFailure::new("storage", error.to_string()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700));
-    }
+    ensure_private_dir(&directory).map_err(|error| SourceFailure::new("storage", error.to_string()))?;
     let staged = directory.join("input");
     use std::io::Write;
     let mut file = std::fs::OpenOptions::new()
@@ -1535,11 +1541,6 @@ pub async fn prepare_offer(
         .and_then(std::ffi::OsStr::to_str)
         .unwrap_or(&name)
         .to_owned();
-    let family = crate::services::intake::refine_tar(crate::services::intake::Family::Tar, &staged, &source_name);
-    let inspect_path = directory.join(&source_name);
-    if !inspect_path.exists() {
-        std::fs::copy(&staged, &inspect_path).map_err(|error| SourceFailure::new("storage", error.to_string()))?;
-    }
     match provider.as_str() {
         "appimage" => {
             let header = &bytes[..bytes.len().min(11)];
@@ -1551,7 +1552,8 @@ pub async fn prepare_offer(
             }
         }
         "tar" => {
-            if family != crate::services::intake::Family::Tar {
+            use crate::services::intake::{Family, refine_tar};
+            if refine_tar(Family::Tar, &staged, &source_name) != Family::Tar {
                 return Err(SourceFailure::new(
                     "provider_mismatch",
                     "the signed tar offer is not a portable bundle",
@@ -1711,7 +1713,7 @@ pub async fn prepare_offer(
                     "the Slackware package does not match the signed release checksum",
                 ));
             }
-            let inspected = crate::services::packages::slackware::inspect_named(&inspect_path, &source_name)
+            let inspected = crate::services::packages::slackware::inspect_named(&staged, &source_name)
                 .map_err(|error| SourceFailure::new(error.code, error.message))?;
             let build = metadata
                 .get("build")
@@ -1840,7 +1842,7 @@ pub async fn prepare_offer(
         None
     };
     Ok(PreparedOffer {
-        intake_key,
+        intake_key: operation_key.to_owned(),
         provider,
         source_name,
         source_sha256: digest,
@@ -2033,7 +2035,6 @@ impl SearchIndexState {
 
 struct WorkingGroup {
     best_key: (String, String),
-    display_name: String,
     summary: Option<String>,
     grouped: bool,
     auto_allowed: bool,
@@ -2090,13 +2091,12 @@ async fn build_search_index(revision: i64) -> Result<SearchIndex, laravel::Error
                 continue;
             };
             source_totals[source as usize] += 1;
-            let candidate_name = group_name.unwrap_or_else(|| display_name.clone());
+            let candidate_name = group_name.unwrap_or(display_name);
             let candidate_summary = group_summary.or(summary);
-            let candidate_key = (candidate_name.clone(), offer_key);
+            let candidate_key = (candidate_name, offer_key);
             if let Some(entry) = working.get_mut(&app_key) {
                 if candidate_key < entry.best_key {
                     entry.best_key = candidate_key;
-                    entry.display_name = candidate_name;
                     entry.summary = candidate_summary;
                 }
                 entry.grouped |= canonical_id.is_some();
@@ -2115,7 +2115,6 @@ async fn build_search_index(revision: i64) -> Result<SearchIndex, laravel::Error
                     app_key,
                     WorkingGroup {
                         best_key: candidate_key,
-                        display_name: candidate_name,
                         summary: candidate_summary,
                         grouped: canonical_id.is_some(),
                         auto_allowed,
@@ -2138,9 +2137,9 @@ async fn build_search_index(revision: i64) -> Result<SearchIndex, laravel::Error
             ids.sort();
             ids.dedup();
             PreparedGroup {
-                normalized_name: search::normalize(&group.display_name),
+                normalized_name: search::normalize(&group.best_key.0),
                 app_key,
-                display_name: group.display_name,
+                display_name: group.best_key.0,
                 summary: group.summary,
                 aliases,
                 ids,
@@ -2284,7 +2283,7 @@ pub async fn visible_groups_with_state(
     let has_source_filter = source_key.is_some();
     let offset = page.saturating_sub(1).saturating_mul(per_page);
     let mut total = 0_u64;
-    let mut rows: Vec<GroupRow> = Vec::new();
+    let mut rows = Vec::with_capacity(per_page as usize);
     if terms.is_empty() {
         for group_index in 0..index.compact.len() {
             if !index.source_matches(selected_source, has_source_filter, group_index) {
@@ -2297,30 +2296,37 @@ pub async fn visible_groups_with_state(
             total += 1;
         }
     } else {
-        let mut matches: Vec<(u32, bool, usize)> = Vec::new();
+        let mut matches = Vec::new();
         for group_index in 0..index.compact.len() {
             if !index.source_matches(selected_source, has_source_filter, group_index) {
                 continue;
             }
             if let Some(result) = index.compact.score(group_index, &terms) {
-                matches.push((result.score, result.exact_name, group_index));
+                // Group index is the existing normalized name / app key tie-breaker.
+                matches.push((Reverse(result.score), Reverse(result.exact_name), group_index));
             }
         }
-        // The index is already ordered by normalized name then app key, so a
-        // stable score sort preserves the remaining tie-breakers.
-        matches.sort_by(|left, right| right.0.cmp(&left.0).then_with(|| right.1.cmp(&left.1)));
         total = matches.len() as u64;
-        for (_, _, group_index) in matches
-            .into_iter()
-            .skip(usize::try_from(offset).unwrap_or(usize::MAX))
-            .take(per_page as usize)
-        {
-            let (offer_count, source_count) = index.group_counts(selected_source, group_index);
-            rows.push(group_row(&index, group_index, offer_count, source_count));
+        if offset < total {
+            let start = offset as usize;
+            let end = start.saturating_add(per_page as usize).min(matches.len());
+            if end < matches.len() {
+                matches.select_nth_unstable(end);
+            }
+            let page = &mut matches[..end];
+            if start > 0 {
+                page.select_nth_unstable(start);
+            }
+            let page = &mut page[start..];
+            page.sort_unstable();
+            for &(_, _, group_index) in page.iter() {
+                let (offer_count, source_count) = index.group_counts(selected_source, group_index);
+                rows.push(group_row(&index, group_index, offer_count, source_count));
+            }
         }
     }
     let app_keys: Vec<String> = rows.iter().map(|row| row.app_key.clone()).collect();
-    let installed = installed_by_app(&app_keys).await?;
+    let mut installed = installed_by_app(&app_keys).await?;
     let show_sources = query.show_sources.unwrap_or(false);
     let mut offers = if show_sources {
         offers_by_app(&app_keys, source_key.as_deref()).await?
@@ -2330,7 +2336,7 @@ pub async fn visible_groups_with_state(
     let groups = rows
         .into_iter()
         .map(|row| {
-            let installed_rows = installed.get(&row.app_key).cloned().unwrap_or_default();
+            let installed_rows = installed.remove(&row.app_key).unwrap_or_default();
             let group_offers = offers.remove(&row.app_key);
             CatalogGroup {
                 can_auto_install: row.grouped && row.auto_allowed && installed_rows.is_empty(),

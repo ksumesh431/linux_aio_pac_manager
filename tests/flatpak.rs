@@ -470,7 +470,7 @@ async fn cancelling_a_flatpak_review_leaves_no_ref_or_remote_change(_app: Applic
     operations::run_until_idle(&provider, 8).await.unwrap();
     let planned = find(&operation.public_key).await;
     assert_eq!(planned.state, operations::STATE_AWAITING_REVIEW);
-    operations::cancel(&operation.public_key, planned.revision)
+    operations::cancel(&operation.public_key, planned.revision, None)
         .await
         .unwrap();
     operations::run_until_idle(&provider, 8).await.unwrap();

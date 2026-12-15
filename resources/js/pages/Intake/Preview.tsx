@@ -62,17 +62,10 @@ function IntakePreview({ batch }: Props) {
                 <ul className="divide-y divide-[#e3e3e0] overflow-hidden rounded-xl border border-[#e3e3e0] dark:divide-[#2a2a27] dark:border-[#2a2a27]">
                     {batch.items.map((item) => {
                         const recognized = item.family !== 'unknown';
-                        const canInstall =
-                            (item.family === 'appimage' ||
-                                item.family === 'tar' ||
-                                item.family === 'deb' ||
-                                item.family === 'rpm') &&
-                            item.providerAvailable;
-                        const canReviewFlatpak =
-                            (item.family === 'flatpak' ||
-                                item.family === 'flatpakref' ||
-                                item.family === 'flatpakrepo') &&
-                            item.providerAvailable;
+                        const isFlatpak =
+                            item.family === 'flatpak' || item.family === 'flatpakref' || item.family === 'flatpakrepo';
+                        const canInstall = item.providerAvailable && !isFlatpak;
+                        const canReviewFlatpak = item.providerAvailable && isFlatpak;
                         return (
                             <li key={item.intakeKey} className="bg-white/60 px-5 py-4 dark:bg-[#161615]">
                                 <div className="flex items-start justify-between gap-4">
@@ -157,8 +150,7 @@ function IntakePreview({ batch }: Props) {
                 </ul>
 
                 <p className="mt-6 text-sm text-[#706f6c] dark:text-[#a1a09a]">
-                    AppImage, tar, Flatpak and Debian package installation are available now. Other formats keep their
-                    preview only until their provider lands.
+                    Files marked ready can be reviewed with their matching installer.
                 </p>
             </div>
         </>

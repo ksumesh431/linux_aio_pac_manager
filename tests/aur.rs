@@ -553,7 +553,7 @@ async fn cancelling_a_recipe_before_execution_never_builds(_app: laravel::Applic
         String::from_utf8_lossy(&builders.stdout).trim().is_empty(),
         "review built a recipe"
     );
-    operations::cancel(&operation.public_key, planned.revision)
+    operations::cancel(&operation.public_key, planned.revision, None)
         .await
         .unwrap();
     operations::run_until_idle(&provider, 8).await.unwrap();

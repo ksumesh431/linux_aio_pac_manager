@@ -395,10 +395,10 @@ async fn two_sources_publish_one_name_and_ubuntu_installs_while_debian_stays_usa
             installation_key: Some(generate_key()),
             ..Intent::default()
         };
-        let prepared = app::services::catalog::prepare_offer(&paths, &prepare)
+        let operation = generate_key();
+        let prepared = app::services::catalog::prepare_offer(&paths, &operation, &prepare)
             .await
             .expect("the exact offer downloads");
-        let operation = generate_key();
         let intent = Intent {
             marker: "offer".to_owned(),
             mode: Some("exact".to_owned()),

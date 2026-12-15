@@ -59,7 +59,7 @@ async fn planning_and_queued_apply_are_cleared_on_restart(_app: Application) -> 
         .create()
         .await?;
 
-    operations::recover_pending().await.unwrap();
+    operations::recover_pending(None).await.unwrap();
 
     assert_eq!(find(&planning.public_key).await.state, operations::STATE_QUEUED_PLAN);
     let cleared = find(&queued.public_key).await;
@@ -108,7 +108,7 @@ async fn an_interrupted_apply_becomes_repair_and_reconciles(_app: Application) -
         .create()
         .await?;
 
-    operations::recover_pending().await.unwrap();
+    operations::recover_pending(None).await.unwrap();
     let repairing = find(&operation.public_key).await;
     assert_eq!(repairing.state, operations::STATE_NEEDS_REPAIR);
     let events = OperationEvent::query()

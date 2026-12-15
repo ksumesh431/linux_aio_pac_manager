@@ -171,7 +171,7 @@ pub fn app_lock(
     exclusive: bool,
     wait: bool,
 ) -> Result<AppLock, LibraryError> {
-    require_installation_key(installation_key)?;
+    require_public_key(installation_key)?;
     let dir = paths.locks.join("apps");
     ensure_private_dir(&dir)?;
     let path = dir.join(installation_key);
@@ -198,7 +198,7 @@ pub fn app_lock(
     Ok(AppLock { _file: file })
 }
 
-fn require_installation_key(value: &str) -> Result<(), LibraryError> {
+pub(crate) fn require_public_key(value: &str) -> Result<(), LibraryError> {
     if value.len() == 32
         && value
             .bytes()
