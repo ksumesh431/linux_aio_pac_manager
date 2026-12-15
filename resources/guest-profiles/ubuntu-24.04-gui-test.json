@@ -17,5 +17,5 @@
     "resolverProtocolVersion": 1,
     "guiFeatures": ["gtk3", "qt5", "wayland", "x11"],
     "testImageReference": "localhost/aio-gui-test:dev",
-    "verifiedTestImageDigest": "sha256:89c3d4d35c482b8cfd9f15e13523da2da6dea481aa8bdde3634a6356ce97297e"
+    "verifiedTestImageDigest": "sha256:57df718d446d4f45d170f1636750b5397c466452157b2c6172664efbb89e82dd"
 }

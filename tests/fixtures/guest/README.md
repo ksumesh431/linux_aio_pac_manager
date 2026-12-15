@@ -12,7 +12,7 @@ podman save -o aio-gui-test.tar localhost/aio-gui-test:dev
 Pinned references used by `resources/guest-profiles/ubuntu-24.04-gui-test.json`:
 
 - base: `docker.io/library/ubuntu@sha256:b7521181b30c566b297c6b60a0a59124213353c05552c67c76285ffef2866486`
-- test image: `sha256:89c3d4d35c482b8cfd9f15e13523da2da6dea481aa8bdde3634a6356ce97297e`
+- test image: `sha256:57df718d446d4f45d170f1636750b5397c466452157b2c6172664efbb89e82dd`
 - test image reference: `localhost/aio-gui-test:dev`
 
 The image was tested under rootless Podman 5.8.6 on M2 and Podman 4.9.3 in the
