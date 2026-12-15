@@ -16,6 +16,10 @@ flatpak = ["dep:libflatpak"]
 
 [workspace]
 members = ["crates/laravel-rust-tauri"]
+exclude = ["crates/wry"]
+
+[patch.crates-io]
+wry = { path = "crates/wry" }
 
 [dependencies]
 base64 = "0.22"
