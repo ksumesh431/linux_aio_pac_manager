@@ -24,6 +24,7 @@ pub const TRUST_CUSTOM_SIGNED: &str = "custom_signed_repository";
 pub const TRUST_OFFICIAL: &str = "official_repository";
 pub const TRUST_AUR: &str = "aur_built";
 pub const METADATA_SIGNED: &str = "signed_database";
+pub const METADATA_TRANSPORT: &str = "metadata_transport_only";
 pub const METADATA_LOCAL: &str = "local_origin";
 
 const MAX_PACKAGE_BYTES: u64 = 8 * 1024 * 1024 * 1024;
@@ -224,6 +225,8 @@ pub struct NormalizedPacmanSource {
     pub key_path: String,
     pub trust: String,
     pub metadata_trust: String,
+    #[serde(default)]
+    pub official: bool,
 }
 
 pub fn normalize(definition: &PacmanSource) -> Result<NormalizedPacmanSource, PacmanError> {
@@ -349,6 +352,7 @@ pub fn normalize(definition: &PacmanSource) -> Result<NormalizedPacmanSource, Pa
         key_path: format!("/home/ubuntu/aio/keyrings/{key_id}.asc"),
         trust: trust.to_owned(),
         metadata_trust: METADATA_SIGNED.to_owned(),
+        official: false,
     })
 }
 
@@ -434,6 +438,17 @@ pub fn prepare_scratch(scratch: &Path, source: &NormalizedPacmanSource) -> Resul
     }
     std::fs::write(scratch.join("pacman.conf"), &source.pacman_conf)
         .map_err(|error| PacmanError::new("storage_failed", error.to_string()))?;
+    if source.official {
+        let strict = source.pacman_conf.replacen(
+            "SigLevel = Optional DatabaseOptional",
+            "SigLevel = Required DatabaseOptional",
+            1,
+        );
+        std::fs::write(scratch.join("pacman.strict.conf"), strict)
+            .map_err(|error| PacmanError::new("storage_failed", error.to_string()))?;
+        std::fs::write(scratch.join("pacman.offline.conf"), offline_config())
+            .map_err(|error| PacmanError::new("storage_failed", error.to_string()))?;
+    }
     std::fs::write(
         scratch.join("keyrings").join(format!("{}.asc", source.key_id)),
         &source.public_key,
@@ -442,16 +457,32 @@ pub fn prepare_scratch(scratch: &Path, source: &NormalizedPacmanSource) -> Resul
     Ok(())
 }
 
+fn offline_config() -> &'static str {
+    "[options]\nArchitecture = x86_64\nSigLevel = Optional TrustAll\nGPGDir = /home/ubuntu/aio/gnupg\nCacheDir = /home/ubuntu/aio/cache\nLogFile = /home/ubuntu/aio/pacman.log\nHookDir = /home/ubuntu/aio/hooks\n"
+}
+
+fn strict_config_path(source: &NormalizedPacmanSource) -> &'static str {
+    if source.official {
+        "/home/ubuntu/aio/pacman.strict.conf"
+    } else {
+        "/home/ubuntu/aio/pacman.conf"
+    }
+}
+
+fn install_config_path(source: Option<&NormalizedPacmanSource>) -> &'static str {
+    match source {
+        Some(source) if source.official => "/home/ubuntu/aio/pacman.offline.conf",
+        _ => "/home/ubuntu/aio/pacman.conf",
+    }
+}
+
 pub fn prepare_offline_scratch(scratch: &Path) -> Result<(), PacmanError> {
     for path in ["keyrings", "gnupg", "cache", "hooks"] {
         std::fs::create_dir_all(scratch.join(path))
             .map_err(|error| PacmanError::new("storage_failed", error.to_string()))?;
     }
-    std::fs::write(
-        scratch.join("pacman.conf"),
-        "[options]\nArchitecture = x86_64\nSigLevel = Optional TrustAll\nGPGDir = /home/ubuntu/aio/gnupg\nCacheDir = /home/ubuntu/aio/cache\nLogFile = /home/ubuntu/aio/pacman.log\nHookDir = /home/ubuntu/aio/hooks\n",
-    )
-    .map_err(|error| PacmanError::new("storage_failed", error.to_string()))?;
+    std::fs::write(scratch.join("pacman.conf"), offline_config())
+        .map_err(|error| PacmanError::new("storage_failed", error.to_string()))?;
     Ok(())
 }
 
@@ -1141,21 +1172,29 @@ pub async fn resolve_transaction(request: &PacmanResolveRequest<'_>) -> Result<P
         crate::services::packages::guest::start_container(&container)
             .await
             .map_err(|error| PacmanError::new(error.code, error.message))?;
+        let mut resolved_snapshot = request.expected_snapshot.map(str::to_owned);
         if let Some(source) = request.source {
             init_keyring(&container, source).await?;
             refresh_database(&container, source).await?;
             let digest = database_digest(&container, source).await?;
-            if request.expected_snapshot != Some(digest.as_str()) {
+            if let Some(expected) = request.expected_snapshot
+                && expected != digest
+            {
                 return Err(PacmanError::new(
                     "stale_snapshot",
                     "the rolling Arch repository changed; refresh the catalog and replan",
                 ));
             }
-            let installed = installed_packages(&container).await?;
-            check_base_coherence(&installed, request.offers)?;
+            resolved_snapshot = Some(digest);
+            if !request.offers.is_empty() {
+                let installed = installed_packages(&container).await?;
+                check_base_coherence(&installed, request.offers)?;
+            }
         }
         let mut args = vec!["/usr/bin/pacman".to_owned()];
-        if let Some(source) = request.source {
+        if let Some(source) = request.source
+            && request.local_path.is_none()
+        {
             args.extend([
                 "-S".to_owned(),
                 "--print".to_owned(),
@@ -1201,19 +1240,18 @@ pub async fn resolve_transaction(request: &PacmanResolveRequest<'_>) -> Result<P
                 "the resolved Arch package version does not match the review",
             ));
         }
-        if request.source.is_some() {
-            let installed = installed_packages(&container).await?;
-            check_conflicts(&installed, &plan.install, request.offers)?;
-        } else {
-            let installed = installed_packages(&container).await?;
+        let installed = installed_packages(&container).await?;
+        if request.local_path.is_some() {
             check_local_conflicts(
                 &installed,
                 request.package,
                 request.local_conflicts,
                 request.local_replaces,
             )?;
+        } else {
+            check_conflicts(&installed, &plan.install, request.offers)?;
         }
-        plan.snapshot_digest = request.expected_snapshot.unwrap_or_default().to_owned();
+        plan.snapshot_digest = resolved_snapshot.unwrap_or_default();
         Ok(plan)
     }
     .await;
@@ -1275,6 +1313,53 @@ fn parse_print(stdout: &str) -> Result<PacmanPlan, PacmanError> {
 }
 
 async fn init_keyring(container: &str, source: &NormalizedPacmanSource) -> Result<(), PacmanError> {
+    if source.official {
+        for (name, expected) in crate::services::packages::official::ARCH_KEYRING_FILES {
+            let output = crate::services::packages::guest::exec_container(
+                container,
+                vec![
+                    "/usr/bin/sha256sum".to_owned(),
+                    format!("/usr/share/pacman/keyrings/{name}"),
+                ],
+                Duration::from_secs(30),
+            )
+            .await
+            .map_err(|error| PacmanError::new(error.code, error.message))?;
+            let digest = output.stdout.split_whitespace().next().unwrap_or_default();
+            if output.code != Some(0) || !digest.eq_ignore_ascii_case(expected) {
+                return Err(PacmanError::new(
+                    "invalid_key",
+                    "the Arch keyring in the guest does not match the pinned distribution keyring",
+                ));
+            }
+        }
+        for args in [
+            vec![
+                "/usr/bin/pacman-key".to_owned(),
+                "--gpgdir".to_owned(),
+                "/home/ubuntu/aio/gnupg".to_owned(),
+                "--init".to_owned(),
+            ],
+            vec![
+                "/usr/bin/pacman-key".to_owned(),
+                "--gpgdir".to_owned(),
+                "/home/ubuntu/aio/gnupg".to_owned(),
+                "--populate".to_owned(),
+                "archlinux".to_owned(),
+            ],
+        ] {
+            let output = crate::services::packages::guest::exec_container(container, args, Duration::from_secs(120))
+                .await
+                .map_err(|error| PacmanError::new(error.code, error.message))?;
+            if output.code != Some(0) {
+                return Err(PacmanError::new(
+                    "invalid_key",
+                    "the pinned Arch keyring could not be imported",
+                ));
+            }
+        }
+        return Ok(());
+    }
     for args in [
         vec![
             "/usr/bin/pacman-key".to_owned(),
@@ -1303,13 +1388,13 @@ async fn init_keyring(container: &str, source: &NormalizedPacmanSource) -> Resul
     Ok(())
 }
 
-async fn refresh_database(container: &str, _source: &NormalizedPacmanSource) -> Result<(), PacmanError> {
+async fn refresh_database(container: &str, source: &NormalizedPacmanSource) -> Result<(), PacmanError> {
     let args = vec![
         "/usr/bin/pacman".to_owned(),
         "-Sy".to_owned(),
         "--noconfirm".to_owned(),
         "--config".to_owned(),
-        "/home/ubuntu/aio/pacman.conf".to_owned(),
+        strict_config_path(source).to_owned(),
     ];
     let output =
         crate::services::packages::guest::exec_container(container, with_locale(args), Duration::from_secs(300))
@@ -1325,16 +1410,21 @@ async fn refresh_database(container: &str, _source: &NormalizedPacmanSource) -> 
 }
 
 async fn database_digest(container: &str, source: &NormalizedPacmanSource) -> Result<String, PacmanError> {
-    let output = crate::services::packages::guest::exec_container(
-        container,
+    let args = if source.official {
+        vec![
+            "/bin/sh".to_owned(),
+            "-c".to_owned(),
+            "cat /var/lib/pacman/sync/core.db /var/lib/pacman/sync/extra.db | /usr/bin/sha256sum".to_owned(),
+        ]
+    } else {
         vec![
             "/usr/bin/sha256sum".to_owned(),
             format!("/var/lib/pacman/sync/{}.db", source.repo_id),
-        ],
-        Duration::from_secs(30),
-    )
-    .await
-    .map_err(|error| PacmanError::new(error.code, error.message))?;
+        ]
+    };
+    let output = crate::services::packages::guest::exec_container(container, args, Duration::from_secs(30))
+        .await
+        .map_err(|error| PacmanError::new(error.code, error.message))?;
     if output.code != Some(0) {
         return Err(PacmanError::new(
             "database_invalid",
@@ -1512,7 +1602,9 @@ pub async fn install_transaction(
             init_keyring(&container, source).await?;
             refresh_database(&container, source).await?;
             let digest = database_digest(&container, source).await?;
-            if request.expected_snapshot != Some(digest.as_str()) {
+            if let Some(expected) = request.expected_snapshot
+                && expected != digest
+            {
                 return Err(PacmanError::new(
                     "stale_snapshot",
                     "the rolling Arch repository changed before apply; replan",
@@ -1520,39 +1612,54 @@ pub async fn install_transaction(
             }
         }
         let files = if let Some(source) = request.source {
-            let mut args = vec![
-                "/usr/bin/pacman".to_owned(),
-                "-Sw".to_owned(),
-                "--noconfirm".to_owned(),
-                "--config".to_owned(),
-                "/home/ubuntu/aio/pacman.conf".to_owned(),
-                "--cachedir".to_owned(),
-                "/home/ubuntu/aio/cache".to_owned(),
-            ];
-            for target in request.targets {
-                args.push(format!("{}/{}={}", source.repo_id, target.name, target.version));
-            }
-            let output = crate::services::packages::guest::exec_container(
-                &container,
-                with_locale(args),
-                Duration::from_secs(600),
-            )
-            .await
-            .map_err(|error| PacmanError::new(error.code, error.message))?;
-            if output.code != Some(0) {
-                return Err(PacmanError::new(
-                    "download_failed",
-                    format!(
-                        "the exact Arch packages could not be downloaded: {}",
-                        tail(&output.stderr)
-                    ),
-                ));
-            }
+            let sync: Vec<&PacmanTarget> = request
+                .targets
+                .iter()
+                .filter(|target| target.repo != "local" && !target.filename.starts_with('/'))
+                .collect();
             let mut files = Vec::new();
-            for target in request.targets {
-                let path = format!("/home/ubuntu/aio/cache/{}", target.filename);
-                verify_package_signature(&container, &path).await?;
-                files.push(path);
+            if !sync.is_empty() {
+                let mut args = vec![
+                    "/usr/bin/pacman".to_owned(),
+                    "-Sw".to_owned(),
+                    "--noconfirm".to_owned(),
+                    "--config".to_owned(),
+                    strict_config_path(source).to_owned(),
+                    "--cachedir".to_owned(),
+                    "/home/ubuntu/aio/cache".to_owned(),
+                ];
+                for target in &sync {
+                    let repo = if target.repo.is_empty() {
+                        source.repo_id.as_str()
+                    } else {
+                        target.repo.as_str()
+                    };
+                    args.push(format!("{}/{}={}", repo, target.name, target.version));
+                }
+                let output = crate::services::packages::guest::exec_container(
+                    &container,
+                    with_locale(args),
+                    Duration::from_secs(600),
+                )
+                .await
+                .map_err(|error| PacmanError::new(error.code, error.message))?;
+                if output.code != Some(0) {
+                    return Err(PacmanError::new(
+                        "download_failed",
+                        format!(
+                            "the exact Arch packages could not be downloaded: {}",
+                            tail(&output.stderr)
+                        ),
+                    ));
+                }
+                for target in &sync {
+                    let path = format!("/home/ubuntu/aio/cache/{}", target.filename);
+                    verify_package_signature(&container, &path, strict_config_path(source)).await?;
+                    files.push(path);
+                }
+            }
+            if let Some(local) = request.local_path {
+                files.push(local.to_owned());
             }
             files
         } else {
@@ -1568,7 +1675,7 @@ pub async fn install_transaction(
             "-U".to_owned(),
             "--noconfirm".to_owned(),
             "--config".to_owned(),
-            "/home/ubuntu/aio/pacman.conf".to_owned(),
+            install_config_path(request.source).to_owned(),
         ];
         args.extend(files);
         let output =
@@ -1606,14 +1713,14 @@ pub async fn install_transaction(
     result
 }
 
-async fn verify_package_signature(container: &str, path: &str) -> Result<(), PacmanError> {
+async fn verify_package_signature(container: &str, path: &str, config: &str) -> Result<(), PacmanError> {
     let output = crate::services::packages::guest::exec_container(
         container,
         vec![
             "/usr/bin/pacman".to_owned(),
             "-Qip".to_owned(),
             "--config".to_owned(),
-            "/home/ubuntu/aio/pacman.conf".to_owned(),
+            config.to_owned(),
             path.to_owned(),
         ],
         Duration::from_secs(30),

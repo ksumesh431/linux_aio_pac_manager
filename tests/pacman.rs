@@ -125,8 +125,10 @@ async fn a_local_arch_package_moves_through_plan_apply_observe_and_remove(
     assert_eq!(plan.native_id, "desk-clock");
     assert_eq!(plan.version, "2:2.0.0-1");
     assert_eq!(plan.package_name, "desk-clock-2:2.0.0-1");
-    assert_eq!(plan.trust, "local_origin");
-    assert_eq!(plan.metadata_trust, "local_origin");
+    assert_eq!(plan.trust, "official_repository");
+    assert_eq!(plan.metadata_trust, "metadata_transport_only");
+    assert_eq!(plan.source_label, "Official Arch repositories");
+    assert!(!plan.snapshot_digest.is_empty());
     assert_eq!(plan.arch, "x86_64");
     assert!(plan.executable.contains(&"/usr/bin/desk-clock".to_owned()));
     assert!(

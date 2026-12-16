@@ -3,11 +3,31 @@
 //! published archive keys, embedded here and pinned by the guest profiles.
 
 use crate::services::packages::guest::GuestProfile;
-use crate::services::packages::{apt, dnf};
+use crate::services::packages::{apt, dnf, pacman};
 
 const UBUNTU_KEY: &str = include_str!("../../../resources/official-keys/ubuntu-archive.asc");
 const DEBIAN_KEY: &str = include_str!("../../../resources/official-keys/debian-archive.asc");
 const FEDORA_KEY: &str = include_str!("../../../resources/official-keys/fedora-43-primary.asc");
+
+/// Pinned hashes of the Arch Linux distribution keyring files shipped by the
+/// pinned Arch guest image. They are verified inside the guest before any
+/// official package signature is trusted.
+pub const ARCH_KEYRING_FILES: [(&str, &str); 3] = [
+    (
+        "archlinux.gpg",
+        "a7804aae7f882b823d70018534bda27d0271f9c689871017fdc4469fb19a1be8",
+    ),
+    (
+        "archlinux-trusted",
+        "384c7daf07a89ec6610859142b009ca5c0b3062ed3ab2d3c50629fef9d002e8f",
+    ),
+    (
+        "archlinux-revoked",
+        "aafbc33d6be7e200dd6226dbb467623a38a00db431826258bccfaf5cebfef6a1",
+    ),
+];
+
+const ARCH_MIRROR: &str = "https://geo.mirror.pkgbuild.com/";
 
 #[must_use]
 pub fn apt_source(profile: &GuestProfile) -> Option<apt::NormalizedAptSource> {
@@ -68,6 +88,68 @@ pub fn dnf_source() -> Option<dnf::NormalizedDnfSource> {
     dnf::normalize(&definition).ok()
 }
 
+#[must_use]
+pub fn pacman_source() -> Option<pacman::NormalizedPacmanSource> {
+    let base_url = ARCH_MIRROR.to_owned();
+    let repo_id = "extra".to_owned();
+    let architectures = vec!["x86_64".to_owned()];
+    let release = "rolling".to_owned();
+    let key_id = "arch-keyring".to_owned();
+    let pacman_conf = "[options]\nArchitecture = x86_64\nSigLevel = Optional DatabaseOptional TrustAll\nGPGDir = /home/ubuntu/aio/gnupg\nCacheDir = /home/ubuntu/aio/cache\nLogFile = /home/ubuntu/aio/pacman.log\nHookDir = /home/ubuntu/aio/hooks\n\n[core]\nServer = https://geo.mirror.pkgbuild.com/$repo/os/$arch\n\n[extra]\nServer = https://geo.mirror.pkgbuild.com/$repo/os/$arch\n".to_owned();
+    let endpoint_key = crate::services::library::sha256_hex(
+        format!(
+            "source-v1\0{}\0arch\0{base_url}\0{repo_id}\0x86_64",
+            pacman::KIND_PACMAN
+        )
+        .as_bytes(),
+    );
+    let cache_key = crate::services::library::sha256_hex(
+        format!("pacman-cache-v1\0arch\0{base_url}\0{repo_id}\0x86_64").as_bytes(),
+    );
+    let config_json = serde_json::to_string(&serde_json::json!({
+        "schema": 1,
+        "profile": pacman::PROFILE_ARCH,
+        "base_url": base_url,
+        "options": {
+            "repo_id": repo_id,
+            "architectures": architectures,
+            "release": release,
+            "repos": ["core", "extra"],
+        }
+    }))
+    .ok()?;
+    let fingerprint = ARCH_KEYRING_FILES[0].1.to_owned();
+    let verification_json = serde_json::to_string(&serde_json::json!({
+        "scheme": "profile",
+        "key_id": key_id,
+        "public_key": "",
+        "fingerprint": fingerprint,
+        "keyrings": ARCH_KEYRING_FILES.iter().map(|(name, sha256)| serde_json::json!({"name": name, "sha256": sha256})).collect::<Vec<_>>(),
+    }))
+    .ok()?;
+    Some(pacman::NormalizedPacmanSource {
+        profile: pacman::PROFILE_ARCH.to_owned(),
+        label: "Official Arch repositories".to_owned(),
+        enabled: true,
+        base_url,
+        repo_id,
+        architectures,
+        release,
+        key_id: key_id.clone(),
+        public_key: String::new(),
+        fingerprint,
+        endpoint_key,
+        cache_key,
+        config_json,
+        verification_json,
+        pacman_conf,
+        key_path: format!("/home/ubuntu/aio/keyrings/{key_id}.asc"),
+        trust: pacman::TRUST_OFFICIAL.to_owned(),
+        metadata_trust: pacman::METADATA_TRANSPORT.to_owned(),
+        official: true,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -82,5 +164,11 @@ mod tests {
         assert_eq!(fedora.key_id, "fedora-43-primary");
         assert_eq!(fedora.release, "43");
         assert!(fedora.public_key.contains("BEGIN PGP PUBLIC KEY BLOCK"));
+        let arch = pacman_source().unwrap();
+        assert!(arch.official);
+        assert_eq!(arch.trust, pacman::TRUST_OFFICIAL);
+        assert_eq!(arch.metadata_trust, pacman::METADATA_TRANSPORT);
+        assert!(arch.pacman_conf.contains("[core]"));
+        assert!(arch.pacman_conf.contains("[extra]"));
     }
 }

@@ -886,6 +886,7 @@ pub fn pacman_definition(definition: &NormalizedSource) -> crate::services::pack
         key_path: definition.key_path.clone(),
         trust: definition.trust.clone(),
         metadata_trust: crate::services::packages::pacman::METADATA_SIGNED.to_owned(),
+        official: false,
     }
 }
 

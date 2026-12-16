@@ -17,8 +17,8 @@ fn main() {
         println!("AIO PAC Manager {}", env!("CARGO_PKG_VERSION"));
         return;
     }
-    if let Some(installation_key) = launch_argument() {
-        std::process::exit(app::services::launch::run_cli(&installation_key));
+    if let Some((installation_key, arguments)) = launch_argument() {
+        std::process::exit(app::services::launch::run_cli(&installation_key, &arguments));
     }
     if diagnostics_argument() {
         let data_dir = app::services::library::desktop_data_dir().unwrap_or_else(|error| exit(error));
@@ -153,11 +153,13 @@ fn main() {
         .expect("failed to launch AIO PAC Manager desktop app");
 }
 
-fn launch_argument() -> Option<String> {
+fn launch_argument() -> Option<(String, Vec<String>)> {
     let mut args = std::env::args().skip(1);
     while let Some(argument) = args.next() {
         if argument == "--launch" {
-            return args.next();
+            let installation_key = args.next()?;
+            let overflow: Vec<String> = args.collect();
+            return Some((installation_key, overflow));
         }
     }
     None

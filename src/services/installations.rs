@@ -1314,6 +1314,35 @@ struct PacmanSourceConfig {
     metadata_trust: String,
     source_key: String,
     source_revision: i64,
+    official: bool,
+}
+
+fn pacman_config_from_normalized(
+    normalized: crate::services::packages::pacman::NormalizedPacmanSource,
+    source_key: String,
+    source_revision: i64,
+) -> PacmanSourceConfig {
+    PacmanSourceConfig {
+        profile: normalized.profile,
+        base_url: normalized.base_url,
+        repo_id: normalized.repo_id,
+        architectures: normalized.architectures,
+        release: normalized.release,
+        key_id: normalized.key_id,
+        public_key: normalized.public_key,
+        pacman_conf: normalized.pacman_conf,
+        fingerprint: normalized.fingerprint,
+        endpoint_key: normalized.endpoint_key,
+        cache_key: normalized.cache_key,
+        config_json: normalized.config_json,
+        verification_json: normalized.verification_json,
+        key_path: normalized.key_path,
+        trust: normalized.trust,
+        metadata_trust: normalized.metadata_trust,
+        source_key,
+        source_revision,
+        official: normalized.official,
+    }
 }
 
 async fn pacman_source(intent: &Intent) -> Result<Option<PacmanSourceConfig>, PlanFailure> {
@@ -1359,7 +1388,21 @@ async fn pacman_source(intent: &Intent) -> Result<Option<PacmanSourceConfig>, Pl
         metadata_trust: normalized.metadata_trust,
         source_key: source.public_key,
         source_revision: source.revision,
+        official: false,
     }))
+}
+
+async fn pacman_plan_source(intent: &Intent) -> Result<Option<PacmanSourceConfig>, PlanFailure> {
+    if let Some(source) = pacman_source(intent).await? {
+        return Ok(Some(source));
+    }
+    if intent.source_key.is_none()
+        && intent.offer_key.is_none()
+        && let Some(normalized) = crate::services::packages::official::pacman_source()
+    {
+        return Ok(Some(pacman_config_from_normalized(normalized, String::new(), 0)));
+    }
+    Ok(None)
 }
 
 fn prepare_pacman_mounts(
@@ -1403,6 +1446,7 @@ fn prepare_pacman_mounts(
             key_path: source.key_path.clone(),
             trust: source.trust.clone(),
             metadata_trust: source.metadata_trust.clone(),
+            official: source.official,
         };
         pacman::prepare_scratch(&root, &normalized).map_err(|error| PlanFailure::new(error.code, error.message))?;
     } else {
@@ -1578,17 +1622,14 @@ pub async fn plan_pacman_install(
             "this package architecture does not fit the Arch target",
         ));
     }
-    let runtime = guest::inspect_image(&profile.test_image_reference)
+    let runtime = guest::ensure_runtime_image(profile)
         .await
         .map_err(|error| PlanFailure::new(error.code, error.message))?;
-    if runtime.id != profile.verified_test_image_digest {
-        return Err(PlanFailure::new(
-            "runtime_changed",
-            "the pinned Arch runtime image does not match the profile",
-        ));
-    }
-    let source = pacman_source(intent).await?;
-    let (snapshot, offers) = if let Some(source) = source.as_ref() {
+    let source = pacman_plan_source(intent).await?;
+    let official = source.as_ref().is_some_and(|source| source.official);
+    let (snapshot, offers) = if let Some(source) = source.as_ref()
+        && !source.official
+    {
         let normalized = pacman::NormalizedPacmanSource {
             profile: source.profile.clone(),
             label: String::new(),
@@ -1608,6 +1649,7 @@ pub async fn plan_pacman_install(
             key_path: source.key_path.clone(),
             trust: source.trust.clone(),
             metadata_trust: source.metadata_trust.clone(),
+            official: false,
         };
         let snapshot = pacman::fetch_snapshot(&normalized)
             .await
@@ -1667,6 +1709,7 @@ pub async fn plan_pacman_install(
         key_path: source.key_path.clone(),
         trust: source.trust.clone(),
         metadata_trust: source.metadata_trust.clone(),
+        official: source.official,
     });
     let snapshot_digest = snapshot.as_ref().map(|snapshot| snapshot.digest.clone());
     let plan = pacman::resolve_transaction(&pacman::PacmanResolveRequest {
@@ -1695,6 +1738,7 @@ pub async fn plan_pacman_install(
             "the pacman resolver requested a non-install action",
         ));
     }
+    let snapshot_digest = snapshot_digest.unwrap_or_else(|| plan.snapshot_digest.clone());
     let (entry_id, executable, display_name) = package
         .desktop_entry
         .clone()
@@ -1726,12 +1770,16 @@ pub async fn plan_pacman_install(
                 .map(|path| (path.clone(), vec![path.clone()], package.name.clone()))
         })
         .ok_or_else(|| PlanFailure::new("no_entrypoint", "the package has no desktop entry or executable entry"))?;
-    let source_label = intent
-        .source_name
-        .clone()
-        .filter(|name| !name.trim().is_empty())
-        .or_else(|| source.as_ref().map(|source| source.base_url.clone()))
-        .unwrap_or_else(|| "Local Arch package".to_owned());
+    let source_label = if official {
+        "Official Arch repositories".to_owned()
+    } else {
+        intent
+            .source_name
+            .clone()
+            .filter(|name| !name.trim().is_empty())
+            .or_else(|| source.as_ref().map(|source| source.base_url.clone()))
+            .unwrap_or_else(|| "Local Arch package".to_owned())
+    };
     let trust = source
         .as_ref()
         .map(|source| source.trust.clone())
@@ -1741,7 +1789,6 @@ pub async fn plan_pacman_install(
         .map(|source| source.metadata_trust.clone())
         .unwrap_or_else(|| pacman::METADATA_LOCAL.to_owned());
     let target_id = pacman::target_id();
-    let snapshot_digest = snapshot_digest.unwrap_or_default();
     Ok(PacmanInstallPlan {
         installation_key,
         operation_key: operation_key.to_owned(),
@@ -1762,8 +1809,16 @@ pub async fn plan_pacman_install(
         source_size: package.compressed_size,
         trust,
         metadata_trust,
-        source_key: source.as_ref().map(|source| source.source_key.clone()),
-        source_revision: source.as_ref().map(|source| source.source_revision),
+        source_key: if official {
+            None
+        } else {
+            source.as_ref().map(|source| source.source_key.clone())
+        },
+        source_revision: if official {
+            None
+        } else {
+            source.as_ref().map(|source| source.source_revision)
+        },
         offer_key: intent.offer_key.clone(),
         offer_generation: intent.generation.clone(),
         declared_dependencies: package.depends.clone(),
@@ -1781,11 +1836,20 @@ pub async fn plan_pacman_install(
         },
         snapshot_digest,
         recipe: None,
-        effects: vec![
-            "Verify the signed Arch sync database and exact package checksum".to_owned(),
-            "Resolve and apply the exact pacman transaction against one coherent snapshot".to_owned(),
-            "Read the installed pacman database and file ownership back before publishing".to_owned(),
-        ],
+        effects: if official {
+            vec![
+                "Resolve missing dependencies from the official Arch repositories with the pinned Arch keyring"
+                    .to_owned(),
+                "Verify downloaded package signatures and apply the approved transaction".to_owned(),
+                "Read the installed pacman database and file ownership back before publishing".to_owned(),
+            ]
+        } else {
+            vec![
+                "Verify the signed Arch sync database and exact package checksum".to_owned(),
+                "Resolve and apply the exact pacman transaction against one coherent snapshot".to_owned(),
+                "Read the installed pacman database and file ownership back before publishing".to_owned(),
+            ]
+        },
         warnings: vec![
             "Arch is rolling: a changed sync database requires a new review, never a partial upgrade.".to_owned(),
             "The shared base layers and user data are kept on removal.".to_owned(),
@@ -3236,7 +3300,7 @@ pub async fn plan_slackware_install(
 pub async fn apply_slackware_install(paths: &DesktopPaths, plan: &SlackInstallPlan) -> Result<(), Failure> {
     use crate::services::packages::{guest, slackware};
     let profile = guest::profile_by_id(&plan.profile).ok_or_else(|| Failure::Known("profile_changed".to_owned()))?;
-    if plan.runtime_digest != profile.verified_test_image_digest {
+    if !guest::runtime_image_matches(profile, &plan.runtime_digest).await {
         return Err(Failure::Known("runtime_changed".to_owned()));
     }
     if Installation::query()
@@ -3644,7 +3708,7 @@ pub async fn apply_xbps_install(paths: &DesktopPaths, plan: &XbpsInstallPlan) ->
             })
             .as_deref(),
         targets: &plan.resolved,
-        expected_snapshot: plan.source_key.is_some().then_some(plan.snapshot_digest.as_str()),
+        expected_snapshot: (!plan.snapshot_digest.is_empty()).then_some(plan.snapshot_digest.as_str()),
     })
     .await;
     let image = match installed {
@@ -4108,27 +4172,35 @@ pub async fn apply_pacman_install(paths: &DesktopPaths, plan: &PacmanInstallPlan
             return Err(Failure::Known("stale".to_owned()));
         }
     }
-    let normalized = source.as_ref().map(|source| pacman::NormalizedPacmanSource {
-        profile: source.profile.clone(),
-        label: String::new(),
-        enabled: true,
-        base_url: source.base_url.clone(),
-        repo_id: source.repo_id.clone(),
-        architectures: source.architectures.clone(),
-        release: source.release.clone(),
-        key_id: source.key_id.clone(),
-        public_key: source.public_key.clone(),
-        fingerprint: source.fingerprint.clone(),
-        endpoint_key: source.endpoint_key.clone(),
-        cache_key: source.cache_key.clone(),
-        config_json: source.config_json.clone(),
-        verification_json: source.verification_json.clone(),
-        pacman_conf: source.pacman_conf.clone(),
-        key_path: source.key_path.clone(),
-        trust: source.trust.clone(),
-        metadata_trust: source.metadata_trust.clone(),
-    });
-    if let Some(normalized) = normalized.as_ref() {
+    let official = plan.source_key.is_none() && plan.recipe.is_none() && plan.trust == pacman::TRUST_OFFICIAL;
+    let normalized = if official {
+        crate::services::packages::official::pacman_source()
+    } else {
+        source.as_ref().map(|source| pacman::NormalizedPacmanSource {
+            profile: source.profile.clone(),
+            label: String::new(),
+            enabled: true,
+            base_url: source.base_url.clone(),
+            repo_id: source.repo_id.clone(),
+            architectures: source.architectures.clone(),
+            release: source.release.clone(),
+            key_id: source.key_id.clone(),
+            public_key: source.public_key.clone(),
+            fingerprint: source.fingerprint.clone(),
+            endpoint_key: source.endpoint_key.clone(),
+            cache_key: source.cache_key.clone(),
+            config_json: source.config_json.clone(),
+            verification_json: source.verification_json.clone(),
+            pacman_conf: source.pacman_conf.clone(),
+            key_path: source.key_path.clone(),
+            trust: source.trust.clone(),
+            metadata_trust: source.metadata_trust.clone(),
+            official: false,
+        })
+    };
+    if let Some(normalized) = normalized.as_ref()
+        && !official
+    {
         let snapshot = pacman::fetch_snapshot(normalized)
             .await
             .map_err(|error| Failure::Known(error.code.to_owned()))?;
@@ -4136,7 +4208,14 @@ pub async fn apply_pacman_install(paths: &DesktopPaths, plan: &PacmanInstallPlan
             return Err(Failure::Known("stale_snapshot".to_owned()));
         }
     }
-    let (_, mounts) = prepare_pacman_mounts(paths, &plan.intake_key, source.as_ref())
+    let mount_source = if official {
+        normalized
+            .clone()
+            .map(|normalized| pacman_config_from_normalized(normalized, String::new(), 0))
+    } else {
+        source
+    };
+    let (_, mounts) = prepare_pacman_mounts(paths, &plan.intake_key, mount_source.as_ref())
         .map_err(|error| Failure::Known(error.code.to_owned()))?;
     let origin_json = serde_json::json!({
         "kind": if plan.recipe.is_some() { "recipe" } else if plan.source_key.is_some() { "source" } else { "file" },
@@ -6031,7 +6110,7 @@ pub async fn plan_check(
         return Err(PlanFailure::new("changed", "the installation changed; reload it"));
     }
     if installation.provider == crate::services::packages::guest::PROVIDER {
-        return plan_guest_check(&installation).await;
+        return plan_guest_check(paths, applications, &installation).await;
     }
     if installation.provider == crate::services::packages::host::PROVIDER_NATIVE {
         return plan_native_check(&installation).await;
@@ -6916,30 +6995,79 @@ impl OperationProvider for AppImageProvider {
             KIND_INSTALL => {
                 if let Some(deb) = plan.deb.as_ref() {
                     apply_deb_install(&self.paths, deb).await?;
+                    if deb.mode == "guest" {
+                        publish_guest_export(
+                            &self.paths,
+                            &self.applications,
+                            &deb.installation_key,
+                            Some(&deb.entry_id),
+                        )
+                        .await?;
+                    }
                     return Ok(Observation::Exact);
                 }
                 if let Some(rpm) = plan.dnf.as_ref() {
                     apply_rpm_install(&self.paths, rpm).await?;
+                    if rpm.mode == "guest" {
+                        publish_guest_export(
+                            &self.paths,
+                            &self.applications,
+                            &rpm.installation_key,
+                            Some(&rpm.entry_id),
+                        )
+                        .await?;
+                    }
                     return Ok(Observation::Exact);
                 }
                 if let Some(recipe) = plan.recipe.as_ref() {
                     apply_recipe_install(&self.paths, recipe).await?;
+                    publish_guest_export(&self.paths, &self.applications, &recipe.installation_key, None).await?;
                     return Ok(Observation::Exact);
                 }
                 if let Some(arch) = plan.pacman.as_ref() {
                     apply_pacman_install(&self.paths, arch).await?;
+                    if arch.mode == "guest" {
+                        publish_guest_export(
+                            &self.paths,
+                            &self.applications,
+                            &arch.installation_key,
+                            Some(&arch.entry_id),
+                        )
+                        .await?;
+                    }
                     return Ok(Observation::Exact);
                 }
                 if let Some(alpine) = plan.apk.as_ref() {
                     apply_apk_install(&self.paths, alpine).await?;
+                    publish_guest_export(
+                        &self.paths,
+                        &self.applications,
+                        &alpine.installation_key,
+                        Some(&alpine.entry_id),
+                    )
+                    .await?;
                     return Ok(Observation::Exact);
                 }
                 if let Some(void) = plan.xbps.as_ref() {
                     apply_xbps_install(&self.paths, void).await?;
+                    publish_guest_export(
+                        &self.paths,
+                        &self.applications,
+                        &void.installation_key,
+                        Some(&void.entry_id),
+                    )
+                    .await?;
                     return Ok(Observation::Exact);
                 }
                 if let Some(pkg) = plan.slackware.as_ref() {
                     apply_slackware_install(&self.paths, pkg).await?;
+                    publish_guest_export(
+                        &self.paths,
+                        &self.applications,
+                        &pkg.installation_key,
+                        Some(&pkg.entry_id),
+                    )
+                    .await?;
                     return Ok(Observation::Exact);
                 }
                 #[cfg(feature = "flatpak")]
@@ -6964,7 +7092,7 @@ impl OperationProvider for AppImageProvider {
                     .as_ref()
                     .ok_or_else(|| Failure::Known("invalid_plan".to_owned()))?;
                 if remove.provider == crate::services::packages::guest::PROVIDER {
-                    apply_guest_remove(&self.paths, remove).await?;
+                    apply_guest_remove(&self.paths, &self.applications, remove).await?;
                     return Ok(Observation::Absent);
                 }
                 if remove.provider == crate::services::packages::host::PROVIDER_NATIVE {
@@ -6985,7 +7113,7 @@ impl OperationProvider for AppImageProvider {
                     .as_ref()
                     .ok_or_else(|| Failure::Known("invalid_plan".to_owned()))?;
                 if check.provider == crate::services::packages::guest::PROVIDER {
-                    return apply_guest_check(check).await;
+                    return apply_guest_check(&self.paths, &self.applications, check).await;
                 }
                 if check.provider == crate::services::packages::host::PROVIDER_NATIVE {
                     return apply_native_check(check).await;
@@ -7069,30 +7197,79 @@ impl OperationProvider for AppImageProvider {
         if plan.kind == KIND_INSTALL {
             if let Some(deb) = plan.deb.as_ref() {
                 complete_deb_install(&self.paths, deb).await?;
+                if deb.mode == "guest" {
+                    publish_guest_export(
+                        &self.paths,
+                        &self.applications,
+                        &deb.installation_key,
+                        Some(&deb.entry_id),
+                    )
+                    .await?;
+                }
                 return Ok(());
             }
             if let Some(rpm) = plan.dnf.as_ref() {
                 complete_rpm_install(&self.paths, rpm).await?;
+                if rpm.mode == "guest" {
+                    publish_guest_export(
+                        &self.paths,
+                        &self.applications,
+                        &rpm.installation_key,
+                        Some(&rpm.entry_id),
+                    )
+                    .await?;
+                }
                 return Ok(());
             }
             if let Some(recipe) = plan.recipe.as_ref() {
                 complete_recipe_install(recipe).await?;
+                publish_guest_export(&self.paths, &self.applications, &recipe.installation_key, None).await?;
                 return Ok(());
             }
             if let Some(arch) = plan.pacman.as_ref() {
                 complete_pacman_install(&self.paths, arch).await?;
+                if arch.mode == "guest" {
+                    publish_guest_export(
+                        &self.paths,
+                        &self.applications,
+                        &arch.installation_key,
+                        Some(&arch.entry_id),
+                    )
+                    .await?;
+                }
                 return Ok(());
             }
             if let Some(alpine) = plan.apk.as_ref() {
                 complete_apk_install(&self.paths, alpine).await?;
+                publish_guest_export(
+                    &self.paths,
+                    &self.applications,
+                    &alpine.installation_key,
+                    Some(&alpine.entry_id),
+                )
+                .await?;
                 return Ok(());
             }
             if let Some(void) = plan.xbps.as_ref() {
                 complete_xbps_install(&self.paths, void).await?;
+                publish_guest_export(
+                    &self.paths,
+                    &self.applications,
+                    &void.installation_key,
+                    Some(&void.entry_id),
+                )
+                .await?;
                 return Ok(());
             }
             if let Some(pkg) = plan.slackware.as_ref() {
                 complete_slackware_install(&self.paths, pkg).await?;
+                publish_guest_export(
+                    &self.paths,
+                    &self.applications,
+                    &pkg.installation_key,
+                    Some(&pkg.entry_id),
+                )
+                .await?;
                 return Ok(());
             }
             #[cfg(feature = "flatpak")]
@@ -7531,7 +7708,7 @@ where
     } else {
         GENERIC_ICON.to_owned()
     };
-    let entry_text = desktop_entry(spec.display_name, &manager, spec.installation_key, &icon_field)?;
+    let entry_text = desktop_entry(spec.display_name, &manager, spec.installation_key, &icon_field, None)?;
     write_private(&entry_dir.join("launch.desktop"), entry_text.as_bytes(), 0o600)?;
     write_private(&entry_dir.join("inventory.json"), spec.inventory_bytes, 0o600)?;
     let inventory_digest = sha256_hex(spec.inventory_bytes);
@@ -7599,6 +7776,146 @@ async fn publish_export(applications: &Path, name: &str, bytes: &[u8]) -> Result
     let _ = fs::remove_file(&temp);
     sync_dir(applications).map_err(io_failure)?;
     outcome
+}
+
+/// Export a managed desktop entry for a guest application and bind it into the receipt.
+async fn publish_guest_export(
+    paths: &DesktopPaths,
+    applications: &Path,
+    installation_key: &str,
+    desktop_path: Option<&str>,
+) -> Result<(), Failure> {
+    use crate::services::packages::guest;
+    let installation = load_installation(installation_key)
+        .await
+        .map_err(|error| Failure::Known(format!("database:{error}")))?
+        .ok_or_else(|| Failure::Known("unknown_installation".to_owned()))?;
+    if installation.state != "installed" || installation.provider != guest::PROVIDER {
+        return Ok(());
+    }
+    let mut receipt =
+        parse_stored_receipt(&installation).ok_or_else(|| Failure::Known("invalid_receipt".to_owned()))?;
+    let app_dir = paths.app_dir(installation_key);
+    crate::services::library::ensure_private_dir(&app_dir)
+        .map_err(|error| Failure::Known(format!("storage:{error}")))?;
+    if receipt.exports.len() == 1 && receipt.exports[0].kind == "desktop" {
+        let export = &receipt.exports[0];
+        let launcher = fs::read(app_dir.join("launch.desktop")).ok();
+        let exported = crate::services::library::sha256_file(&applications.join(&export.name)).ok();
+        if launcher.as_deref().map(sha256_hex).as_deref() == Some(export.digest.as_str())
+            && exported.as_deref() == Some(export.digest.as_str())
+        {
+            return Ok(());
+        }
+    }
+    let mut mime_types: Option<String> = None;
+    if let Some(desktop_path) = desktop_path.filter(|path| path.starts_with('/'))
+        && let crate::services::library::Locator::Guest { image_id, .. } = &receipt.locator
+        && let Ok(output) = guest::run_once(
+            image_id,
+            vec!["/bin/cat".to_owned(), desktop_path.to_owned()],
+            std::time::Duration::from_secs(15),
+        )
+        .await
+        && output.code == Some(0)
+    {
+        let mut values = Vec::new();
+        for line in output.stdout.lines() {
+            let Some(rest) = line.trim().strip_prefix("MimeType=") else {
+                continue;
+            };
+            for item in rest.split(';') {
+                let item = item.trim();
+                if !item.is_empty()
+                    && item.len() <= 128
+                    && item
+                        .chars()
+                        .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '+' | '-' | '/'))
+                    && !values.contains(&item.to_owned())
+                {
+                    values.push(item.to_owned());
+                }
+            }
+        }
+        if !values.is_empty() {
+            mime_types = Some(format!("{};", values.join(";")));
+        }
+    }
+    let entry_text = desktop_entry(
+        &installation.display_name,
+        &manager_executable(),
+        installation_key,
+        GENERIC_ICON,
+        mime_types.as_deref(),
+    )?;
+    let launcher = app_dir.join("launch.desktop");
+    let launcher_matches = fs::read(&launcher).is_ok_and(|bytes| bytes == entry_text.as_bytes());
+    if !launcher_matches {
+        let temp = app_dir.join(format!(".launch-{}.tmp", &generate_key()[..8]));
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&temp)
+            .map_err(io_failure)?;
+        file.write_all(entry_text.as_bytes()).map_err(io_failure)?;
+        file.sync_all().map_err(io_failure)?;
+        drop(file);
+        fs::rename(&temp, &launcher).map_err(io_failure)?;
+        sync_dir(&app_dir).map_err(io_failure)?;
+    }
+    let name = export_name(installation_key);
+    let digest = sha256_hex(entry_text.as_bytes());
+    let export_path = applications.join(&name);
+    if export_path.exists() {
+        let observed = crate::services::library::sha256_file(&export_path)
+            .map_err(|_| Failure::Known("invalid_export".to_owned()))?;
+        if observed != digest {
+            return Err(Failure::Known("changed_export".to_owned()));
+        }
+    } else {
+        publish_export(applications, &name, entry_text.as_bytes()).await?;
+    }
+    let desired = ReceiptExport {
+        kind: "desktop".to_owned(),
+        name,
+        digest,
+    };
+    if receipt.exports.len() != 1
+        || receipt.exports[0].kind != desired.kind
+        || receipt.exports[0].name != desired.name
+        || receipt.exports[0].digest != desired.digest
+    {
+        receipt.exports = vec![desired.clone()];
+        let bytes = crate::services::library::receipt_bytes(&receipt)
+            .map_err(|error| Failure::Known(format!("receipt:{error}")))?;
+        let receipt_digest_value = sha256_hex(&bytes);
+        let temp = app_dir.join(format!(".manifest-{}.tmp", &generate_key()[..12]));
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&temp)
+            .map_err(io_failure)?;
+        file.write_all(&bytes).map_err(io_failure)?;
+        file.sync_all().map_err(io_failure)?;
+        drop(file);
+        fs::rename(&temp, app_dir.join("manifest.json")).map_err(io_failure)?;
+        sync_dir(&app_dir).map_err(io_failure)?;
+        let receipt_json = String::from_utf8(bytes).map_err(|_| Failure::Known("receipt_invalid".to_owned()))?;
+        let locator_json =
+            serde_json::to_string(&receipt.locator).map_err(|error| Failure::Unknown(error.to_string()))?;
+        let installation_key = installation_key.to_owned();
+        db::query!(
+            "UPDATE installations SET receipt_json = {receipt_json}, receipt_digest = {receipt_digest_value},
+             locator_json = {locator_json}, updated_at = CURRENT_TIMESTAMP
+             WHERE public_key = {installation_key} AND state = 'installed'"
+        )
+        .update()
+        .await
+        .map_err(|error| Failure::Known(format!("database:{error}")))?;
+    }
+    Ok(())
 }
 
 async fn complete_publication(
@@ -8046,16 +8363,17 @@ async fn plan_guest_removal(
         version: installation.version.clone(),
         location_label: format!("guest image · {}", installation.channel),
         retained_data_label: "The private app home and the shared base layers are kept".to_owned(),
-        exports: Vec::new(),
+        exports: export_names(&receipt),
         effects: vec![
             "Remove exactly this derived guest image".to_owned(),
+            "Remove the managed desktop menu entry".to_owned(),
             "Keep the shared base image, other installations and the private app home".to_owned(),
         ],
         warnings: Vec::new(),
     })
 }
 
-async fn apply_guest_remove(paths: &DesktopPaths, plan: &RemovePlan) -> Result<(), Failure> {
+async fn apply_guest_remove(paths: &DesktopPaths, applications: &Path, plan: &RemovePlan) -> Result<(), Failure> {
     use crate::services::packages::guest;
     let installation_key = plan.installation_key.clone();
     let installation = load_installation(&installation_key)
@@ -8093,6 +8411,16 @@ async fn apply_guest_remove(paths: &DesktopPaths, plan: &RemovePlan) -> Result<(
     if updated == 0 {
         return Err(Failure::Known("changed".to_owned()));
     }
+    if let Err(error) = guest::remove_app_container(&installation_key).await {
+        let code = error.code.to_owned();
+        let _ = db::query!(
+            "UPDATE installations SET state = 'installed', revision = revision + 1, problem_code = {code},
+             updated_at = CURRENT_TIMESTAMP WHERE public_key = {installation_key} AND state = 'removing'"
+        )
+        .update()
+        .await;
+        return Err(Failure::Known(error.code.to_owned()));
+    }
     if let Err(error) = guest::remove_image(image_id, &installation_key).await {
         let code = error.code.to_owned();
         let _ = db::query!(
@@ -8102,6 +8430,32 @@ async fn apply_guest_remove(paths: &DesktopPaths, plan: &RemovePlan) -> Result<(
         .update()
         .await;
         return Err(Failure::Known(error.code.to_owned()));
+    }
+    let exports = match export_paths(applications, &receipt) {
+        Ok(paths) => paths,
+        Err(code) => {
+            let code = code.to_owned();
+            let _ = db::query!(
+                "UPDATE installations SET state = 'installed', revision = revision + 1, problem_code = {code},
+                 updated_at = CURRENT_TIMESTAMP WHERE public_key = {installation_key} AND state = 'removing'"
+            )
+            .update()
+            .await;
+            return Err(Failure::Known(code));
+        }
+    };
+    for path in &exports {
+        if let Err(error) = fs::remove_file(path)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            let _ = db::query!(
+                "UPDATE installations SET state = 'installed', revision = revision + 1, problem_code = 'withdraw_export',
+                 updated_at = CURRENT_TIMESTAMP WHERE public_key = {installation_key} AND state = 'removing'"
+            )
+            .update()
+            .await;
+            return Err(Failure::Known("withdraw_export".to_owned()));
+        }
     }
     db::query!(
         "UPDATE installations SET state = 'removed', revision = revision + 1, removed_at = CURRENT_TIMESTAMP,
@@ -8178,8 +8532,87 @@ async fn restore_guest_remove(plan: &RemovePlan) -> Result<(), Failure> {
     Ok(())
 }
 
-async fn plan_guest_check(installation: &Installation) -> Result<CheckPlan, PlanFailure> {
-    use crate::services::packages::apt;
+async fn observe_guest_entry(
+    image_id: &str,
+    profile: &crate::services::packages::guest::GuestProfile,
+    installation: &Installation,
+    executable: &[String],
+) -> bool {
+    use crate::services::packages::{apk, apt, dnf, pacman, xbps};
+    fn matches_version(
+        version: &str,
+        arch: &str,
+        files: &[String],
+        installation: &Installation,
+        executable: &[String],
+    ) -> bool {
+        version == installation.version
+            && arch == installation.arch
+            && executable
+                .first()
+                .is_some_and(|path| files.iter().any(|file| file == path))
+    }
+    let executable = executable.to_vec();
+    match profile.family.as_str() {
+        "ubuntu" | "debian" => match apt::observe_image(image_id, &installation.native_id).await {
+            Ok(observed) => matches_version(
+                &observed.version,
+                &observed.architecture,
+                &observed.files,
+                installation,
+                &executable,
+            ),
+            Err(_) => false,
+        },
+        "fedora" => match dnf::observe_image(image_id, &installation.native_id).await {
+            Ok(observed) => {
+                let version = match observed.epoch {
+                    Some(epoch) => format!("{epoch}:{}-{}", observed.version, observed.release),
+                    None => format!("{}-{}", observed.version, observed.release),
+                };
+                matches_version(&version, &observed.arch, &observed.files, installation, &executable)
+            }
+            Err(_) => false,
+        },
+        "arch" => match pacman::observe_image(image_id, &installation.native_id).await {
+            Ok(observed) => {
+                let version = match observed.epoch {
+                    Some(epoch) => format!("{epoch}:{}-{}", observed.version, observed.release),
+                    None => format!("{}-{}", observed.version, observed.release),
+                };
+                matches_version(&version, &observed.arch, &observed.files, installation, &executable)
+            }
+            Err(_) => false,
+        },
+        "alpine" => match apk::observe_image(image_id, &installation.native_id).await {
+            Ok(observed) => matches_version(
+                &observed.version,
+                &observed.arch,
+                &observed.files,
+                installation,
+                &executable,
+            ),
+            Err(_) => false,
+        },
+        "void" => match xbps::observe_image(image_id, &installation.native_id).await {
+            Ok(observed) => matches_version(
+                &observed.version,
+                &observed.arch,
+                &observed.files,
+                installation,
+                &executable,
+            ),
+            Err(_) => false,
+        },
+        _ => false,
+    }
+}
+
+async fn plan_guest_check(
+    paths: &DesktopPaths,
+    applications: &Path,
+    installation: &Installation,
+) -> Result<CheckPlan, PlanFailure> {
     use crate::services::packages::guest;
     if !matches!(installation.state.as_str(), "installed" | "needs_repair") {
         return Err(PlanFailure::new("busy", "this installation is being changed right now"));
@@ -8205,35 +8638,52 @@ async fn plan_guest_check(installation: &Installation) -> Result<CheckPlan, Plan
         )
     })?;
     let labels = guest::labels_for(profile, &receipt.operation_key, &installation.public_key, "installed");
-    let status;
-    let problem_code;
+    let mut status = "exact".to_owned();
+    let mut problem_code = None;
     let mut warnings = Vec::new();
+    let mut missing_exports = Vec::new();
     match guest::verify_image(image_id, image_id, &labels).await {
-        Ok(_) => match apt::observe_image(image_id, &installation.native_id).await {
-            Ok(observed)
-                if observed.version == installation.version
-                    && observed.architecture == installation.arch
-                    && executable.first().is_some_and(|path| {
-                        observed
-                            .files
-                            .iter()
-                            .map(String::as_str)
-                            .any(|file| file == path.as_str())
-                    }) =>
-            {
-                status = "exact".to_owned();
-                problem_code = None;
-            }
-            _ => {
-                status = "needs_repair".to_owned();
-                problem_code = Some("missing_entry".to_owned());
-                warnings.push("The recorded executable is no longer present in the guest image.".to_owned());
-            }
-        },
+        Ok(_) if observe_guest_entry(image_id, profile, installation, executable).await => {}
+        Ok(_) => {
+            status = "needs_repair".to_owned();
+            problem_code = Some("missing_entry".to_owned());
+            warnings.push("The recorded executable is no longer present in the guest image.".to_owned());
+        }
         Err(_) => {
             status = "needs_repair".to_owned();
             problem_code = Some("missing_image".to_owned());
             warnings.push("The derived guest image is missing.".to_owned());
+        }
+    }
+    if status == "exact" {
+        for export in &receipt.exports {
+            let path = applications.join(&export.name);
+            let matches = fs::read(&path).is_ok_and(|bytes| sha256_hex(&bytes) == export.digest);
+            if !matches {
+                missing_exports.push(export.name.clone());
+            }
+        }
+        if !missing_exports.is_empty() {
+            let launcher_ok =
+                fs::read(paths.app_dir(&installation.public_key).join("launch.desktop")).is_ok_and(|bytes| {
+                    let digest = sha256_hex(&bytes);
+                    missing_exports.iter().all(|name| {
+                        receipt
+                            .exports
+                            .iter()
+                            .any(|export| &export.name == name && export.digest == digest)
+                    })
+                });
+            if launcher_ok {
+                status = "needs_repair".to_owned();
+                problem_code = Some("missing_export".to_owned());
+                warnings.push("The managed desktop menu entry is missing and can be republished.".to_owned());
+            } else {
+                missing_exports.clear();
+                status = "needs_repair".to_owned();
+                problem_code = Some("missing_entry".to_owned());
+                warnings.push("The managed launcher metadata is missing.".to_owned());
+            }
         }
     }
     Ok(CheckPlan {
@@ -8244,36 +8694,67 @@ async fn plan_guest_check(installation: &Installation) -> Result<CheckPlan, Plan
         profile: installation.profile.clone(),
         status,
         problem_code,
-        missing_exports: Vec::new(),
-        effects: vec!["Read the guest image and installed package database without changing them".to_owned()],
+        missing_exports,
+        effects: vec![
+            "Read the guest image, installed package database and desktop entry without changing them".to_owned(),
+        ],
         warnings,
     })
 }
 
-async fn apply_guest_check(plan: &CheckPlan) -> Result<Observation, Failure> {
-    match load_installation(&plan.installation_key).await {
-        Ok(Some(installation)) => {
-            let check = plan_guest_check(&installation)
-                .await
-                .map_err(|error| Failure::Known(error.code.to_owned()))?;
-            if check.status == "exact" {
-                Ok(Observation::Exact)
-            } else {
-                let code = check.problem_code.unwrap_or_else(|| "needs_repair".to_owned());
-                let installation_key = plan.installation_key.clone();
-                db::query!(
-                    "UPDATE installations SET state = 'needs_repair', problem_code = {code},
-                     last_observed_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
-                     WHERE public_key = {installation_key}"
-                )
-                .update()
-                .await
-                .map_err(|error| Failure::Known(format!("database:{error}")))?;
-                Ok(Observation::Different)
-            }
-        }
-        _ => Ok(Observation::Unknown),
+async fn apply_guest_check(
+    paths: &DesktopPaths,
+    applications: &Path,
+    plan: &CheckPlan,
+) -> Result<Observation, Failure> {
+    let Ok(Some(installation)) = load_installation(&plan.installation_key).await else {
+        return Ok(Observation::Unknown);
+    };
+    let check = plan_guest_check(paths, applications, &installation)
+        .await
+        .map_err(|error| Failure::Known(error.code.to_owned()))?;
+    if check.status == "exact" {
+        return Ok(Observation::Exact);
     }
+    if check.problem_code.as_deref() == Some("missing_export") && !check.missing_exports.is_empty() {
+        let receipt =
+            parse_stored_receipt(&installation).ok_or_else(|| Failure::Known("invalid_receipt".to_owned()))?;
+        let launcher = fs::read(paths.app_dir(&installation.public_key).join("launch.desktop"))
+            .map_err(|_| Failure::Known("missing_launcher".to_owned()))?;
+        for name in check.missing_exports {
+            let expected = receipt
+                .exports
+                .iter()
+                .find(|export| export.name == name)
+                .ok_or_else(|| Failure::Known("invalid_receipt".to_owned()))?;
+            if sha256_hex(&launcher) != expected.digest {
+                return Err(Failure::Known("changed_launcher".to_owned()));
+            }
+            publish_export(applications, &name, &launcher).await?;
+        }
+        let installation_key = plan.installation_key.clone();
+        db::query!(
+            "UPDATE installations SET state = 'installed', problem_code = NULL,
+             revision = CASE WHEN state <> 'installed' OR problem_code IS NOT NULL THEN revision + 1 ELSE revision END,
+             last_observed_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+             WHERE public_key = {installation_key}"
+        )
+        .update()
+        .await
+        .map_err(|error| Failure::Known(format!("database:{error}")))?;
+        return Ok(Observation::Exact);
+    }
+    let code = check.problem_code.unwrap_or_else(|| "needs_repair".to_owned());
+    let installation_key = plan.installation_key.clone();
+    db::query!(
+        "UPDATE installations SET state = 'needs_repair', problem_code = {code},
+         last_observed_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+         WHERE public_key = {installation_key}"
+    )
+    .update()
+    .await
+    .map_err(|error| Failure::Known(format!("database:{error}")))?;
+    Ok(Observation::Different)
 }
 
 async fn apply_remove(paths: &DesktopPaths, applications: &Path, plan: &RemovePlan) -> Result<(), Failure> {
@@ -9148,17 +9629,27 @@ fn inventory_json(payload_digest: &str, bytes: u64) -> String {
     serde_json::to_string(&inventory).expect("inventory serializes")
 }
 
-fn desktop_entry(name: &str, manager: &Path, installation_key: &str, icon: &str) -> Result<String, Failure> {
+fn desktop_entry(
+    name: &str,
+    manager: &Path,
+    installation_key: &str,
+    icon: &str,
+    mime_types: Option<&str>,
+) -> Result<String, Failure> {
     if require_key(installation_key).is_err() {
         return Err(Failure::Known("invalid_key".to_owned()));
     }
     let manager = manager.to_string_lossy();
+    let mime_line = mime_types
+        .map(|value| format!("MimeType={}\n", escape_string(value)))
+        .unwrap_or_default();
     Ok(format!(
-        "[Desktop Entry]\nType=Application\nName={}\nComment=Managed by AIO PAC Manager\nExec={} --launch {}\nIcon={}\nTerminal=false\nCategories=Utility;\nStartupNotify=true\n",
+        "[Desktop Entry]\nType=Application\nName={}\nComment=Managed by AIO PAC Manager\nExec={} --launch {} %U\nIcon={}\nTerminal=false\nCategories=Utility;\nStartupNotify=true\n{}",
         escape_string(name),
         quote_exec(&manager),
         installation_key,
-        escape_string(icon)
+        escape_string(icon),
+        mime_line
     ))
 }
 

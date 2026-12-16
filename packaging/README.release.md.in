@@ -64,10 +64,17 @@ the affected guest profiles and is shown in the source screen. Packages matching
 family and architecture install through the host package manager after the normal system
 authorization prompt. Foreign packages use a matching guest: the manager automatically
 pulls the pinned base image when the verified runtime image is absent and resolves missing
-dependencies from the distribution's official repositories using the embedded pinned signing
-keys. A local package or catalog source that needs a third-party repository still needs a
-reviewed source. Rootless image storage grows by the downloaded base plus each installed
-guest layer; remove unused guest copies from the Installed screen to reclaim them.
+dependencies from the distribution's official repositories using pinned distribution keys
+(Ubuntu/Debian APT, Fedora DNF5 and Arch pacman). A local package or catalog source that
+needs a third-party repository still needs a reviewed source. Guest applications run in a
+persistent per-app container and share the host network, home directory and removable media,
+session and system D-Bus, Wayland/X11, audio, GPU/audio/camera/USB/printing devices where
+available, and same-path files. Installed guest apps export a desktop menu entry with MIME
+associations and accept file arguments. The guest is not a security sandbox: package scripts
+and libraries stay confined to the guest and the host package database is untouched, but apps
+can read the user's files and use the session like native apps. Rootless image storage grows
+by the downloaded base plus each installed guest layer; remove unused guest copies from the
+Installed screen to reclaim them.
 
 ## Upgrade, restore and rollback
 
@@ -91,6 +98,8 @@ schema backups. An incompatible newer database is refused rather than rewritten.
 - The artifacts are signed with a candidate rehearsal key (`47EE9E07C183E1BFFAF57979FBE09D7D6B14F7E1`)
   and its public key is published with the candidate. Production publication/key custody and
   final channel ownership remain the S23 release handoff.
+- Slackware guest packages do not automatically resolve missing dependencies (the pkgtools
+  format has no solver); other package families resolve from pinned official repositories.
 
 ## Tested matrix for this candidate
 

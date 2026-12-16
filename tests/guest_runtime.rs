@@ -98,7 +98,10 @@ fn an_unavailable_engine_and_wrong_image_are_distinct_failures() {
 fn a_launch_integrates_host_network_home_and_session() {
     let _guard = ENV_LOCK.lock().unwrap();
     let args_file = std::env::temp_dir().join(format!("aio-launch-args-{}", app::services::library::generate_key()));
-    let (root, fake) = script(&format!("#!/bin/sh\nprintf '%s\n' \"$@\" > {}\n", args_file.display()));
+    let (root, fake) = script(&format!(
+        "#!/bin/sh\ncase \"$1 $2\" in\n  'container inspect') exit 1;;\n  'start '*) exit 0;;\n  exec*) exit 0;;\n  create*) printf '%s ' \"$@\" > {};;\nesac\nexit 0\n",
+        args_file.display()
+    ));
     unsafe { std::env::set_var("AIO_GUEST_PODMAN", &fake) };
     let home = std::env::temp_dir().join(format!("aio-private-home-{}", app::services::library::generate_key()));
     let launched = guest::launch(&guest::LaunchSpec {
@@ -107,6 +110,7 @@ fn a_launch_integrates_host_network_home_and_session() {
         installation_key: "b".repeat(32),
         home: home.clone(),
         executable: vec!["zenity".to_owned(), "--info".to_owned()],
+        arguments: Vec::new(),
     })
     .unwrap();
     let _ = launched.wait();
@@ -116,8 +120,11 @@ fn a_launch_integrates_host_network_home_and_session() {
     assert!(!args.contains("--network=none"));
     assert!(args.contains("--pull=never"));
     assert!(!args.contains("--privileged"));
+    assert!(!args.contains("--rm"));
+    assert!(args.contains("/bin/sleep"));
     if let Ok(home) = std::env::var("HOME") {
         assert!(args.contains(&format!("{home}:/home/ubuntu:rw")));
+        assert!(args.contains(&format!("--env HOME={home}")));
     }
     if let Ok(runtime) = std::env::var("XDG_RUNTIME_DIR") {
         assert!(args.contains(&format!("{runtime}:/run/user/1000:rw")));
@@ -176,6 +183,7 @@ fn two_guest_instances_share_the_base_and_clean_up_exactly() {
             "--info".to_owned(),
             "--text=AIO guest A".to_owned(),
         ],
+        arguments: Vec::new(),
     })
     .unwrap();
     let launched_b = guest::launch(&guest::LaunchSpec {
@@ -188,6 +196,7 @@ fn two_guest_instances_share_the_base_and_clean_up_exactly() {
             "--info".to_owned(),
             "--text=AIO guest B".to_owned(),
         ],
+        arguments: Vec::new(),
     })
     .unwrap();
     let mut running_a = Vec::new();
@@ -255,9 +264,12 @@ fn the_launch_record_binds_the_guest_image_and_host_home() {
         r#"#!/bin/sh
 if [ "$1" = "image" ] && [ "$2" = "inspect" ]; then
   echo '{{"Id":"{image_id}","Size":1,"Labels":{label_json}}}'
-elif [ "$1" = "run" ]; then
-  printf '%s\n' "$@" > {args}
+elif [ "$1" = "container" ] && [ "$2" = "inspect" ]; then
+  exit 1
+elif [ "$1" = "create" ]; then
+  printf '%s ' "$@" > {args}
 fi
+exit 0
 "#,
         args = args_file.display()
     );

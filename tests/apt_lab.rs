@@ -518,6 +518,7 @@ fn the_installed_entry_launches_from_the_derived_image() {
             installation_key: installation.clone(),
             home: home.path().join("home"),
             executable: vec!["/usr/bin/desk-clock".to_owned()],
+            arguments: Vec::new(),
         },
     )
     .unwrap();
@@ -554,6 +555,7 @@ fn the_installed_entry_launches_from_the_derived_image() {
                 "-platform".to_owned(),
                 "wayland".to_owned(),
             ],
+            arguments: Vec::new(),
         },
     )
     .unwrap();

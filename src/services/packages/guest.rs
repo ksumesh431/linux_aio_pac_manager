@@ -302,7 +302,7 @@ pub fn labels_for(
 }
 
 pub fn container_name(role: &str, operation_key: &str, installation_key: &str) -> Result<String, GuestError> {
-    if !matches!(role, "installer" | "launch" | "builder") {
+    if !matches!(role, "installer" | "launch" | "builder" | "app") {
         return Err(GuestError::new("invalid_label", "the guest role is not supported"));
     }
     if operation_key.len() != 32
@@ -1149,7 +1149,7 @@ pub async fn remove_owned(operation_key: &str) -> Result<(usize, usize), GuestEr
     for container in &containers {
         let output = podman(
             RunnerAction::RemoveOwned,
-            ["rm".to_owned(), container.container_id.clone()],
+            ["rm".to_owned(), "--force".to_owned(), container.container_id.clone()],
         )
         .await?;
         if output.code != Some(0) {
@@ -1183,6 +1183,7 @@ pub struct LaunchSpec {
     pub installation_key: String,
     pub home: PathBuf,
     pub executable: Vec<String>,
+    pub arguments: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -1202,6 +1203,72 @@ pub fn launch(spec: &LaunchSpec) -> Result<GuestLaunched, GuestError> {
 }
 
 #[derive(Debug, Clone, Default)]
+struct NvidiaHost {
+    libraries: Vec<PathBuf>,
+    data_files: Vec<PathBuf>,
+    binaries: Vec<PathBuf>,
+}
+
+impl NvidiaHost {
+    fn detect() -> Self {
+        if !Path::new("/dev/nvidiactl").exists() && !Path::new("/dev/nvidia0").exists() {
+            return Self::default();
+        }
+        let prefixes = [
+            "libcuda.so",
+            "libnvidia-",
+            "libnvcuvid.so",
+            "libnvoptix.so",
+            "libegl_nvidia",
+            "libgles2_nvidia",
+            "libglx_nvidia",
+        ];
+        let mut libraries = Vec::new();
+        for dir in ["/usr/lib/x86_64-linux-gnu", "/usr/lib64", "/usr/lib"] {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                continue;
+            };
+            let mut found: Vec<PathBuf> = entries
+                .flatten()
+                .filter(|entry| {
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    prefixes.iter().any(|prefix| name.starts_with(prefix)) && entry.path().is_file()
+                })
+                .map(|entry| entry.path())
+                .collect();
+            found.sort();
+            libraries.extend(found);
+        }
+        libraries.sort();
+        libraries.dedup();
+        let data_files = [
+            "/usr/share/glvnd/egl_vendor.d/10_nvidia.json",
+            "/usr/share/vulkan/icd.d/nvidia_icd.json",
+            "/usr/share/vulkan/implicit_layer.d/nvidia_layers.json",
+        ]
+        .into_iter()
+        .map(PathBuf::from)
+        .filter(|path| path.exists())
+        .collect();
+        let binaries = [
+            "/usr/bin/nvidia-smi",
+            "/usr/bin/nvidia-persistenced",
+            "/usr/bin/nvidia-modprobe",
+            "/usr/bin/nvidia-settings",
+        ]
+        .into_iter()
+        .map(PathBuf::from)
+        .filter(|path| path.exists())
+        .collect();
+        Self {
+            libraries,
+            data_files,
+            binaries,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
 struct LaunchHost {
     home: Option<PathBuf>,
     runtime_dir: Option<PathBuf>,
@@ -1211,10 +1278,16 @@ struct LaunchHost {
     system_dbus: Option<PathBuf>,
     machine_id: Option<PathBuf>,
     localtime: Option<PathBuf>,
+    tmp: Option<PathBuf>,
+    media_user: Option<PathBuf>,
+    media: Option<PathBuf>,
+    mnt: Option<PathBuf>,
+    sys_usb: Option<PathBuf>,
     usb: Option<PathBuf>,
     cups: Option<PathBuf>,
     avahi: Option<PathBuf>,
     devices: Vec<PathBuf>,
+    nvidia: NvidiaHost,
     pulse: bool,
     selinux: bool,
     xdg_current_desktop: Option<String>,
@@ -1248,6 +1321,10 @@ impl LaunchHost {
                 devices.extend(nodes);
             }
         }
+        let user = std::env::var("USER").ok().filter(|value| !value.is_empty());
+        let media_user = user
+            .as_ref()
+            .and_then(|user| existing(PathBuf::from(format!("/run/media/{user}"))));
         Self {
             home: env_path("HOME").and_then(existing),
             pulse: runtime_dir
@@ -1260,10 +1337,16 @@ impl LaunchHost {
             system_dbus: existing(PathBuf::from("/run/dbus/system_bus_socket")),
             machine_id: existing(PathBuf::from("/etc/machine-id")),
             localtime: existing(PathBuf::from("/etc/localtime")),
+            tmp: existing(PathBuf::from("/tmp")),
+            media_user,
+            media: existing(PathBuf::from("/media")),
+            mnt: existing(PathBuf::from("/mnt")),
+            sys_usb: existing(PathBuf::from("/sys/bus/usb")),
             usb: existing(PathBuf::from("/dev/bus/usb")),
             cups: existing(PathBuf::from("/run/cups/cups.sock")),
             avahi: existing(PathBuf::from("/run/avahi-daemon/socket")),
             devices,
+            nvidia: NvidiaHost::detect(),
             selinux: Path::new("/sys/fs/selinux").exists(),
             xdg_current_desktop: std::env::var("XDG_CURRENT_DESKTOP")
                 .ok()
@@ -1274,10 +1357,9 @@ impl LaunchHost {
     }
 }
 
-fn launch_arguments(profile: &GuestProfile, spec: &LaunchSpec, host: &LaunchHost, name: &str) -> Vec<String> {
+fn launch_container_arguments(profile: &GuestProfile, spec: &LaunchSpec, host: &LaunchHost, name: &str) -> Vec<String> {
     let mut args: Vec<String> = [
-        "run",
-        "--rm",
+        "create",
         "--name",
         name,
         "--pull=never",
@@ -1303,7 +1385,12 @@ fn launch_arguments(profile: &GuestProfile, spec: &LaunchSpec, host: &LaunchHost
         args.push("--volume".to_owned());
         args.push(format!("{}:{target}:{mode}", source.display()));
     }
-    push_env(&mut args, "HOME", "/home/ubuntu");
+    let home_target = host
+        .home
+        .as_ref()
+        .map(|home| home.display().to_string())
+        .unwrap_or_else(|| GUEST_HOME.to_owned());
+    push_env(&mut args, "HOME", &home_target);
     push_env(&mut args, "USER", "ubuntu");
     push_env(&mut args, "LOGNAME", "ubuntu");
     if let Some(lang) = &host.lang {
@@ -1316,12 +1403,12 @@ fn launch_arguments(profile: &GuestProfile, spec: &LaunchSpec, host: &LaunchHost
         push_env(&mut args, "XDG_SESSION_TYPE", session);
     }
     if let Some(home) = &host.home {
-        push_volume(&mut args, home, "/home/ubuntu", "rw");
-        if home != Path::new("/home/ubuntu") {
+        push_volume(&mut args, home, GUEST_HOME, "rw");
+        if home != Path::new(GUEST_HOME) {
             push_volume(&mut args, home, &home.display().to_string(), "rw");
         }
     } else {
-        push_volume(&mut args, &spec.home, "/home/ubuntu", "rw");
+        push_volume(&mut args, &spec.home, GUEST_HOME, "rw");
     }
     if let Some(runtime) = &host.runtime_dir {
         push_env(&mut args, "XDG_RUNTIME_DIR", "/run/user/1000");
@@ -1348,6 +1435,21 @@ fn launch_arguments(profile: &GuestProfile, spec: &LaunchSpec, host: &LaunchHost
     if let Some(path) = &host.localtime {
         push_volume(&mut args, path, "/etc/localtime", "ro");
     }
+    if let Some(path) = &host.tmp {
+        push_volume(&mut args, path, "/tmp", "rw");
+    }
+    if let Some(path) = &host.media_user {
+        push_volume(&mut args, path, &path.display().to_string(), "rw");
+    }
+    if let Some(path) = &host.media {
+        push_volume(&mut args, path, &path.display().to_string(), "rw");
+    }
+    if let Some(path) = &host.mnt {
+        push_volume(&mut args, path, &path.display().to_string(), "rw");
+    }
+    if let Some(path) = &host.sys_usb {
+        push_volume(&mut args, path, &path.display().to_string(), "ro");
+    }
     if let Some(path) = &host.usb {
         push_volume(&mut args, path, &path.display().to_string(), "rw");
     }
@@ -1362,8 +1464,23 @@ fn launch_arguments(profile: &GuestProfile, spec: &LaunchSpec, host: &LaunchHost
         args.push("--device".to_owned());
         args.push(device.display().to_string());
     }
-    if host.wayland_display.is_none()
-        && let (Some(display), Some(authority)) = (&host.display, &host.xauthority)
+    if !host.nvidia.libraries.is_empty() {
+        for library in &host.nvidia.libraries {
+            let target = format!(
+                "/run/host/nvidia/lib/{}",
+                library.file_name().unwrap_or_default().to_string_lossy()
+            );
+            push_volume(&mut args, library, &target, "ro");
+        }
+        push_env(&mut args, "LD_LIBRARY_PATH", "/run/host/nvidia/lib");
+    }
+    for path in &host.nvidia.data_files {
+        push_volume(&mut args, path, &path.display().to_string(), "ro");
+    }
+    for path in &host.nvidia.binaries {
+        push_volume(&mut args, path, &path.display().to_string(), "ro");
+    }
+    if let (Some(display), Some(authority)) = (&host.display, &host.xauthority)
         && Path::new("/tmp/.X11-unix").exists()
     {
         args.push("--ipc=host".to_owned());
@@ -1372,13 +1489,80 @@ fn launch_arguments(profile: &GuestProfile, spec: &LaunchSpec, host: &LaunchHost
         push_volume(&mut args, Path::new("/tmp/.X11-unix"), "/tmp/.X11-unix", "rw");
         push_volume(&mut args, authority, "/tmp/.Xauthority", "ro");
     }
-    for (key, value) in labels_for(profile, &spec.operation_key, &spec.installation_key, "launch") {
+    for (key, value) in labels_for(profile, &spec.operation_key, &spec.installation_key, "app") {
         args.push("--label".to_owned());
         args.push(format!("{key}={value}"));
     }
     args.push(spec.image_id.clone());
-    args.extend(spec.executable.iter().cloned());
+    args.push("/bin/sleep".to_owned());
+    args.push("2147483647".to_owned());
     args
+}
+
+fn launch_exec_arguments(name: &str, executable: &[String], arguments: &[String]) -> Vec<String> {
+    let mut args = vec!["exec".to_owned(), name.to_owned()];
+    args.extend(executable.iter().cloned());
+    args.extend(arguments.iter().cloned());
+    args
+}
+
+fn podman_sync(args: Vec<String>) -> Result<std::process::Output, GuestError> {
+    let mut command = std::process::Command::new(Program::Podman.executable());
+    command
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .env_clear()
+        .env(
+            "PATH",
+            std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".to_owned()),
+        )
+        .env("HOME", std::env::var("HOME").unwrap_or_default())
+        .env("XDG_RUNTIME_DIR", std::env::var("XDG_RUNTIME_DIR").unwrap_or_default())
+        .args(&args);
+    command
+        .output()
+        .map_err(|error| GuestError::new("provider_unavailable", error.to_string()))
+}
+
+fn existing_app_container(
+    profile: &GuestProfile,
+    spec: &LaunchSpec,
+    name: &str,
+) -> Result<Option<std::process::Output>, GuestError> {
+    let output = podman_sync(vec![
+        "container".to_owned(),
+        "inspect".to_owned(),
+        "--format".to_owned(),
+        "{{.Image}}|{{json .Config.Labels}}".to_owned(),
+        name.to_owned(),
+    ])?;
+    if !output.status.success() {
+        return Ok(None);
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let (image, labels_json) = text
+        .trim()
+        .split_once('|')
+        .ok_or_else(|| GuestError::new("invalid_engine_output", "the guest container metadata is invalid"))?;
+    let labels: std::collections::BTreeMap<String, String> = serde_json::from_str(labels_json)
+        .map_err(|_| GuestError::new("invalid_engine_output", "the guest container labels are invalid"))?;
+    for (key, value) in labels_for(profile, &spec.operation_key, &spec.installation_key, "app") {
+        if labels.get(&key) != Some(&value) {
+            return Err(GuestError::new(
+                "container_identity",
+                "an existing guest container does not match this installation",
+            ));
+        }
+    }
+    let expected = spec.image_id.trim_start_matches("sha256:");
+    if image != expected {
+        return Err(GuestError::new(
+            "image_identity",
+            "the guest container was created from a different image",
+        ));
+    }
+    Ok(Some(output))
 }
 
 pub fn launch_for(profile: &GuestProfile, spec: &LaunchSpec) -> Result<GuestLaunched, GuestError> {
@@ -1388,12 +1572,42 @@ pub fn launch_for(profile: &GuestProfile, spec: &LaunchSpec) -> Result<GuestLaun
     if spec.executable.is_empty() || spec.executable.iter().any(|part| part.chars().any(char::is_control)) {
         return Err(GuestError::new("invalid_entry", "the guest executable is invalid"));
     }
+    if spec.arguments.iter().any(|part| part.chars().any(char::is_control)) {
+        return Err(GuestError::new("invalid_entry", "a guest file argument is invalid"));
+    }
     std::fs::create_dir_all(&spec.home).map_err(|error| GuestError::new("storage_failed", error.to_string()))?;
     std::fs::set_permissions(&spec.home, std::os::unix::fs::PermissionsExt::from_mode(0o700))
         .map_err(|error| GuestError::new("storage_failed", error.to_string()))?;
-    let name = container_name("launch", &spec.operation_key, &spec.installation_key)?;
+    let name = container_name("app", &spec.operation_key, &spec.installation_key)?;
     let host = LaunchHost::detect();
-    let arguments = launch_arguments(profile, spec, &host, &name);
+    let existing = existing_app_container(profile, spec, &name)?;
+    if existing.is_none() {
+        let arguments = launch_container_arguments(profile, spec, &host, &name);
+        let created = podman_sync(arguments)?;
+        if !created.status.success() {
+            return Err(GuestError::new(
+                "launch_failed",
+                format!(
+                    "the guest app container could not be created: {}",
+                    String::from_utf8_lossy(&created.stderr).trim()
+                ),
+            ));
+        }
+    }
+    let started = podman_sync(vec!["start".to_owned(), name.clone()])?;
+    if !started.status.success() {
+        if existing.is_none() {
+            let _ = podman_sync(vec!["rm".to_owned(), "--force".to_owned(), name.clone()]);
+        }
+        return Err(GuestError::new(
+            "launch_failed",
+            format!(
+                "the guest app container could not be started: {}",
+                String::from_utf8_lossy(&started.stderr).trim()
+            ),
+        ));
+    }
+    let arguments = launch_exec_arguments(&name, &spec.executable, &spec.arguments);
     let mut command = std::process::Command::new(Program::Podman.executable());
     command
         .stdin(std::process::Stdio::null())
@@ -1411,6 +1625,39 @@ pub fn launch_for(profile: &GuestProfile, spec: &LaunchSpec) -> Result<GuestLaun
         .spawn()
         .map_err(|error| GuestError::new("launch_failed", error.to_string()))
         .map(|child| GuestLaunched { child, name })
+}
+
+/// Force-remove any persistent app container owned by one installation.
+pub async fn remove_app_container(installation_key: &str) -> Result<(), GuestError> {
+    let output = podman(
+        RunnerAction::Query,
+        [
+            "ps".to_owned(),
+            "-a".to_owned(),
+            "--filter".to_owned(),
+            format!("label={}={}", label_key("installation"), installation_key),
+            "--filter".to_owned(),
+            format!("label={}=app", label_key("role")),
+            "--format".to_owned(),
+            "{{.Names}}".to_owned(),
+        ],
+    )
+    .await?;
+    let output = checked(output, "observe_failed")?;
+    for name in output.lines().map(str::trim).filter(|name| !name.is_empty()) {
+        let removed = podman(
+            RunnerAction::RemoveOwned,
+            ["rm".to_owned(), "--force".to_owned(), name.to_owned()],
+        )
+        .await?;
+        if removed.code != Some(0) && !removed.stderr.contains("no such container") {
+            return Err(GuestError::new(
+                "remove_failed",
+                "the guest app container could not be removed",
+            ));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1476,10 +1723,20 @@ mod tests {
             wayland_display: Some("wayland-0".to_owned()),
             system_dbus: Some(PathBuf::from("/run/dbus/system_bus_socket")),
             machine_id: Some(PathBuf::from("/etc/machine-id")),
+            tmp: Some(PathBuf::from("/tmp")),
+            media_user: Some(PathBuf::from("/run/media/kp")),
+            media: Some(PathBuf::from("/media")),
+            mnt: Some(PathBuf::from("/mnt")),
+            sys_usb: Some(PathBuf::from("/sys/bus/usb")),
             usb: Some(PathBuf::from("/dev/bus/usb")),
             cups: Some(PathBuf::from("/run/cups/cups.sock")),
             avahi: Some(PathBuf::from("/run/avahi-daemon/socket")),
             devices: vec![PathBuf::from("/dev/dri"), PathBuf::from("/dev/snd")],
+            nvidia: NvidiaHost {
+                libraries: vec![PathBuf::from("/usr/lib/x86_64-linux-gnu/libcuda.so.1")],
+                data_files: vec![PathBuf::from("/usr/share/glvnd/egl_vendor.d/10_nvidia.json")],
+                binaries: vec![PathBuf::from("/usr/bin/nvidia-smi")],
+            },
             pulse: true,
             selinux: true,
             xdg_current_desktop: Some("KDE".to_owned()),
@@ -1493,27 +1750,54 @@ mod tests {
             installation_key: "b".repeat(32),
             home: PathBuf::from("/tmp/private-home"),
             executable: vec!["/usr/bin/desk-clock".to_owned()],
+            arguments: vec!["/home/kp/Documents/report.pdf".to_owned()],
         };
-        let name = container_name("launch", &spec.operation_key, &spec.installation_key).unwrap();
-        let args = launch_arguments(profile(), &spec, &host, &name);
+        let name = container_name("app", &spec.operation_key, &spec.installation_key).unwrap();
+        let args = launch_container_arguments(profile(), &spec, &host, &name);
         let joined = args.join(" ");
+        assert_eq!(args[0], "create");
+        assert!(!joined.contains("--rm"));
         assert!(joined.contains("--network=host"));
         assert!(!joined.contains("--network=none"));
         assert!(joined.contains("--volume /home/kp:/home/ubuntu:rw"));
         assert!(joined.contains("--volume /home/kp:/home/kp:rw"));
+        assert!(joined.contains("--env HOME=/home/kp"));
         assert!(joined.contains("--volume /run/user/1000:/run/user/1000:rw"));
         assert!(joined.contains("--env XDG_RUNTIME_DIR=/run/user/1000"));
         assert!(joined.contains("--env DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus"));
         assert!(joined.contains("--env DBUS_SYSTEM_BUS_ADDRESS=unix:path=/run/dbus/system_bus_socket"));
         assert!(joined.contains("--env WAYLAND_DISPLAY=wayland-0"));
         assert!(joined.contains("--env PULSE_SERVER=unix:/run/user/1000/pulse/native"));
+        assert!(joined.contains("--volume /tmp:/tmp:rw"));
+        assert!(joined.contains("--volume /run/media/kp:/run/media/kp:rw"));
+        assert!(joined.contains("--volume /media:/media:rw"));
+        assert!(joined.contains("--volume /mnt:/mnt:rw"));
+        assert!(joined.contains("--volume /sys/bus/usb:/sys/bus/usb:ro"));
         assert!(joined.contains("--device /dev/dri"));
         assert!(joined.contains("--device /dev/snd"));
         assert!(joined.contains("--volume /run/cups/cups.sock:/run/cups/cups.sock:rw"));
         assert!(joined.contains("--volume /dev/bus/usb:/dev/bus/usb:rw"));
+        assert!(
+            joined.contains("--volume /usr/lib/x86_64-linux-gnu/libcuda.so.1:/run/host/nvidia/lib/libcuda.so.1:ro")
+        );
+        assert!(joined.contains("--env LD_LIBRARY_PATH=/run/host/nvidia/lib"));
+        assert!(joined.contains("--volume /usr/bin/nvidia-smi:/usr/bin/nvidia-smi:ro"));
         assert!(joined.contains("--security-opt label=disable"));
-        assert!(joined.contains("--label io.aiopac.role=launch"));
-        assert!(args.ends_with(&["/usr/bin/desk-clock".to_owned()]));
+        assert!(joined.contains("--label io.aiopac.role=app"));
+        assert!(args.ends_with(&[
+            profile().verified_test_image_digest.clone(),
+            "/bin/sleep".to_owned(),
+            "2147483647".to_owned()
+        ]));
+        assert_eq!(
+            launch_exec_arguments(&name, &spec.executable, &spec.arguments),
+            vec![
+                "exec".to_owned(),
+                name,
+                "/usr/bin/desk-clock".to_owned(),
+                "/home/kp/Documents/report.pdf".to_owned()
+            ]
+        );
     }
 
     #[test]
@@ -1524,6 +1808,7 @@ mod tests {
             installation_key: "b".repeat(32),
             home: std::env::temp_dir(),
             executable: vec!["app".to_owned()],
+            arguments: Vec::new(),
         };
         assert_eq!(launch(&spec).unwrap_err().code, "image_identity");
         let spec = LaunchSpec {
@@ -1532,6 +1817,7 @@ mod tests {
             installation_key: "b".repeat(32),
             home: std::env::temp_dir(),
             executable: vec!["bad\ncommand".to_owned()],
+            arguments: Vec::new(),
         };
         assert_eq!(launch(&spec).unwrap_err().code, "invalid_entry");
     }

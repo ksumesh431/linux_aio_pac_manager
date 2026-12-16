@@ -66,8 +66,17 @@ pub fn launch_record(
     applications: &Path,
     record: &LaunchRecord,
 ) -> Result<Launched, LaunchError> {
+    launch_record_with_args(paths, applications, record, &[])
+}
+
+pub fn launch_record_with_args(
+    paths: &DesktopPaths,
+    applications: &Path,
+    record: &LaunchRecord,
+    arguments: &[String],
+) -> Result<Launched, LaunchError> {
     let runtime = appimage::fuse_available(Path::new(FUSE_DEVICE));
-    launch_with(paths, applications, record, runtime)
+    launch_with_arguments(paths, applications, record, runtime, arguments)
 }
 
 pub fn launch_with(
@@ -76,6 +85,19 @@ pub fn launch_with(
     record: &LaunchRecord,
     runtime_available: bool,
 ) -> Result<Launched, LaunchError> {
+    launch_with_arguments(paths, applications, record, runtime_available, &[])
+}
+
+fn launch_with_arguments(
+    paths: &DesktopPaths,
+    applications: &Path,
+    record: &LaunchRecord,
+    runtime_available: bool,
+    arguments: &[String],
+) -> Result<Launched, LaunchError> {
+    if arguments.iter().any(|part| part.chars().any(char::is_control)) {
+        return Err(LaunchError::new("invalid_argument", "a file argument is invalid"));
+    }
     let receipt = verify_record(paths, applications, record)?;
     if record.provider == guest::PROVIDER {
         let crate::services::library::Locator::Guest {
@@ -108,6 +130,7 @@ pub fn launch_with(
             installation_key: record.installation_key.clone(),
             home: paths.user_data.join(&record.installation_key),
             executable: executable.clone(),
+            arguments: arguments.to_vec(),
         };
         let launched =
             guest::launch_for(profile, &spec).map_err(|error| LaunchError::new(error.code, error.message))?;
@@ -135,6 +158,7 @@ pub fn launch_with(
         let mut command = Command::new(program);
         command
             .args(&executable[1..])
+            .args(arguments)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -210,6 +234,7 @@ pub fn launch_with(
         .unwrap_or_else(|| app_dir.clone());
     let mut command = Command::new(&payload);
     command
+        .args(arguments)
         .current_dir(&working_dir)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -550,8 +575,8 @@ fn ordinary_environment() -> Vec<(OsString, OsString)> {
         .collect()
 }
 
-/// Entry point for `--launch <installationKey>` from an exported desktop entry.
-pub fn run_cli(installation_key: &str) -> i32 {
+/// Entry point for `--launch <installationKey> [files...]` from an exported desktop entry.
+pub fn run_cli(installation_key: &str, arguments: &[String]) -> i32 {
     let data_dir = match desktop_data_dir() {
         Ok(path) => path,
         Err(error) => {
@@ -574,7 +599,7 @@ pub fn run_cli(installation_key: &str) -> i32 {
             return 2;
         }
     };
-    match launch_record(&paths, &applications, &record) {
+    match launch_record_with_args(&paths, &applications, &record, arguments) {
         Ok(launched) => match launched.wait() {
             Ok(status) => status.code().unwrap_or(0),
             Err(error) => {
