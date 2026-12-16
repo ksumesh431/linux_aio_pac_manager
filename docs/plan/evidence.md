@@ -1335,4 +1335,32 @@ Stripped binary **55,048,304 B**, SHA-256 `3b2ae03bd70a7114821e6ba3cb3426775941e
 
 **Still open.** Guest-adapter 50-cycle soaks for Ubuntu/Fedora/Arch (blocked on the missing pinned test images above), the owner pilot (including Ubuntu 26.04) and the production go/no-go. No `v*` tag or CI release run has happened. S23 remains **blocked / NO-GO**; do not publish or start S24.
 
+### S23-10 · Ubuntu guest image re-pin, guest cleanup fixes and 50-cycle adapter soaks — owner gates remain
+
+2026-12-16 · candidate `0a5eb61` (repackaged at `e257adc` with the release-notes note; stripped binary `f02ac07b557bbb96b090ce79b90d828cdd15c6a99a7eac314ad0b68307a0baa9`) · status **active; Ubuntu/Fedora/Arch guest adapter soaks closed; owner pilot/go still pending** · S23/E23 · [D38](02-architecture.md#decision-record), [D39](02-architecture.md#decision-record).
+
+**Image provisioning.** The pinned Arch (`sha256:b6a1aee8…`, 1.64 GB) and Fedora (`sha256:76b28d5f…`, 1.3 GB) runtime images were present in the M2 user Podman store and matched their profiles. The pinned Ubuntu image (`sha256:89c3d4…`, 998 MB) was absent from every store; it was rebuilt from `tests/fixtures/guest/Dockerfile` with rootless Podman 5.8.6 (`podman build -t localhost/aio-gui-test:dev tests/fixtures/guest`), tagged `localhost/aio-ubuntu-apt-test:dev`, and both Ubuntu profiles plus `tests/fixtures/guest/README.md` now pin `sha256:57df718d446d4f45d170f1636750b5397c466452157b2c6172664efbb89e82dd`. The generated release notes now state that optional guest profiles require the pinned local runtime image in the user's Podman store and stay unavailable (`profile_unavailable`) until it is present; native distribution packages are unaffected.
+
+**Artifacts (repackaged at `e257adc`).** `~/.cache/aio-s23/e257adc/`: `.deb` 14,381,748 B `6439bf0c…`; Fedora RPM 15,514,174 B `02224977…`; Arch 20,179,405 B `a4a3b400…`; `RELEASE-NOTES.md` 2cba09b1…; SBOM 65600ef2…; provenance 52f1639f…; stripped binary 55,142,256 B `f02ac07b…` (identical to the soak binary). `sha256sum -c SHA256SUMS` passes; local candidate signatures use a fresh rehearsal key `71BC84AF…` outside the repo (production key unchanged, CI re-signs).
+
+**Product fixes found by the soaks.**
+- APT creates private directories under the bind-mounted guest scratch as its `_apt` service user; in rootless Podman these are host subuid-owned with mode 700, so host cleanup failed with `PermissionDenied` and left one staging tree per install. `guest::remove_container` now runs a best-effort `chown -R 0:0 /home/ubuntu/aio` inside the installer (container root maps to the host user) before removal.
+- `operations::discard_offer_staging` retries transient cleanup failures (10 × 200 ms) and has a unit test for a delayed permission failure.
+- Guest removal now deletes the manager's leftover `apps/<key>/manifest.json` after removing the derived image; previously one directory accumulated per completed install/remove cycle.
+- Harness: `tests/e2e/adapter_soak.py` drives one reviewed fixture source then repeated exact-offer install/launch/remove cycles, scopes container/image residue to its own `io.aiopac.installation` labels, supports parallel native driver ports, and waits for POST navigation before reloading lifecycle pages.
+
+**50-cycle adapter soaks (M2 host, Plasma/KWin Wayland, rootless Podman 5.8.6, candidate binary `f02ac07b…`, sequential).**
+
+| Adapter | Cycles | Median / min / max cycle | Result |
+|---|---|---|---|
+| Ubuntu 24.04 APT (`ubuntu-noble-apt-test`, image `57df…`) | 50/50 | 58.492 s / 57.345 s / 60.989 s | 0 residual app dirs, exports, staging dirs/bytes (0/0), containers, derived images, orphan rows; `ADAPTER_SOAK_PASS apt` |
+| Fedora 43 DNF5 (`fedora-43-rpm-test`, image `76b2…`) | 50/50 | 60.361 / 58.449 / 62.828 s | same zero residue; `ADAPTER_SOAK_PASS dnf` |
+| Arch rolling pacman (`arch-rolling-pacman-test`, image `b6a1…`) | 50/50 | 69.782 / 66.116 / 75.793 s | same zero residue; `ADAPTER_SOAK_PASS pacman` |
+
+**Regression on the shared cleanup change.** 50-cycle portable-tar soak on the same binary: 0 app dirs/exports/staging dirs/bytes, 0 orphan rows, sentinel and user document unchanged, median **4.938 s**, p95 **5.024 s**, warm PSS **+2.49 %** (`CYCLES_50_PASS`). `cargo test --locked` 213 passed / 0 failed / 70 ignored; clippy (default and `--features flatpak`) and fmt pass; package artifacts rebuilt and verified.
+
+**Failures and retests.** The first guest soak attempts hit the missing Ubuntu pinned image (`profile_unavailable`), then left staging residue from subuid-owned `_apt` dirs and one manifest dir per cycle; after the fixes, one-cycle runs for all three adapters passed with zero residue. During the long runs, an early global image baseline and premature page reloads caused false failures; residue checks were scoped to the soak's own installation labels and the wait settle set to 3 s. Three concurrent soaks also produced one failed DNF install under Podman contention, so the final 50-cycle runs were executed sequentially and all 150 cycles succeeded.
+
+**Still open (owner gates).** Owner pilot including at least one Ubuntu 26.04 LTS x86_64 machine, owner go/no-go, then the first `v*` tag and protected `release` environment CI run. Guest profiles remain local-image-gated by design. S23 remains **blocked / release NO-GO** until the pilot and owner go.
+
 **Search experiment and next candidate.** The one-observer diagnostic completed the same 500 typed searches at 198 ms p95 and **+73.41 MiB** with zero swap PSS; thus changing the driver alone would still fail. A disposable profiling shim configured the documented construct-only WebKit pressure setting and ran the original polling workload on the `5499b18` runtime. That trial measured **+18.16 MiB** loaded steady, **+29.48 MiB** post-500-search and **196 ms p95**; WebKit web PSS grew 8,708 kB instead of 85,286 kB in the quiet unmodified run. The shim is diagnostic only. [D35](02-architecture.md#decision-record) puts the demonstrated policy into the pinned Wry context and requires new candidate checks. Neither diagnostic changes `5499b18`'s recorded quiet failure.
