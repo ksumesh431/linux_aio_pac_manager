@@ -116,6 +116,45 @@ pub fn launch_with(
             _lock: lock,
         });
     }
+    if record.provider == crate::services::packages::host::PROVIDER_NATIVE {
+        let crate::services::library::Locator::Native { executable, .. } = &receipt.locator else {
+            return Err(LaunchError::new(
+                "invalid_locator",
+                "the recorded entry is not a native package",
+            ));
+        };
+        let program = executable
+            .first()
+            .ok_or_else(|| LaunchError::new("invalid_locator", "the native executable is missing"))?;
+        let lock = app_lock(paths, &record.installation_key, false, false).map_err(|error| match error {
+            crate::services::library::LibraryError::InUse => {
+                LaunchError::new("in_use", "this installation is being changed right now")
+            }
+            other => LaunchError::new("lock_failed", other.to_string()),
+        })?;
+        let mut command = Command::new(program);
+        command
+            .args(&executable[1..])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .env_clear();
+        if let Some(home) = std::env::var_os("HOME") {
+            command.current_dir(home);
+        }
+        for (name, value) in ordinary_environment() {
+            command.env(name, value);
+        }
+        let child = command.spawn().map_err(|error| {
+            let code = if error.kind() == std::io::ErrorKind::PermissionDenied {
+                "not_executable"
+            } else {
+                "launch_failed"
+            };
+            LaunchError::new(code, format!("the host package could not start: {error}"))
+        })?;
+        return Ok(Launched { child, _lock: lock });
+    }
     if record.provider == installations::FLATPAK_PROVIDER {
         #[cfg(feature = "flatpak")]
         {
@@ -212,6 +251,9 @@ fn verify_record(
     if record.provider == guest::PROVIDER {
         return verify_guest_record(paths, record);
     }
+    if record.provider == crate::services::packages::host::PROVIDER_NATIVE {
+        return verify_native_record(paths, record);
+    }
     if record.provider == installations::FLATPAK_PROVIDER {
         return verify_flatpak_record(paths, record);
     }
@@ -298,6 +340,79 @@ fn verify_guest_record(
         .map_err(|error| LaunchError::new(error.code, error.message))?;
     if executable.is_empty() {
         return Err(LaunchError::new("invalid_locator", "the guest executable is missing"));
+    }
+    Ok(disk_receipt)
+}
+
+fn verify_native_record(
+    paths: &DesktopPaths,
+    record: &LaunchRecord,
+) -> Result<crate::services::library::Receipt, LaunchError> {
+    use crate::services::packages::host;
+    if record.state != "installed" {
+        return Err(LaunchError::new("not_installed", "this package is not installed"));
+    }
+    let stored = record
+        .receipt_json
+        .as_deref()
+        .ok_or_else(|| LaunchError::new("invalid_receipt", "the installation receipt is missing"))?;
+    let receipt: crate::services::library::Receipt = serde_json::from_str(stored)
+        .map_err(|_| LaunchError::new("invalid_receipt", "the installation receipt is invalid"))?;
+    receipt
+        .validate()
+        .map_err(|_| LaunchError::new("invalid_receipt", "the installation receipt is invalid"))?;
+    if receipt.installation_key != record.installation_key {
+        return Err(LaunchError::new("receipt_mismatch", "the installation receipt changed"));
+    }
+    let expected = record
+        .receipt_digest
+        .as_deref()
+        .ok_or_else(|| LaunchError::new("invalid_receipt", "the installation receipt is missing"))?;
+    if crate::services::library::receipt_digest(&receipt)
+        .map_err(|_| LaunchError::new("invalid_receipt", "the installation receipt is invalid"))?
+        != expected
+    {
+        return Err(LaunchError::new("receipt_changed", "the installation receipt changed"));
+    }
+    let app_dir = paths.app_dir(&record.installation_key);
+    let (bytes, disk_receipt) = crate::services::library::read_receipt_in(&app_dir)
+        .map_err(|_| LaunchError::new("missing_receipt", "the installation receipt is missing"))?;
+    if crate::services::library::sha256_hex(&bytes) != expected {
+        return Err(LaunchError::new("receipt_changed", "the installation receipt changed"));
+    }
+    let crate::services::library::Locator::Native {
+        manager,
+        package,
+        version,
+        arch,
+        executable,
+        ..
+    } = &disk_receipt.locator
+    else {
+        return Err(LaunchError::new(
+            "invalid_locator",
+            "the recorded entry is not a native package",
+        ));
+    };
+    let host_manager = host::detect()
+        .ok_or_else(|| LaunchError::new("host_manager_changed", "the host package manager is not available"))?;
+    if host_manager.id() != manager {
+        return Err(LaunchError::new(
+            "host_manager_changed",
+            "the host package manager changed since this app was installed",
+        ));
+    }
+    match host::query_sync(&host_manager, package) {
+        Ok(Some(observed)) if observed.version == *version && observed.arch == *arch => {}
+        _ => {
+            return Err(LaunchError::new(
+                "not_installed",
+                "the host package is not installed or changed",
+            ));
+        }
+    }
+    if executable.is_empty() || !Path::new(&executable[0]).exists() {
+        return Err(LaunchError::new("missing_entry", "the recorded executable is missing"));
     }
     Ok(disk_receipt)
 }

@@ -537,6 +537,35 @@ pub async fn verify_image_labels(reference: &str, expected: &[(String, String)])
     Ok(image)
 }
 
+/// Return the verified test runtime when present, otherwise pull the pinned
+/// base image so official-repository resolution can run without manual setup.
+pub async fn ensure_runtime_image(profile: &GuestProfile) -> Result<GuestImage, GuestError> {
+    if let Ok(image) = inspect_image(&profile.test_image_reference).await
+        && image.id == profile.verified_test_image_digest
+    {
+        return Ok(image);
+    }
+    if !image_exists(&profile.base_reference).await {
+        let output = podman(
+            RunnerAction::Fetch,
+            ["pull".to_owned(), "--quiet".to_owned(), profile.base_reference.clone()],
+        )
+        .await?;
+        checked(output, "base_fetch_failed")?;
+    }
+    inspect_image(&profile.base_reference).await
+}
+
+pub async fn runtime_image_matches(profile: &GuestProfile, digest: &str) -> bool {
+    if digest == profile.verified_test_image_digest {
+        return true;
+    }
+    inspect_image(&profile.base_reference)
+        .await
+        .map(|image| image.id == digest)
+        .unwrap_or(false)
+}
+
 pub async fn prepare_base() -> Result<GuestImage, GuestError> {
     let profile = profile();
     if !image_exists(&profile.base_reference).await {
@@ -1172,6 +1201,186 @@ pub fn launch(spec: &LaunchSpec) -> Result<GuestLaunched, GuestError> {
     launch_for(profile(), spec)
 }
 
+#[derive(Debug, Clone, Default)]
+struct LaunchHost {
+    home: Option<PathBuf>,
+    runtime_dir: Option<PathBuf>,
+    wayland_display: Option<String>,
+    display: Option<String>,
+    xauthority: Option<PathBuf>,
+    system_dbus: Option<PathBuf>,
+    machine_id: Option<PathBuf>,
+    localtime: Option<PathBuf>,
+    usb: Option<PathBuf>,
+    cups: Option<PathBuf>,
+    avahi: Option<PathBuf>,
+    devices: Vec<PathBuf>,
+    pulse: bool,
+    selinux: bool,
+    xdg_current_desktop: Option<String>,
+    xdg_session_type: Option<String>,
+    lang: Option<String>,
+}
+
+impl LaunchHost {
+    fn detect() -> Self {
+        let env_path = |name: &str| {
+            std::env::var_os(name)
+                .filter(|value| !value.is_empty())
+                .map(PathBuf::from)
+        };
+        let existing = |path: PathBuf| path.exists().then_some(path);
+        let runtime_dir = env_path("XDG_RUNTIME_DIR").and_then(existing);
+        let mut devices = Vec::new();
+        for path in ["/dev/dri", "/dev/snd"] {
+            if Path::new(path).exists() {
+                devices.push(PathBuf::from(path));
+            }
+        }
+        for prefix in ["video", "nvidia"] {
+            if let Ok(entries) = std::fs::read_dir("/dev") {
+                let mut nodes: Vec<PathBuf> = entries
+                    .flatten()
+                    .filter(|entry| entry.file_name().to_string_lossy().starts_with(prefix))
+                    .map(|entry| entry.path())
+                    .collect();
+                nodes.sort();
+                devices.extend(nodes);
+            }
+        }
+        Self {
+            home: env_path("HOME").and_then(existing),
+            pulse: runtime_dir
+                .as_ref()
+                .is_some_and(|dir| dir.join("pulse/native").exists()),
+            runtime_dir,
+            wayland_display: std::env::var("WAYLAND_DISPLAY").ok().filter(|value| !value.is_empty()),
+            display: std::env::var("DISPLAY").ok().filter(|value| !value.is_empty()),
+            xauthority: env_path("XAUTHORITY").and_then(existing),
+            system_dbus: existing(PathBuf::from("/run/dbus/system_bus_socket")),
+            machine_id: existing(PathBuf::from("/etc/machine-id")),
+            localtime: existing(PathBuf::from("/etc/localtime")),
+            usb: existing(PathBuf::from("/dev/bus/usb")),
+            cups: existing(PathBuf::from("/run/cups/cups.sock")),
+            avahi: existing(PathBuf::from("/run/avahi-daemon/socket")),
+            devices,
+            selinux: Path::new("/sys/fs/selinux").exists(),
+            xdg_current_desktop: std::env::var("XDG_CURRENT_DESKTOP")
+                .ok()
+                .filter(|value| !value.is_empty()),
+            xdg_session_type: std::env::var("XDG_SESSION_TYPE").ok().filter(|value| !value.is_empty()),
+            lang: std::env::var("LANG").ok().filter(|value| !value.is_empty()),
+        }
+    }
+}
+
+fn launch_arguments(profile: &GuestProfile, spec: &LaunchSpec, host: &LaunchHost, name: &str) -> Vec<String> {
+    let mut args: Vec<String> = [
+        "run",
+        "--rm",
+        "--name",
+        name,
+        "--pull=never",
+        "--network=host",
+        "--user",
+        "1000:1000",
+        "--userns=keep-id:uid=1000,gid=1000",
+        "--group-add",
+        "keep-groups",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    if host.selinux {
+        args.push("--security-opt".to_owned());
+        args.push("label=disable".to_owned());
+    }
+    fn push_env(args: &mut Vec<String>, key: &str, value: &str) {
+        args.push("--env".to_owned());
+        args.push(format!("{key}={value}"));
+    }
+    fn push_volume(args: &mut Vec<String>, source: &Path, target: &str, mode: &str) {
+        args.push("--volume".to_owned());
+        args.push(format!("{}:{target}:{mode}", source.display()));
+    }
+    push_env(&mut args, "HOME", "/home/ubuntu");
+    push_env(&mut args, "USER", "ubuntu");
+    push_env(&mut args, "LOGNAME", "ubuntu");
+    if let Some(lang) = &host.lang {
+        push_env(&mut args, "LANG", lang);
+    }
+    if let Some(desktop) = &host.xdg_current_desktop {
+        push_env(&mut args, "XDG_CURRENT_DESKTOP", desktop);
+    }
+    if let Some(session) = &host.xdg_session_type {
+        push_env(&mut args, "XDG_SESSION_TYPE", session);
+    }
+    if let Some(home) = &host.home {
+        push_volume(&mut args, home, "/home/ubuntu", "rw");
+        if home != Path::new("/home/ubuntu") {
+            push_volume(&mut args, home, &home.display().to_string(), "rw");
+        }
+    } else {
+        push_volume(&mut args, &spec.home, "/home/ubuntu", "rw");
+    }
+    if let Some(runtime) = &host.runtime_dir {
+        push_env(&mut args, "XDG_RUNTIME_DIR", "/run/user/1000");
+        push_volume(&mut args, runtime, "/run/user/1000", "rw");
+        push_env(&mut args, "DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/1000/bus");
+        if host.pulse {
+            push_env(&mut args, "PULSE_SERVER", "unix:/run/user/1000/pulse/native");
+        }
+        if let Some(display) = &host.wayland_display {
+            push_env(&mut args, "WAYLAND_DISPLAY", display);
+        }
+    }
+    if let Some(socket) = &host.system_dbus {
+        push_volume(&mut args, socket, &socket.display().to_string(), "rw");
+        push_env(
+            &mut args,
+            "DBUS_SYSTEM_BUS_ADDRESS",
+            &format!("unix:path={}", socket.display()),
+        );
+    }
+    if let Some(path) = &host.machine_id {
+        push_volume(&mut args, path, "/etc/machine-id", "ro");
+    }
+    if let Some(path) = &host.localtime {
+        push_volume(&mut args, path, "/etc/localtime", "ro");
+    }
+    if let Some(path) = &host.usb {
+        push_volume(&mut args, path, &path.display().to_string(), "rw");
+    }
+    if let Some(path) = &host.cups {
+        push_volume(&mut args, path, &path.display().to_string(), "rw");
+        push_env(&mut args, "CUPS_SERVER", &path.display().to_string());
+    }
+    if let Some(path) = &host.avahi {
+        push_volume(&mut args, path, &path.display().to_string(), "rw");
+    }
+    for device in &host.devices {
+        args.push("--device".to_owned());
+        args.push(device.display().to_string());
+    }
+    if host.wayland_display.is_none()
+        && let (Some(display), Some(authority)) = (&host.display, &host.xauthority)
+        && Path::new("/tmp/.X11-unix").exists()
+    {
+        args.push("--ipc=host".to_owned());
+        push_env(&mut args, "DISPLAY", display);
+        push_env(&mut args, "XAUTHORITY", "/tmp/.Xauthority");
+        push_volume(&mut args, Path::new("/tmp/.X11-unix"), "/tmp/.X11-unix", "rw");
+        push_volume(&mut args, authority, "/tmp/.Xauthority", "ro");
+    }
+    for (key, value) in labels_for(profile, &spec.operation_key, &spec.installation_key, "launch") {
+        args.push("--label".to_owned());
+        args.push(format!("{key}={value}"));
+    }
+    args.push(spec.image_id.clone());
+    args.extend(spec.executable.iter().cloned());
+    args
+}
+
 pub fn launch_for(profile: &GuestProfile, spec: &LaunchSpec) -> Result<GuestLaunched, GuestError> {
     if !valid_image_id(&spec.image_id) {
         return Err(GuestError::new("image_identity", "the image id is not a sha256 digest"));
@@ -1183,6 +1392,8 @@ pub fn launch_for(profile: &GuestProfile, spec: &LaunchSpec) -> Result<GuestLaun
     std::fs::set_permissions(&spec.home, std::os::unix::fs::PermissionsExt::from_mode(0o700))
         .map_err(|error| GuestError::new("storage_failed", error.to_string()))?;
     let name = container_name("launch", &spec.operation_key, &spec.installation_key)?;
+    let host = LaunchHost::detect();
+    let arguments = launch_arguments(profile, spec, &host, &name);
     let mut command = std::process::Command::new(Program::Podman.executable());
     command
         .stdin(std::process::Stdio::null())
@@ -1195,56 +1406,8 @@ pub fn launch_for(profile: &GuestProfile, spec: &LaunchSpec) -> Result<GuestLaun
         )
         .env("HOME", std::env::var("HOME").unwrap_or_default())
         .env("XDG_RUNTIME_DIR", std::env::var("XDG_RUNTIME_DIR").unwrap_or_default())
-        .args([
-            "run",
-            "--rm",
-            "--name",
-            &name,
-            "--pull=never",
-            "--network=none",
-            "--user",
-            "1000:1000",
-            "--userns=keep-id:uid=1000,gid=1000",
-            "--security-opt",
-            "no-new-privileges",
-            "--env",
-            "HOME=/home/ubuntu",
-            "--volume",
-            &format!("{}:/home/ubuntu:rw", spec.home.display()),
-        ]);
-    for (key, value) in labels_for(profile, &spec.operation_key, &spec.installation_key, "launch") {
-        command.arg("--label").arg(format!("{key}={value}"));
-    }
-    if let Some(display) = std::env::var_os("WAYLAND_DISPLAY") {
-        let display = display.to_string_lossy();
-        let socket = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").unwrap_or_default()).join(display.as_ref());
-        if socket.exists() {
-            command
-                .arg("--env")
-                .arg(format!("XDG_RUNTIME_DIR=/run/user/{GUEST_UID}"))
-                .arg("--env")
-                .arg(format!("WAYLAND_DISPLAY={display}"))
-                .arg("--volume")
-                .arg(format!("{}:{}:rw", socket.display(), socket.display()));
-        }
-    } else if let (Some(display), Some(authority)) = (std::env::var_os("DISPLAY"), std::env::var_os("XAUTHORITY")) {
-        let socket = PathBuf::from("/tmp/.X11-unix");
-        if socket.exists() {
-            command
-                .arg("--ipc=host")
-                .arg("--env")
-                .arg(format!("DISPLAY={}", display.to_string_lossy()))
-                .arg("--env")
-                .arg("XAUTHORITY=/tmp/.Xauthority")
-                .arg("--volume")
-                .arg(format!("{}:/tmp/.X11-unix:rw", socket.display()))
-                .arg("--volume")
-                .arg(format!("{}:/tmp/.Xauthority:ro", Path::new(&authority).display()));
-        }
-    }
+        .args(&arguments);
     command
-        .arg(&spec.image_id)
-        .args(&spec.executable)
         .spawn()
         .map_err(|error| GuestError::new("launch_failed", error.to_string()))
         .map(|child| GuestLaunched { child, name })
@@ -1303,6 +1466,54 @@ mod tests {
             capability_from("5.8.6", good, false).reason_code,
             Some("gui_unavailable")
         );
+    }
+
+    #[test]
+    fn launch_arguments_integrate_host_desktop() {
+        let host = LaunchHost {
+            home: Some(PathBuf::from("/home/kp")),
+            runtime_dir: Some(PathBuf::from("/run/user/1000")),
+            wayland_display: Some("wayland-0".to_owned()),
+            system_dbus: Some(PathBuf::from("/run/dbus/system_bus_socket")),
+            machine_id: Some(PathBuf::from("/etc/machine-id")),
+            usb: Some(PathBuf::from("/dev/bus/usb")),
+            cups: Some(PathBuf::from("/run/cups/cups.sock")),
+            avahi: Some(PathBuf::from("/run/avahi-daemon/socket")),
+            devices: vec![PathBuf::from("/dev/dri"), PathBuf::from("/dev/snd")],
+            pulse: true,
+            selinux: true,
+            xdg_current_desktop: Some("KDE".to_owned()),
+            xdg_session_type: Some("wayland".to_owned()),
+            lang: Some("en_US.UTF-8".to_owned()),
+            ..LaunchHost::default()
+        };
+        let spec = LaunchSpec {
+            image_id: profile().verified_test_image_digest.clone(),
+            operation_key: "a".repeat(32),
+            installation_key: "b".repeat(32),
+            home: PathBuf::from("/tmp/private-home"),
+            executable: vec!["/usr/bin/desk-clock".to_owned()],
+        };
+        let name = container_name("launch", &spec.operation_key, &spec.installation_key).unwrap();
+        let args = launch_arguments(profile(), &spec, &host, &name);
+        let joined = args.join(" ");
+        assert!(joined.contains("--network=host"));
+        assert!(!joined.contains("--network=none"));
+        assert!(joined.contains("--volume /home/kp:/home/ubuntu:rw"));
+        assert!(joined.contains("--volume /home/kp:/home/kp:rw"));
+        assert!(joined.contains("--volume /run/user/1000:/run/user/1000:rw"));
+        assert!(joined.contains("--env XDG_RUNTIME_DIR=/run/user/1000"));
+        assert!(joined.contains("--env DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus"));
+        assert!(joined.contains("--env DBUS_SYSTEM_BUS_ADDRESS=unix:path=/run/dbus/system_bus_socket"));
+        assert!(joined.contains("--env WAYLAND_DISPLAY=wayland-0"));
+        assert!(joined.contains("--env PULSE_SERVER=unix:/run/user/1000/pulse/native"));
+        assert!(joined.contains("--device /dev/dri"));
+        assert!(joined.contains("--device /dev/snd"));
+        assert!(joined.contains("--volume /run/cups/cups.sock:/run/cups/cups.sock:rw"));
+        assert!(joined.contains("--volume /dev/bus/usb:/dev/bus/usb:rw"));
+        assert!(joined.contains("--security-opt label=disable"));
+        assert!(joined.contains("--label io.aiopac.role=launch"));
+        assert!(args.ends_with(&["/usr/bin/desk-clock".to_owned()]));
     }
 
     #[test]

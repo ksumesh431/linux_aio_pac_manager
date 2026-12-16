@@ -460,9 +460,13 @@ function ActivityShow({ operation }: Props) {
                             <dd className="break-all font-mono text-xs">{operation.dnf.targetRevision}</dd>
                             <dt className="text-[#706f6c] dark:text-[#a1a09a]">Trust</dt>
                             <dd>
-                                {operation.dnf.trust === 'package_signed'
-                                    ? 'Package-signed repository; repository metadata is transport-only'
-                                    : 'Local input (origin not verified)'}
+                                {operation.dnf.mode === 'native'
+                                    ? 'Host DNF5 repositories (system package manager)'
+                                    : operation.dnf.trust === 'official_repository'
+                                      ? 'Official Fedora repositories (pinned package-signing key)'
+                                      : operation.dnf.trust === 'package_signed'
+                                        ? 'Package-signed repository; repository metadata is transport-only'
+                                        : 'Local input (origin not verified)'}
                             </dd>
                             <dt className="text-[#706f6c] dark:text-[#a1a09a]">Requirements</dt>
                             <dd className="break-all font-mono text-xs">
@@ -480,7 +484,9 @@ function ActivityShow({ operation }: Props) {
                             <dd className="break-all font-mono text-xs">{operation.dnf.sourceSha256}</dd>
                             <dt className="text-[#706f6c] dark:text-[#a1a09a]">Runtime</dt>
                             <dd className="break-all font-mono text-xs">
-                                {operation.dnf.runtimeReference} @ {operation.dnf.runtimeDigest.slice(0, 19)}…
+                                {operation.dnf.mode === 'native'
+                                    ? 'Host system (no container)'
+                                    : `${operation.dnf.runtimeReference} @ ${operation.dnf.runtimeDigest.slice(0, 19)}…`}
                             </dd>
                         </dl>
                         {operation.dnf.warnings.length > 0 && (
@@ -588,15 +594,19 @@ function ActivityShow({ operation }: Props) {
                             <dd className="break-all font-mono text-xs">{operation.pacman.targetRevision}</dd>
                             <dt className="text-[#706f6c] dark:text-[#a1a09a]">Snapshot</dt>
                             <dd className="break-all font-mono text-xs">
-                                {operation.pacman.snapshot} · {operation.pacman.snapshotDigest.slice(0, 19)}…
+                                {operation.pacman.mode === 'native'
+                                    ? 'Host system package database'
+                                    : `${operation.pacman.snapshot} · ${operation.pacman.snapshotDigest.slice(0, 19)}…`}
                             </dd>
                             <dt className="text-[#706f6c] dark:text-[#a1a09a]">Trust</dt>
                             <dd>
-                                {operation.pacman.trust === 'official_repository'
-                                    ? 'Official Arch repository with a signed database'
-                                    : operation.pacman.trust === 'custom_signed_repository'
-                                      ? 'Separately signed Arch repository; database signature checked'
-                                      : 'Local input (origin not verified)'}
+                                {operation.pacman.mode === 'native'
+                                    ? 'Host pacman repositories (system package manager)'
+                                    : operation.pacman.trust === 'official_repository'
+                                      ? 'Official Arch repository with a signed database'
+                                      : operation.pacman.trust === 'custom_signed_repository'
+                                        ? 'Separately signed Arch repository; database signature checked'
+                                        : 'Local input (origin not verified)'}
                             </dd>
                             <dt className="text-[#706f6c] dark:text-[#a1a09a]">Requirements</dt>
                             <dd className="break-all font-mono text-xs">
@@ -618,7 +628,9 @@ function ActivityShow({ operation }: Props) {
                             <dd className="break-all font-mono text-xs">{operation.pacman.sourceSha256}</dd>
                             <dt className="text-[#706f6c] dark:text-[#a1a09a]">Runtime</dt>
                             <dd className="break-all font-mono text-xs">
-                                {operation.pacman.runtimeReference} @ {operation.pacman.runtimeDigest.slice(0, 19)}…
+                                {operation.pacman.mode === 'native'
+                                    ? 'Host system (no container)'
+                                    : `${operation.pacman.runtimeReference} @ ${operation.pacman.runtimeDigest.slice(0, 19)}…`}
                             </dd>
                         </dl>
                         {operation.pacman.warnings.length > 0 && (
@@ -814,9 +826,13 @@ function ActivityShow({ operation }: Props) {
                             <dd className="break-all font-mono text-xs">{operation.deb.targetRevision}</dd>
                             <dt className="text-[#706f6c] dark:text-[#a1a09a]">Trust</dt>
                             <dd>
-                                {operation.deb.trust === 'signed_suite'
-                                    ? 'Signed APT suite'
-                                    : 'Local input (origin not verified)'}
+                                {operation.deb.mode === 'native'
+                                    ? 'Host APT repositories (system package manager)'
+                                    : operation.deb.trust === 'official_repository'
+                                      ? 'Official distribution repositories (pinned archive key)'
+                                      : operation.deb.trust === 'signed_suite'
+                                        ? 'Signed APT suite'
+                                        : 'Local input (origin not verified)'}
                             </dd>
                             <dt className="text-[#706f6c] dark:text-[#a1a09a]">Declared dependencies</dt>
                             <dd className="break-all font-mono text-xs">
@@ -834,7 +850,9 @@ function ActivityShow({ operation }: Props) {
                             <dd className="break-all font-mono text-xs">{operation.deb.sourceSha256}</dd>
                             <dt className="text-[#706f6c] dark:text-[#a1a09a]">Runtime</dt>
                             <dd className="break-all font-mono text-xs">
-                                {operation.deb.runtimeReference} @ {operation.deb.runtimeDigest.slice(0, 19)}…
+                                {operation.deb.mode === 'native'
+                                    ? 'Host system (no container)'
+                                    : `${operation.deb.runtimeReference} @ ${operation.deb.runtimeDigest.slice(0, 19)}…`}
                             </dd>
                         </dl>
                         {operation.deb.warnings.length > 0 && (

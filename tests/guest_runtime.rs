@@ -95,7 +95,7 @@ fn an_unavailable_engine_and_wrong_image_are_distinct_failures() {
 }
 
 #[test]
-fn a_launch_mounts_only_the_private_home_and_never_privileged_host_state() {
+fn a_launch_integrates_host_network_home_and_session() {
     let _guard = ENV_LOCK.lock().unwrap();
     let args_file = std::env::temp_dir().join(format!("aio-launch-args-{}", app::services::library::generate_key()));
     let (root, fake) = script(&format!("#!/bin/sh\nprintf '%s\n' \"$@\" > {}\n", args_file.display()));
@@ -112,12 +112,16 @@ fn a_launch_mounts_only_the_private_home_and_never_privileged_host_state() {
     let _ = launched.wait();
     unsafe { std::env::remove_var("AIO_GUEST_PODMAN") };
     let args = std::fs::read_to_string(&args_file).unwrap();
-    assert!(args.contains(&format!("{}:/home/ubuntu:rw", home.display())));
-    assert!(args.contains("--network=none"));
-    assert!(args.contains("no-new-privileges"));
+    assert!(args.contains("--network=host"));
+    assert!(!args.contains("--network=none"));
+    assert!(args.contains("--pull=never"));
     assert!(!args.contains("--privileged"));
-    assert!(!args.contains("/run/user/1000/bus"));
-    assert!(!args.contains(&format!("{}:/home/ubuntu", std::env::var("HOME").unwrap())));
+    if let Ok(home) = std::env::var("HOME") {
+        assert!(args.contains(&format!("{home}:/home/ubuntu:rw")));
+    }
+    if let Ok(runtime) = std::env::var("XDG_RUNTIME_DIR") {
+        assert!(args.contains(&format!("{runtime}:/run/user/1000:rw")));
+    }
     let _ = std::fs::remove_dir_all(root);
     let _ = std::fs::remove_dir_all(home);
     let _ = std::fs::remove_file(args_file);
@@ -237,7 +241,7 @@ fn two_guest_instances_share_the_base_and_clean_up_exactly() {
 }
 
 #[test]
-fn the_launch_record_binds_the_guest_image_and_private_home() {
+fn the_launch_record_binds_the_guest_image_and_host_home() {
     let _guard = ENV_LOCK.lock().unwrap();
     let args_file = std::env::temp_dir().join(format!("aio-guest-launch-{}", app::services::library::generate_key()));
     let image_id = format!("sha256:{}", "1".repeat(64));
@@ -307,10 +311,15 @@ fi
     let _ = launched.wait();
     unsafe { std::env::remove_var("AIO_GUEST_PODMAN") };
     let args = std::fs::read_to_string(&args_file).unwrap();
-    assert!(args.contains(&format!(
-        "{}:/home/ubuntu:rw",
-        paths.user_data.join(&installation).display()
-    )));
+    assert!(args.contains("--network=host"));
+    if let Ok(home) = std::env::var("HOME") {
+        assert!(args.contains(&format!("{home}:/home/ubuntu:rw")));
+    } else {
+        assert!(args.contains(&format!(
+            "{}:/home/ubuntu:rw",
+            paths.user_data.join(&installation).display()
+        )));
+    }
     assert!(args.contains("--pull=never"));
     assert!(!args.contains("--privileged"));
     let _ = std::fs::remove_dir_all(root);

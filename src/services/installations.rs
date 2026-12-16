@@ -436,6 +436,8 @@ pub struct DebInstallPlan {
     pub installation_key: String,
     pub operation_key: String,
     pub intake_key: String,
+    #[serde(default)]
+    pub mode: String,
     pub provider: String,
     pub profile: String,
     pub target_id: String,
@@ -475,6 +477,7 @@ struct DebSourceConfig {
     public_key: String,
     source_key: String,
     source_revision: i64,
+    official: bool,
 }
 
 async fn deb_source(intent: &Intent) -> Result<Option<DebSourceConfig>, PlanFailure> {
@@ -548,7 +551,35 @@ async fn deb_source(intent: &Intent) -> Result<Option<DebSourceConfig>, PlanFail
             .to_owned(),
         source_key: source.public_key,
         source_revision: source.revision,
+        official: false,
     }))
+}
+
+async fn deb_plan_source(
+    intent: &Intent,
+    profile: &crate::services::packages::guest::GuestProfile,
+) -> Result<Option<DebSourceConfig>, PlanFailure> {
+    if let Some(source) = deb_source(intent).await? {
+        return Ok(Some(source));
+    }
+    if intent.source_key.is_none()
+        && intent.offer_key.is_none()
+        && let Some(normalized) = crate::services::packages::official::apt_source(profile)
+    {
+        return Ok(Some(DebSourceConfig {
+            profile: normalized.profile,
+            base_url: normalized.base_url,
+            suite: normalized.suite,
+            components: normalized.components,
+            architectures: normalized.architectures,
+            key_id: normalized.key_id,
+            public_key: normalized.public_key,
+            source_key: String::new(),
+            source_revision: 0,
+            official: true,
+        }));
+    }
+    Ok(None)
 }
 
 fn prepare_deb_mounts(
@@ -664,15 +695,20 @@ async fn deb_candidates(
             apt::profile_for(&source.profile)
                 .ok_or_else(|| PlanFailure::new("unsupported_source", "the source profile is not pinned"))?,
         ],
+        None if intent.source_key.is_none() && intent.offer_key.is_none() => vec![
+            apt::profile_for("ubuntu")
+                .ok_or_else(|| PlanFailure::new("unsupported_source", "the Ubuntu profile is not pinned"))?,
+        ],
         None => apt::profiles().to_vec(),
     };
     let intake_key = intent
         .intake_key
         .as_deref()
         .ok_or_else(|| PlanFailure::new("invalid_request", "the staged Debian package is missing"))?;
-    let (_, mounts) = prepare_deb_mounts(paths, intake_key, source.as_ref())?;
     let mut candidates = Vec::new();
     for profile in profiles {
+        let plan_source = deb_plan_source(intent, profile).await?;
+        let (_, mounts) = prepare_deb_mounts(paths, intake_key, plan_source.as_ref())?;
         let suite = source
             .as_ref()
             .map(|source| source.suite.clone())
@@ -707,7 +743,7 @@ async fn deb_candidates(
             candidates.push(candidate);
             continue;
         }
-        let runtime = match guest::inspect_image(&profile.test_image_reference).await {
+        let runtime = match guest::ensure_runtime_image(profile).await {
             Ok(runtime) => runtime,
             Err(error) => {
                 candidate.reason = Some(error.code.to_owned());
@@ -715,11 +751,7 @@ async fn deb_candidates(
                 continue;
             }
         };
-        if runtime.id != profile.verified_test_image_digest {
-            candidate.reason = Some("runtime_changed".to_owned());
-            candidates.push(candidate);
-            continue;
-        }
+        candidate.runtime_reference = runtime.reference.clone();
         candidate.runtime_digest = runtime.id.clone();
         let simulated = apt::simulate_staged(&apt::AptSimulationRequest {
             profile,
@@ -728,8 +760,8 @@ async fn deb_candidates(
             installation_key: intent.installation_key.as_deref().unwrap_or("target-probe"),
             mounts: &mounts,
             artifact_path: "/home/ubuntu/aio/payload.deb",
-            update_sources: source.is_some(),
-            host_network: source.is_some(),
+            update_sources: plan_source.is_some(),
+            host_network: plan_source.is_some(),
         })
         .await;
         match simulated {
@@ -780,6 +812,86 @@ pub async fn plan_deb_install(
     let payload = apt::inspect_payload(&staged).map_err(|error| PlanFailure::new(error.code, error.message))?;
     let (entry_id, executable, display_name) = deb_entry(&package.package, &payload)
         .ok_or_else(|| PlanFailure::new("no_entrypoint", "the package has no desktop entry or executable entry"))?;
+    if intent.source_key.is_none()
+        && intent.offer_key.is_none()
+        && let Some(manager) = crate::services::packages::host::detect()
+        && matches!(manager, crate::services::packages::host::HostManager::Apt { .. })
+        && manager.accepts_arch(&package.architecture)
+    {
+        let payload_path = paths.staging_root(&intake_key).join("payload.deb");
+        if !payload_path.exists() {
+            fs::copy(&staged, &payload_path).map_err(|error| PlanFailure::new("storage", error.to_string()))?;
+        }
+        let scratch = paths.staging_root(&intake_key).join("native");
+        fs::create_dir_all(&scratch).map_err(|error| PlanFailure::new("storage", error.to_string()))?;
+        let native = crate::services::packages::host::resolve(
+            &manager,
+            &payload_path,
+            &package.package,
+            &package.version,
+            &package.architecture,
+            &scratch,
+        )
+        .await
+        .map_err(|error| PlanFailure::new(error.code, error.message))?;
+        let mut warnings = native.warnings.clone();
+        warnings.push(
+            "This installs into the host system with the host APT package manager; administrator authorization is required."
+                .to_owned(),
+        );
+        warnings
+            .push("Removing it later removes only this package; dependencies installed for it may remain.".to_owned());
+        let target_id = manager.target_id();
+        let source_label = intent
+            .source_name
+            .clone()
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| "Local Debian package".to_owned());
+        return Ok(DebPlanOutcome::Ready(Box::new(DebInstallPlan {
+            installation_key,
+            operation_key: operation_key.to_owned(),
+            intake_key,
+            mode: "native".to_owned(),
+            provider: crate::services::packages::host::PROVIDER_NATIVE.to_owned(),
+            profile: manager.profile(),
+            target_id: target_id.clone(),
+            target_revision: "host".to_owned(),
+            native_id: package.package.clone(),
+            version: package.version.clone(),
+            arch: package.architecture.clone(),
+            channel: target_id.clone(),
+            display_name,
+            source_label,
+            source_sha256: package.sha256.clone(),
+            source_size: package.size,
+            trust: "host_repository".to_owned(),
+            source_key: None,
+            source_revision: None,
+            offer_key: None,
+            declared_dependencies: package
+                .pre_depends
+                .iter()
+                .chain(package.depends.iter())
+                .cloned()
+                .collect(),
+            resolved: native.resolved,
+            installed_bytes: native.installed_bytes,
+            entry_id,
+            executable,
+            runtime_reference: manager.runtime_reference(),
+            runtime_digest: "host".to_owned(),
+            location_label: format!("Host APT package · {}", package.package),
+            effects: vec![
+                format!(
+                    "Install {} {} with the host APT package manager",
+                    package.package, package.version
+                ),
+                "Resolve dependencies from the host's configured repositories".to_owned(),
+                "Verify the installed version with dpkg-query before publishing".to_owned(),
+            ],
+            warnings,
+        })));
+    }
     let candidates = deb_candidates(paths, intent, operation_key, &package).await?;
     let viable: Vec<DebTargetChoice> = candidates.iter().filter(|item| item.viable).cloned().collect();
     if viable.is_empty() {
@@ -839,14 +951,21 @@ pub async fn plan_deb_install(
     };
     let profile = guest::profile_by_id(&selected.profile)
         .ok_or_else(|| PlanFailure::new("profile_changed", "the chosen guest profile is no longer pinned"))?;
-    let source = deb_source(intent).await?;
-    let source_label = intent
-        .source_name
-        .clone()
-        .filter(|name| !name.trim().is_empty())
-        .or_else(|| source.as_ref().map(|source| source.base_url.clone()))
-        .unwrap_or_else(|| "Local Debian package".to_owned());
-    let trust = if source.is_some() {
+    let source = deb_plan_source(intent, profile).await?;
+    let official = source.as_ref().is_some_and(|source| source.official);
+    let source_label = if official {
+        format!("Official {} repositories", profile.family)
+    } else {
+        intent
+            .source_name
+            .clone()
+            .filter(|name| !name.trim().is_empty())
+            .or_else(|| source.as_ref().map(|source| source.base_url.clone()))
+            .unwrap_or_else(|| "Local Debian package".to_owned())
+    };
+    let trust = if official {
+        "official_repository"
+    } else if source.is_some() {
         apt::TRUST_SIGNED_SUITE
     } else {
         apt::TRUST_LOCAL
@@ -876,6 +995,7 @@ pub async fn plan_deb_install(
         installation_key,
         operation_key: operation_key.to_owned(),
         intake_key,
+        mode: "guest".to_owned(),
         provider: guest::PROVIDER.to_owned(),
         profile: profile.id.clone(),
         target_id: selected.id.clone(),
@@ -889,8 +1009,16 @@ pub async fn plan_deb_install(
         source_sha256: package.sha256.clone(),
         source_size: package.size,
         trust: trust.to_owned(),
-        source_key: source.as_ref().map(|source| source.source_key.clone()),
-        source_revision: source.as_ref().map(|source| source.source_revision),
+        source_key: if official {
+            None
+        } else {
+            source.as_ref().map(|source| source.source_key.clone())
+        },
+        source_revision: if official {
+            None
+        } else {
+            source.as_ref().map(|source| source.source_revision)
+        },
         offer_key: intent.offer_key.clone(),
         declared_dependencies: package
             .pre_depends
@@ -920,6 +1048,8 @@ pub struct RpmInstallPlan {
     pub installation_key: String,
     pub operation_key: String,
     pub intake_key: String,
+    #[serde(default)]
+    pub mode: String,
     pub provider: String,
     pub profile: String,
     pub target_id: String,
@@ -956,6 +1086,8 @@ pub struct PacmanInstallPlan {
     pub installation_key: String,
     pub operation_key: String,
     pub intake_key: String,
+    #[serde(default)]
+    pub mode: String,
     pub provider: String,
     pub profile: String,
     pub target_id: String,
@@ -1313,6 +1445,132 @@ pub async fn plan_pacman_install(
             "the staged package digest changed",
         ));
     }
+    if intent.source_key.is_none()
+        && intent.offer_key.is_none()
+        && let Some(manager) = crate::services::packages::host::detect()
+        && matches!(manager, crate::services::packages::host::HostManager::Pacman)
+        && manager.accepts_arch(&package.arch)
+    {
+        let (entry_id, executable, display_name) = package
+            .desktop_entry
+            .clone()
+            .zip(package.entry_command.clone())
+            .map(|(entry, command)| {
+                let executable = if command[0].starts_with('/') {
+                    command[0].clone()
+                } else {
+                    package
+                        .files
+                        .iter()
+                        .find(|path| path.ends_with(&format!("/{}", command[0])))
+                        .cloned()
+                        .unwrap_or_else(|| format!("/usr/bin/{}", command[0]))
+                };
+                let mut command = command;
+                command[0] = executable.clone();
+                (
+                    entry,
+                    command,
+                    package.display_name.clone().unwrap_or_else(|| package.name.clone()),
+                )
+            })
+            .or_else(|| {
+                package
+                    .files
+                    .iter()
+                    .find(|path| *path == &format!("/usr/bin/{}", package.name))
+                    .map(|path| (path.clone(), vec![path.clone()], package.name.clone()))
+            })
+            .ok_or_else(|| PlanFailure::new("no_entrypoint", "the package has no desktop entry or executable entry"))?;
+        let payload_path = paths.staging_root(&intake_key).join("payload.pkg.tar.zst");
+        if !payload_path.exists() {
+            fs::copy(&staged, &payload_path).map_err(|error| PlanFailure::new("storage", error.to_string()))?;
+        }
+        let scratch = paths.staging_root(&intake_key).join("native");
+        fs::create_dir_all(&scratch).map_err(|error| PlanFailure::new("storage", error.to_string()))?;
+        let native = crate::services::packages::host::resolve(
+            &manager,
+            &payload_path,
+            &package.name,
+            &package.full_version(),
+            &package.arch,
+            &scratch,
+        )
+        .await
+        .map_err(|error| PlanFailure::new(error.code, error.message))?;
+        let resolved: Vec<pacman::PacmanTarget> = native
+            .resolved
+            .iter()
+            .filter_map(|item| {
+                let (name, version) = item.split_once(' ')?;
+                Some(pacman::PacmanTarget {
+                    name: name.to_owned(),
+                    version: version.to_owned(),
+                    filename: format!("{name}-{version}"),
+                    repo: "host".to_owned(),
+                })
+            })
+            .collect();
+        let mut warnings = native.warnings.clone();
+        warnings.push(
+            "This installs into the host system with the host pacman package manager; administrator authorization is required."
+                .to_owned(),
+        );
+        warnings
+            .push("Removing it later removes only this package; dependencies installed for it may remain.".to_owned());
+        let target_id = manager.target_id();
+        let source_label = intent
+            .source_name
+            .clone()
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| "Local Arch package".to_owned());
+        return Ok(PacmanInstallPlan {
+            installation_key,
+            operation_key: operation_key.to_owned(),
+            intake_key,
+            mode: "native".to_owned(),
+            provider: crate::services::packages::host::PROVIDER_NATIVE.to_owned(),
+            profile: manager.profile(),
+            target_id: target_id.clone(),
+            target_revision: "host".to_owned(),
+            native_id: package.name.clone(),
+            version: package.full_version(),
+            arch: package.arch.clone(),
+            package_name: package.package_name(),
+            channel: target_id.clone(),
+            display_name,
+            source_label,
+            source_sha256: package.sha256.clone(),
+            source_size: package.compressed_size,
+            trust: "host_repository".to_owned(),
+            metadata_trust: "host_repository".to_owned(),
+            source_key: None,
+            source_revision: None,
+            offer_key: None,
+            offer_generation: None,
+            declared_dependencies: package.depends.clone(),
+            resolved,
+            installed_bytes: package.installed_size,
+            entry_id,
+            executable,
+            runtime_reference: manager.runtime_reference(),
+            runtime_digest: "host".to_owned(),
+            location_label: format!("Host pacman package · {}", package.name),
+            snapshot: "host".to_owned(),
+            snapshot_digest: String::new(),
+            recipe: None,
+            effects: vec![
+                format!(
+                    "Install {} {} with the host pacman package manager",
+                    package.name,
+                    package.full_version()
+                ),
+                "Resolve dependencies from the host's configured repositories".to_owned(),
+                "Verify the installed version with pacman before publishing".to_owned(),
+            ],
+            warnings,
+        });
+    }
     let profile = guest::arch_profile();
     if !package.compatible_with(&profile.guest_arch) {
         return Err(PlanFailure::new(
@@ -1488,6 +1746,7 @@ pub async fn plan_pacman_install(
         installation_key,
         operation_key: operation_key.to_owned(),
         intake_key,
+        mode: "guest".to_owned(),
         provider: guest::PROVIDER.to_owned(),
         profile: profile.id.clone(),
         target_id: target_id.clone(),
@@ -3815,6 +4074,9 @@ pub async fn observe_apk_install(plan: &ApkInstallPlan) -> Observation {
 }
 
 pub async fn apply_pacman_install(paths: &DesktopPaths, plan: &PacmanInstallPlan) -> Result<(), Failure> {
+    if plan.mode == "native" {
+        return apply_native_pacman_install(paths, plan).await;
+    }
     use crate::services::packages::{guest, pacman};
     let profile = guest::profile_by_id(&plan.profile).ok_or_else(|| Failure::Known("profile_changed".to_owned()))?;
     if plan.runtime_digest != profile.verified_test_image_digest {
@@ -3970,6 +4232,33 @@ pub async fn apply_pacman_install(paths: &DesktopPaths, plan: &PacmanInstallPlan
     Ok(())
 }
 
+async fn apply_native_pacman_install(paths: &DesktopPaths, plan: &PacmanInstallPlan) -> Result<(), Failure> {
+    use crate::services::packages::host;
+    let manager = host::detect().ok_or_else(|| Failure::Known("host_manager_changed".to_owned()))?;
+    if !matches!(manager, host::HostManager::Pacman) || plan.profile != manager.profile() {
+        return Err(Failure::Known("host_manager_changed".to_owned()));
+    }
+    let payload = prepare_native_payload(paths, &plan.intake_key, "payload.pkg.tar.zst")?;
+    apply_native_install(
+        paths,
+        &plan.installation_key,
+        &plan.operation_key,
+        &plan.profile,
+        &manager,
+        &plan.native_id,
+        &plan.version,
+        &plan.arch,
+        &plan.channel,
+        &plan.display_name,
+        &plan.source_label,
+        &plan.source_sha256,
+        &plan.entry_id,
+        &plan.executable,
+        &payload,
+    )
+    .await
+}
+
 async fn publish_pacman_install(
     paths: &DesktopPaths,
     plan: &PacmanInstallPlan,
@@ -4061,6 +4350,7 @@ struct RpmSourceConfig {
     key_path: String,
     source_key: String,
     source_revision: i64,
+    official: bool,
 }
 
 async fn rpm_source(intent: &Intent) -> Result<Option<RpmSourceConfig>, PlanFailure> {
@@ -4168,7 +4458,39 @@ async fn rpm_source(intent: &Intent) -> Result<Option<RpmSourceConfig>, PlanFail
         key_path: normalized.key_path,
         source_key: source.public_key,
         source_revision: source.revision,
+        official: false,
     }))
+}
+
+async fn rpm_plan_source(intent: &Intent) -> Result<Option<RpmSourceConfig>, PlanFailure> {
+    if let Some(source) = rpm_source(intent).await? {
+        return Ok(Some(source));
+    }
+    if intent.source_key.is_none()
+        && intent.offer_key.is_none()
+        && let Some(normalized) = crate::services::packages::official::dnf_source()
+    {
+        return Ok(Some(RpmSourceConfig {
+            profile: normalized.profile,
+            base_url: normalized.base_url,
+            release: normalized.release,
+            repo_id: normalized.repo_id,
+            architectures: normalized.architectures,
+            key_id: normalized.key_id,
+            public_key: normalized.public_key,
+            repo_file: normalized.repo_file,
+            fingerprint: normalized.fingerprint,
+            endpoint_key: normalized.endpoint_key,
+            cache_key: normalized.cache_key,
+            config_json: normalized.config_json,
+            verification_json: normalized.verification_json,
+            key_path: normalized.key_path,
+            source_key: String::new(),
+            source_revision: 0,
+            official: true,
+        }));
+    }
+    Ok(None)
 }
 
 fn prepare_rpm_mounts(
@@ -4252,6 +4574,115 @@ pub async fn plan_rpm_install(
             "the staged package digest changed",
         ));
     }
+    if intent.source_key.is_none()
+        && intent.offer_key.is_none()
+        && let Some(manager) = crate::services::packages::host::detect()
+        && matches!(manager, crate::services::packages::host::HostManager::Dnf5 { .. })
+        && manager.accepts_arch(&package.arch)
+    {
+        let (entry_id, executable, display_name) = package
+            .desktop_entry
+            .clone()
+            .zip(package.entry_command.clone())
+            .map(|(entry, command)| {
+                let executable = if command[0].starts_with('/') {
+                    command[0].clone()
+                } else {
+                    package
+                        .files
+                        .iter()
+                        .find(|path| path.ends_with(&format!("/{}", command[0])))
+                        .cloned()
+                        .unwrap_or_else(|| format!("/usr/bin/{}", command[0]))
+                };
+                let mut command = command;
+                command[0] = executable.clone();
+                (
+                    entry,
+                    command,
+                    package.display_name.clone().unwrap_or_else(|| package.name.clone()),
+                )
+            })
+            .or_else(|| {
+                package
+                    .files
+                    .iter()
+                    .find(|path| *path == &format!("/usr/bin/{}", package.name))
+                    .map(|path| (path.clone(), vec![path.clone()], package.name.clone()))
+            })
+            .ok_or_else(|| PlanFailure::new("no_entrypoint", "the package has no desktop entry or executable entry"))?;
+        let payload_path = paths.staging_root(&intake_key).join("payload.rpm");
+        if !payload_path.exists() {
+            fs::copy(&staged, &payload_path).map_err(|error| PlanFailure::new("storage", error.to_string()))?;
+        }
+        let scratch = paths.staging_root(&intake_key).join("native");
+        fs::create_dir_all(&scratch).map_err(|error| PlanFailure::new("storage", error.to_string()))?;
+        let native = crate::services::packages::host::resolve(
+            &manager,
+            &payload_path,
+            &package.name,
+            &package.full_version(),
+            &package.arch,
+            &scratch,
+        )
+        .await
+        .map_err(|error| PlanFailure::new(error.code, error.message))?;
+        let mut warnings = native.warnings.clone();
+        warnings.push(
+            "This installs into the host system with the host DNF5 package manager; administrator authorization is required."
+                .to_owned(),
+        );
+        warnings
+            .push("Removing it later removes only this package; dependencies installed for it may remain.".to_owned());
+        let target_id = manager.target_id();
+        let source_label = intent
+            .source_name
+            .clone()
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| "Local RPM package".to_owned());
+        return Ok(RpmInstallPlan {
+            installation_key,
+            operation_key: operation_key.to_owned(),
+            intake_key,
+            mode: "native".to_owned(),
+            provider: crate::services::packages::host::PROVIDER_NATIVE.to_owned(),
+            profile: manager.profile(),
+            target_id: target_id.clone(),
+            target_revision: "host".to_owned(),
+            native_id: package.name.clone(),
+            version: package.full_version(),
+            arch: package.arch.clone(),
+            nevra: package.nevra(),
+            channel: target_id.clone(),
+            display_name,
+            source_label,
+            source_sha256: package.sha256.clone(),
+            source_size: package.size,
+            trust: "host_repository".to_owned(),
+            source_key: None,
+            source_revision: None,
+            offer_key: None,
+            offer_generation: None,
+            declared_dependencies: package.requires.clone(),
+            resolved: native.resolved,
+            installed_bytes: native.installed_bytes,
+            entry_id,
+            executable,
+            runtime_reference: manager.runtime_reference(),
+            runtime_digest: "host".to_owned(),
+            location_label: format!("Host DNF5 package · {}", package.name),
+            effects: vec![
+                format!(
+                    "Install {} {} with the host DNF5 package manager",
+                    package.name,
+                    package.full_version()
+                ),
+                "Resolve dependencies from the host's configured repositories".to_owned(),
+                "Verify the installed NEVRA with rpm before publishing".to_owned(),
+            ],
+            warnings,
+        });
+    }
     let profile = guest::fedora_profile();
     if !package.compatible_with(&profile.guest_arch) {
         return Err(PlanFailure::new(
@@ -4259,18 +4690,13 @@ pub async fn plan_rpm_install(
             "this package architecture does not fit the Fedora target",
         ));
     }
-    let runtime = guest::inspect_image(&profile.test_image_reference)
+    let runtime = guest::ensure_runtime_image(profile)
         .await
         .map_err(|error| PlanFailure::new(error.code, error.message))?;
-    if runtime.id != profile.verified_test_image_digest {
-        return Err(PlanFailure::new(
-            "runtime_changed",
-            "the pinned Fedora runtime image does not match the profile",
-        ));
-    }
-    let source = rpm_source(intent).await?;
+    let source = rpm_plan_source(intent).await?;
+    let official = source.as_ref().is_some_and(|source| source.official);
     let (_, mounts) = prepare_rpm_mounts(paths, &intake_key, source.as_ref())?;
-    let local_path = if source.is_none() {
+    let local_path = if source.is_none() || official {
         Some("/home/ubuntu/aio/payload.rpm")
     } else {
         None
@@ -4304,6 +4730,7 @@ pub async fn plan_rpm_install(
         source: normalized.as_ref(),
         local_path,
         nevra: &nevra,
+        verify_local: !official,
     })
     .await
     .map_err(|error| PlanFailure::new(error.code, error.message))?;
@@ -4355,13 +4782,19 @@ pub async fn plan_rpm_install(
                 .map(|path| (path.clone(), vec![path.clone()], package.name.clone()))
         })
         .ok_or_else(|| PlanFailure::new("no_entrypoint", "the package has no desktop entry or executable entry"))?;
-    let source_label = intent
-        .source_name
-        .clone()
-        .filter(|name| !name.trim().is_empty())
-        .or_else(|| source.as_ref().map(|source| source.base_url.clone()))
-        .unwrap_or_else(|| "Local RPM package".to_owned());
-    let trust = if source.is_some() {
+    let source_label = if official {
+        "Official Fedora repositories".to_owned()
+    } else {
+        intent
+            .source_name
+            .clone()
+            .filter(|name| !name.trim().is_empty())
+            .or_else(|| source.as_ref().map(|source| source.base_url.clone()))
+            .unwrap_or_else(|| "Local RPM package".to_owned())
+    };
+    let trust = if official {
+        "official_repository"
+    } else if source.is_some() {
         dnf::TRUST_PACKAGE_SIGNED
     } else {
         dnf::TRUST_LOCAL
@@ -4371,6 +4804,7 @@ pub async fn plan_rpm_install(
         installation_key,
         operation_key: operation_key.to_owned(),
         intake_key,
+        mode: "guest".to_owned(),
         provider: guest::PROVIDER.to_owned(),
         profile: profile.id.clone(),
         target_id: target_id.clone(),
@@ -4385,8 +4819,16 @@ pub async fn plan_rpm_install(
         source_sha256: package.sha256.clone(),
         source_size: package.size,
         trust: trust.to_owned(),
-        source_key: source.as_ref().map(|source| source.source_key.clone()),
-        source_revision: source.as_ref().map(|source| source.source_revision),
+        source_key: if official {
+            None
+        } else {
+            source.as_ref().map(|source| source.source_key.clone())
+        },
+        source_revision: if official {
+            None
+        } else {
+            source.as_ref().map(|source| source.source_revision)
+        },
         offer_key: intent.offer_key.clone(),
         offer_generation: intent.generation.clone(),
         declared_dependencies: package.requires.clone(),
@@ -4394,7 +4836,7 @@ pub async fn plan_rpm_install(
         installed_bytes: package.installed_size.unwrap_or(0) * 1024,
         entry_id,
         executable,
-        runtime_reference: profile.test_image_reference.clone(),
+        runtime_reference: runtime.reference.clone(),
         runtime_digest: runtime.id,
         location_label: format!("guest image · {target_id}"),
         effects: vec![
@@ -4408,8 +4850,11 @@ pub async fn plan_rpm_install(
 
 pub async fn apply_rpm_install(paths: &DesktopPaths, plan: &RpmInstallPlan) -> Result<(), Failure> {
     use crate::services::packages::{dnf, guest};
+    if plan.mode == "native" {
+        return apply_native_rpm_install(paths, plan).await;
+    }
     let profile = guest::profile_by_id(&plan.profile).ok_or_else(|| Failure::Known("profile_changed".to_owned()))?;
-    if plan.runtime_digest != profile.verified_test_image_digest {
+    if !guest::runtime_image_matches(profile, &plan.runtime_digest).await {
         return Err(Failure::Known("runtime_changed".to_owned()));
     }
     if Installation::query()
@@ -4421,13 +4866,15 @@ pub async fn apply_rpm_install(paths: &DesktopPaths, plan: &RpmInstallPlan) -> R
     {
         return Err(Failure::Known("already_installed".to_owned()));
     }
-    let source = rpm_source(&Intent {
+    let source = rpm_plan_source(&Intent {
         source_key: plan.source_key.clone(),
         source_revision: plan.source_revision,
+        offer_key: plan.offer_key.clone(),
         ..Intent::default()
     })
     .await
     .map_err(|error| Failure::Known(error.code.to_owned()))?;
+    let official = source.as_ref().is_some_and(|source| source.official);
     if let (Some(source_key), Some(generation)) = (&plan.source_key, &plan.offer_generation) {
         let current = crate::models::Source::query()
             .filter(crate::models::Source::public_key.eq(source_key))
@@ -4520,6 +4967,7 @@ pub async fn apply_rpm_install(paths: &DesktopPaths, plan: &RpmInstallPlan) -> R
         source: normalized.as_ref(),
         local_path: Some("/home/ubuntu/aio/payload.rpm"),
         nevras: &nevras,
+        verify_local: !official,
     })
     .await;
     let image = match installed {
@@ -4548,6 +4996,33 @@ pub async fn apply_rpm_install(paths: &DesktopPaths, plan: &RpmInstallPlan) -> R
     }
     publish_rpm_install(paths, plan, profile, &image.id).await?;
     Ok(())
+}
+
+async fn apply_native_rpm_install(paths: &DesktopPaths, plan: &RpmInstallPlan) -> Result<(), Failure> {
+    use crate::services::packages::host;
+    let manager = host::detect().ok_or_else(|| Failure::Known("host_manager_changed".to_owned()))?;
+    if !matches!(manager, host::HostManager::Dnf5 { .. }) || plan.profile != manager.profile() {
+        return Err(Failure::Known("host_manager_changed".to_owned()));
+    }
+    let payload = prepare_native_payload(paths, &plan.intake_key, "payload.rpm")?;
+    apply_native_install(
+        paths,
+        &plan.installation_key,
+        &plan.operation_key,
+        &plan.profile,
+        &manager,
+        &plan.native_id,
+        &plan.version,
+        &plan.arch,
+        &plan.channel,
+        &plan.display_name,
+        &plan.source_label,
+        &plan.source_sha256,
+        &plan.entry_id,
+        &plan.executable,
+        &payload,
+    )
+    .await
 }
 
 async fn publish_rpm_install(
@@ -4614,8 +5089,11 @@ async fn publish_rpm_install(
 
 pub async fn apply_deb_install(paths: &DesktopPaths, plan: &DebInstallPlan) -> Result<(), Failure> {
     use crate::services::packages::{apt, guest};
+    if plan.mode == "native" {
+        return apply_native_deb_install(paths, plan).await;
+    }
     let profile = guest::profile_by_id(&plan.profile).ok_or_else(|| Failure::Known("profile_changed".to_owned()))?;
-    if plan.runtime_digest != profile.verified_test_image_digest {
+    if !guest::runtime_image_matches(profile, &plan.runtime_digest).await {
         return Err(Failure::Known("runtime_changed".to_owned()));
     }
     if Installation::query()
@@ -4627,13 +5105,26 @@ pub async fn apply_deb_install(paths: &DesktopPaths, plan: &DebInstallPlan) -> R
     {
         return Err(Failure::Known("already_installed".to_owned()));
     }
-    let source = deb_source(&Intent {
-        source_key: plan.source_key.clone(),
-        source_revision: plan.source_revision,
-        ..Intent::default()
-    })
-    .await
-    .map_err(|error| Failure::Known(error.code.to_owned()))?;
+    let source = if plan.trust == "official_repository" {
+        deb_plan_source(
+            &Intent {
+                source_key: None,
+                offer_key: None,
+                ..Intent::default()
+            },
+            profile,
+        )
+        .await
+        .map_err(|error| Failure::Known(error.code.to_owned()))?
+    } else {
+        deb_source(&Intent {
+            source_key: plan.source_key.clone(),
+            source_revision: plan.source_revision,
+            ..Intent::default()
+        })
+        .await
+        .map_err(|error| Failure::Known(error.code.to_owned()))?
+    };
     let (_, mounts) = prepare_deb_mounts(paths, &plan.intake_key, source.as_ref())
         .map_err(|error| Failure::Known(error.code.to_owned()))?;
     let origin_json = serde_json::json!({
@@ -4719,6 +5210,225 @@ pub async fn apply_deb_install(paths: &DesktopPaths, plan: &DebInstallPlan) -> R
     Ok(())
 }
 
+fn prepare_native_payload(
+    paths: &DesktopPaths,
+    intake_key: &str,
+    filename: &str,
+) -> Result<std::path::PathBuf, Failure> {
+    use std::os::unix::fs::PermissionsExt;
+    let root = paths.staging_root(intake_key);
+    let staged = root.join("input");
+    verify_staged_file(&staged).map_err(|error| Failure::Known(error.code.to_owned()))?;
+    let payload = root.join(filename);
+    if !payload.exists() {
+        fs::copy(&staged, &payload).map_err(|error| Failure::Known(format!("storage:{error}")))?;
+    }
+    fs::set_permissions(&payload, fs::Permissions::from_mode(0o600))
+        .map_err(|error| Failure::Known(format!("storage:{error}")))?;
+    Ok(payload)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn apply_native_install(
+    paths: &DesktopPaths,
+    installation_key: &str,
+    operation_key: &str,
+    profile: &str,
+    manager: &crate::services::packages::host::HostManager,
+    native_id: &str,
+    version: &str,
+    arch: &str,
+    channel: &str,
+    display_name: &str,
+    source_label: &str,
+    source_sha256: &str,
+    entry_id: &str,
+    executable: &[String],
+    payload: &std::path::Path,
+) -> Result<(), Failure> {
+    use crate::services::packages::host;
+    if Installation::query()
+        .filter(Installation::public_key.eq(installation_key))
+        .first()
+        .await
+        .map_err(|error| Failure::Known(format!("database:{error}")))?
+        .is_some()
+    {
+        return Err(Failure::Known("already_installed".to_owned()));
+    }
+    let origin_json = serde_json::json!({
+        "kind": "file",
+        "label": source_label,
+        "target": channel,
+        "trust": "host_repository",
+    })
+    .to_string();
+    create!(Installation {
+        public_key: installation_key.to_owned(),
+        ownership_key: sha256_hex(format!("ownership\0native\0{native_id}\0{arch}\0{version}")),
+        app_key: sha256_hex(format!("app\0native\0{native_id}\0{arch}\0{version}")),
+        provider: host::PROVIDER_NATIVE.to_owned(),
+        profile: profile.to_owned(),
+        native_id: native_id.to_owned(),
+        version: version.to_owned(),
+        arch: arch.to_owned(),
+        channel: channel.to_owned(),
+        display_name: display_name.to_owned(),
+        state: "pending".to_owned(),
+        revision: 1,
+        source_key: None,
+        source_revision: None,
+        origin_json,
+        artifact_pin: source_sha256.to_owned(),
+        created_by_operation_key: operation_key.to_owned(),
+        locator_json: None,
+        receipt_json: None,
+        receipt_digest: None,
+        installed_at: None,
+        removed_at: None,
+        last_observed_at: None,
+        problem_code: None,
+    })
+    .await
+    .map_err(|error| {
+        if laravel::db::is_unique_violation(&error) {
+            Failure::Known("already_installed".to_owned())
+        } else {
+            Failure::Known(format!("database:{error}"))
+        }
+    })?;
+    if let Err(error) = host::install(manager, payload, native_id, version).await {
+        close_reservation(installation_key).await;
+        return Err(Failure::Known(error.code.to_owned()));
+    }
+    let observed = match host::query(manager, native_id).await {
+        Ok(Some(observed)) => observed,
+        Ok(None) => {
+            return Err(Failure::Known("identity_changed".to_owned()));
+        }
+        Err(error) => {
+            return Err(Failure::Known(error.code.to_owned()));
+        }
+    };
+    if observed.version != version || observed.arch != arch {
+        return Err(Failure::Known("identity_changed".to_owned()));
+    }
+    publish_native_install(
+        paths,
+        installation_key,
+        operation_key,
+        profile,
+        manager.id(),
+        native_id,
+        version,
+        arch,
+        channel,
+        source_label,
+        source_sha256,
+        entry_id,
+        executable,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn publish_native_install(
+    paths: &DesktopPaths,
+    installation_key: &str,
+    operation_key: &str,
+    profile: &str,
+    manager_id: &str,
+    native_id: &str,
+    version: &str,
+    arch: &str,
+    channel: &str,
+    source_label: &str,
+    source_sha256: &str,
+    entry_id: &str,
+    executable: &[String],
+) -> Result<(), Failure> {
+    let receipt = Receipt {
+        receipt_version: 1,
+        installation_key: installation_key.to_owned(),
+        operation_key: operation_key.to_owned(),
+        generation: 1,
+        provider: crate::services::packages::host::PROVIDER_NATIVE.to_owned(),
+        profile: profile.to_owned(),
+        identity: ReceiptIdentity {
+            native_id: native_id.to_owned(),
+            version: version.to_owned(),
+            arch: arch.to_owned(),
+            channel: channel.to_owned(),
+        },
+        origin: ReceiptOrigin {
+            kind: "file".to_owned(),
+            label: source_label.to_owned(),
+            source_key: None,
+        },
+        artifact_pin: source_sha256.to_owned(),
+        inventory_digest: None,
+        locator: crate::services::library::Locator::Native {
+            manager: manager_id.to_owned(),
+            package: native_id.to_owned(),
+            version: version.to_owned(),
+            arch: arch.to_owned(),
+            entry_id: sha256_hex(entry_id.as_bytes())[..32].to_owned(),
+            executable: executable.to_vec(),
+        },
+        exports: Vec::new(),
+    };
+    let app_dir = paths.app_dir(installation_key);
+    crate::services::library::ensure_private_dir(&app_dir)
+        .map_err(|error| Failure::Known(format!("storage:{error}")))?;
+    write_receipt_in(&app_dir, &receipt).map_err(|error| Failure::Known(format!("receipt:{error}")))?;
+    let bytes = crate::services::library::receipt_bytes(&receipt)
+        .map_err(|error| Failure::Known(format!("receipt:{error}")))?;
+    let digest = sha256_hex(&bytes);
+    let receipt_json = String::from_utf8(bytes).map_err(|_| Failure::Known("receipt_invalid".to_owned()))?;
+    let locator_json = serde_json::to_string(&receipt.locator).map_err(|error| Failure::Unknown(error.to_string()))?;
+    let installation_key = installation_key.to_owned();
+    let updated = db::query!(
+        "UPDATE installations SET state = 'installed', revision = revision + 1, locator_json = {locator_json},
+         receipt_json = {receipt_json}, receipt_digest = {digest}, installed_at = CURRENT_TIMESTAMP,
+         last_observed_at = CURRENT_TIMESTAMP, problem_code = NULL, updated_at = CURRENT_TIMESTAMP
+         WHERE public_key = {installation_key} AND state = 'pending'"
+    )
+    .update()
+    .await
+    .map_err(|error| Failure::Unknown(format!("database:{error}")))?;
+    if updated == 0 {
+        return Err(Failure::Unknown("publication_failed".to_owned()));
+    }
+    Ok(())
+}
+
+async fn apply_native_deb_install(paths: &DesktopPaths, plan: &DebInstallPlan) -> Result<(), Failure> {
+    use crate::services::packages::host;
+    let manager = host::detect().ok_or_else(|| Failure::Known("host_manager_changed".to_owned()))?;
+    if !matches!(manager, host::HostManager::Apt { .. }) || plan.profile != manager.profile() {
+        return Err(Failure::Known("host_manager_changed".to_owned()));
+    }
+    let payload = prepare_native_payload(paths, &plan.intake_key, "payload.deb")?;
+    apply_native_install(
+        paths,
+        &plan.installation_key,
+        &plan.operation_key,
+        &plan.profile,
+        &manager,
+        &plan.native_id,
+        &plan.version,
+        &plan.arch,
+        &plan.channel,
+        &plan.display_name,
+        &plan.source_label,
+        &plan.source_sha256,
+        &plan.entry_id,
+        &plan.executable,
+        &payload,
+    )
+    .await
+}
+
 async fn publish_deb_install(
     paths: &DesktopPaths,
     plan: &DebInstallPlan,
@@ -4785,6 +5495,23 @@ async fn publish_deb_install(
 /// prove the exact effect even when the process died before writing the receipt.
 pub async fn complete_rpm_install(paths: &DesktopPaths, plan: &RpmInstallPlan) -> Result<(), Failure> {
     use crate::services::packages::guest;
+    if plan.mode == "native" {
+        return complete_native_install(
+            paths,
+            &plan.installation_key,
+            &plan.operation_key,
+            &plan.profile,
+            &plan.native_id,
+            &plan.version,
+            &plan.arch,
+            &plan.channel,
+            &plan.source_label,
+            &plan.source_sha256,
+            &plan.entry_id,
+            &plan.executable,
+        )
+        .await;
+    }
     let installation_key = plan.installation_key.clone();
     let Some(installation) = load_installation(&installation_key)
         .await
@@ -4819,6 +5546,23 @@ pub async fn complete_rpm_install(paths: &DesktopPaths, plan: &RpmInstallPlan) -
 
 pub async fn complete_pacman_install(paths: &DesktopPaths, plan: &PacmanInstallPlan) -> Result<(), Failure> {
     use crate::services::packages::guest;
+    if plan.mode == "native" {
+        return complete_native_install(
+            paths,
+            &plan.installation_key,
+            &plan.operation_key,
+            &plan.profile,
+            &plan.native_id,
+            &plan.version,
+            &plan.arch,
+            &plan.channel,
+            &plan.source_label,
+            &plan.source_sha256,
+            &plan.entry_id,
+            &plan.executable,
+        )
+        .await;
+    }
     let installation_key = plan.installation_key.clone();
     let Some(installation) = load_installation(&installation_key)
         .await
@@ -4851,8 +5595,82 @@ pub async fn complete_pacman_install(paths: &DesktopPaths, plan: &PacmanInstallP
     publish_pacman_install(paths, plan, profile, &image.id).await
 }
 
+#[allow(clippy::too_many_arguments)]
+async fn complete_native_install(
+    paths: &DesktopPaths,
+    installation_key: &str,
+    operation_key: &str,
+    profile: &str,
+    native_id: &str,
+    version: &str,
+    arch: &str,
+    channel: &str,
+    source_label: &str,
+    source_sha256: &str,
+    entry_id: &str,
+    executable: &[String],
+) -> Result<(), Failure> {
+    use crate::services::packages::host;
+    let Some(installation) = load_installation(installation_key)
+        .await
+        .map_err(|error| Failure::Known(format!("database:{error}")))?
+    else {
+        return Err(Failure::Known("unknown_installation".to_owned()));
+    };
+    if matches!(installation.state.as_str(), "installed" | "removed") {
+        return Ok(());
+    }
+    if installation.state != "pending" {
+        return Err(Failure::Known("not_pending".to_owned()));
+    }
+    let manager = host::detect().ok_or_else(|| Failure::Known("host_manager_changed".to_owned()))?;
+    if profile != manager.profile() {
+        return Err(Failure::Known("host_manager_changed".to_owned()));
+    }
+    match host::query(&manager, native_id).await {
+        Ok(Some(observed)) if observed.version == version && observed.arch == arch => {}
+        _ => {
+            close_reservation(installation_key).await;
+            return Err(Failure::Known("not_installed".to_owned()));
+        }
+    }
+    publish_native_install(
+        paths,
+        installation_key,
+        operation_key,
+        profile,
+        manager.id(),
+        native_id,
+        version,
+        arch,
+        channel,
+        source_label,
+        source_sha256,
+        entry_id,
+        executable,
+    )
+    .await
+}
+
 pub async fn complete_deb_install(paths: &DesktopPaths, plan: &DebInstallPlan) -> Result<(), Failure> {
     use crate::services::packages::guest;
+    if plan.mode == "native" {
+        return complete_native_install(
+            paths,
+            &plan.installation_key,
+            &plan.operation_key,
+            &plan.profile,
+            &plan.native_id,
+            &plan.version,
+            &plan.arch,
+            &plan.channel,
+            &plan.source_label,
+            &plan.source_sha256,
+            &plan.entry_id,
+            &plan.executable,
+        )
+        .await;
+    }
     let installation_key = plan.installation_key.clone();
     let Some(installation) = load_installation(&installation_key)
         .await
@@ -4882,6 +5700,9 @@ pub async fn complete_deb_install(paths: &DesktopPaths, plan: &DebInstallPlan) -
 }
 
 pub async fn observe_rpm_install(plan: &RpmInstallPlan) -> Observation {
+    if plan.mode == "native" {
+        return observe_native_install(&plan.installation_key, &plan.native_id, &plan.version, &plan.arch).await;
+    }
     let Ok(Some(installation)) = load_installation(&plan.installation_key).await else {
         return Observation::Unknown;
     };
@@ -4915,6 +5736,9 @@ pub async fn observe_rpm_install(plan: &RpmInstallPlan) -> Observation {
 }
 
 pub async fn observe_pacman_install(plan: &PacmanInstallPlan) -> Observation {
+    if plan.mode == "native" {
+        return observe_native_install(&plan.installation_key, &plan.native_id, &plan.version, &plan.arch).await;
+    }
     let Ok(Some(installation)) = load_installation(&plan.installation_key).await else {
         return Observation::Unknown;
     };
@@ -4948,6 +5772,9 @@ pub async fn observe_pacman_install(plan: &PacmanInstallPlan) -> Observation {
 }
 
 async fn observe_deb_install(plan: &DebInstallPlan) -> Observation {
+    if plan.mode == "native" {
+        return observe_native_install(&plan.installation_key, &plan.native_id, &plan.version, &plan.arch).await;
+    }
     let Ok(Some(installation)) = load_installation(&plan.installation_key).await else {
         return Observation::Unknown;
     };
@@ -5062,6 +5889,9 @@ pub async fn plan_remove(
     }
     if installation.provider == crate::services::packages::guest::PROVIDER {
         return plan_guest_removal(&installation, operation_key, mode).await;
+    }
+    if installation.provider == crate::services::packages::host::PROVIDER_NATIVE {
+        return plan_native_removal(&installation, operation_key, mode).await;
     }
     #[cfg(feature = "flatpak")]
     if installation.provider == FLATPAK_PROVIDER {
@@ -5202,6 +6032,9 @@ pub async fn plan_check(
     }
     if installation.provider == crate::services::packages::guest::PROVIDER {
         return plan_guest_check(&installation).await;
+    }
+    if installation.provider == crate::services::packages::host::PROVIDER_NATIVE {
+        return plan_native_check(&installation).await;
     }
     #[cfg(feature = "flatpak")]
     if installation.provider == FLATPAK_PROVIDER {
@@ -6134,6 +6967,10 @@ impl OperationProvider for AppImageProvider {
                     apply_guest_remove(&self.paths, remove).await?;
                     return Ok(Observation::Absent);
                 }
+                if remove.provider == crate::services::packages::host::PROVIDER_NATIVE {
+                    apply_native_remove(&self.paths, remove).await?;
+                    return Ok(Observation::Absent);
+                }
                 #[cfg(feature = "flatpak")]
                 if remove.provider == FLATPAK_PROVIDER {
                     apply_flatpak_remove(&self.paths, remove).await?;
@@ -6149,6 +6986,9 @@ impl OperationProvider for AppImageProvider {
                     .ok_or_else(|| Failure::Known("invalid_plan".to_owned()))?;
                 if check.provider == crate::services::packages::guest::PROVIDER {
                     return apply_guest_check(check).await;
+                }
+                if check.provider == crate::services::packages::host::PROVIDER_NATIVE {
+                    return apply_native_check(check).await;
                 }
                 #[cfg(feature = "flatpak")]
                 if check.provider == FLATPAK_PROVIDER {
@@ -6211,6 +7051,9 @@ impl OperationProvider for AppImageProvider {
             KIND_REMOVE => match plan.removal.as_ref() {
                 Some(remove) if remove.provider == crate::services::packages::guest::PROVIDER => {
                     observe_guest_remove(remove).await
+                }
+                Some(remove) if remove.provider == crate::services::packages::host::PROVIDER_NATIVE => {
+                    observe_native_remove(remove).await
                 }
                 #[cfg(feature = "flatpak")]
                 Some(remove) if remove.provider == FLATPAK_PROVIDER => observe_flatpak_remove(remove).await,
@@ -6324,6 +7167,12 @@ impl OperationProvider for AppImageProvider {
             let _ = crate::services::packages::guest::remove_owned(&plan.operation_key).await;
             let _ = std::fs::remove_dir_all(self.paths.staging_root(&plan.operation_key).join("builder"));
             return Ok(());
+        }
+        if plan.kind == KIND_REMOVE
+            && let Some(remove) = plan.removal.as_ref()
+            && remove.provider == crate::services::packages::host::PROVIDER_NATIVE
+        {
+            return restore_native_remove(remove).await;
         }
         if plan.kind == KIND_REMOVE
             && let Some(remove) = plan.removal.as_ref()
@@ -6794,6 +7643,358 @@ fn discard_portable_entry(paths: &DesktopPaths, operation_key: &str) {
     let staging = paths.staging_root(operation_key);
     let _ = fs::remove_dir_all(staging.join("entry"));
     let _ = fs::remove_dir(staging);
+}
+
+async fn observe_native_install(installation_key: &str, native_id: &str, version: &str, arch: &str) -> Observation {
+    use crate::services::packages::host;
+    let Ok(Some(installation)) = load_installation(installation_key).await else {
+        return Observation::Unknown;
+    };
+    if installation.state == "removed" {
+        return Observation::Absent;
+    }
+    let Some(manager) = host::detect() else {
+        return Observation::Unknown;
+    };
+    match host::query(&manager, native_id).await {
+        Ok(Some(observed)) if observed.version == version && observed.arch == arch => Observation::Exact,
+        Ok(Some(_)) => Observation::Different,
+        Ok(None) => Observation::Absent,
+        Err(_) => Observation::Unknown,
+    }
+}
+
+async fn plan_native_removal(
+    installation: &Installation,
+    operation_key: &str,
+    mode: &str,
+) -> Result<RemovePlan, PlanFailure> {
+    use crate::services::packages::host;
+    if mode != "remove" {
+        return Err(PlanFailure::new("invalid_mode", "this removal mode is not available"));
+    }
+    if installation.state != "installed" {
+        return Err(PlanFailure::new(
+            "not_installed",
+            "only a fully installed host package can be removed",
+        ));
+    }
+    let receipt = parse_stored_receipt(installation)
+        .ok_or_else(|| PlanFailure::new("invalid_receipt", "the stored receipt is missing"))?;
+    let crate::services::library::Locator::Native {
+        manager,
+        package,
+        version,
+        arch,
+        ..
+    } = &receipt.locator
+    else {
+        return Err(PlanFailure::new(
+            "invalid_locator",
+            "the recorded entry is not a native package",
+        ));
+    };
+    let host_manager = host::detect()
+        .ok_or_else(|| PlanFailure::new("host_manager_changed", "the host package manager is not available"))?;
+    if host_manager.id() != manager {
+        return Err(PlanFailure::new(
+            "host_manager_changed",
+            "the host package manager changed since this app was installed",
+        ));
+    }
+    match host::query(&host_manager, package).await {
+        Ok(Some(installed)) if installed.version == *version && installed.arch == *arch => {}
+        Ok(Some(_)) => {
+            return Err(PlanFailure::new(
+                "changed",
+                "the installed host package changed; check it before removing",
+            ));
+        }
+        Ok(None) => {
+            return Err(PlanFailure::new("not_installed", "the host package is not installed"));
+        }
+        Err(error) => return Err(PlanFailure::new(error.code, error.message)),
+    }
+    Ok(RemovePlan {
+        installation_key: installation.public_key.clone(),
+        operation_key: operation_key.to_owned(),
+        mode: mode.to_owned(),
+        revision: installation.revision,
+        display_name: installation.display_name.clone(),
+        provider: installation.provider.clone(),
+        profile: installation.profile.clone(),
+        version: installation.version.clone(),
+        location_label: format!("Host {} package · {package}", host_manager.id()),
+        retained_data_label: "User data and configuration are kept".to_owned(),
+        exports: Vec::new(),
+        effects: vec![
+            format!("Remove {package} with the host {} package manager", host_manager.id()),
+            "Remove the manager's installation record".to_owned(),
+        ],
+        warnings: vec![
+            "This modifies host system packages and may affect other applications.".to_owned(),
+            "Dependencies installed for it may remain.".to_owned(),
+        ],
+    })
+}
+
+async fn apply_native_remove(paths: &DesktopPaths, plan: &RemovePlan) -> Result<(), Failure> {
+    use crate::services::packages::host;
+    let installation_key = plan.installation_key.clone();
+    let installation = load_installation(&installation_key)
+        .await
+        .map_err(|error| Failure::Known(format!("database:{error}")))?
+        .ok_or_else(|| Failure::Known("unknown_installation".to_owned()))?;
+    if installation.state == "removed" {
+        return Ok(());
+    }
+    if installation.state != "installed" || installation.revision != plan.revision {
+        return Err(Failure::Known("changed".to_owned()));
+    }
+    let receipt = parse_stored_receipt(&installation).ok_or_else(|| Failure::Known("invalid_receipt".to_owned()))?;
+    let crate::services::library::Locator::Native {
+        manager,
+        package,
+        version,
+        arch,
+        ..
+    } = &receipt.locator
+    else {
+        return Err(Failure::Known("invalid_locator".to_owned()));
+    };
+    let host_manager = host::detect().ok_or_else(|| Failure::Known("host_manager_changed".to_owned()))?;
+    if host_manager.id() != manager {
+        return Err(Failure::Known("host_manager_changed".to_owned()));
+    }
+    match host::query(&host_manager, package).await {
+        Ok(Some(installed)) if installed.version == *version && installed.arch == *arch => {}
+        _ => return Err(Failure::Known("not_installed".to_owned())),
+    }
+    let plan_revision = plan.revision;
+    let updated = db::query!(
+        "UPDATE installations SET state = 'removing', revision = revision + 1, updated_at = CURRENT_TIMESTAMP
+         WHERE public_key = {installation_key} AND state = 'installed' AND revision = {plan_revision}"
+    )
+    .update()
+    .await
+    .map_err(|error| Failure::Known(format!("database:{error}")))?;
+    if updated == 0 {
+        return Err(Failure::Known("changed".to_owned()));
+    }
+    if let Err(error) = host::remove(&host_manager, package).await {
+        restore_installed(&installation_key).await;
+        return Err(Failure::Known(error.code.to_owned()));
+    }
+    let app_dir = paths.app_dir(&installation_key);
+    if let Err(error) = fs::remove_dir_all(&app_dir)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(installation = %installation_key, kind = ?error.kind(), "native manifest cleanup failed");
+    }
+    db::query!(
+        "UPDATE installations SET state = 'removed', revision = revision + 1, removed_at = CURRENT_TIMESTAMP,
+         last_observed_at = CURRENT_TIMESTAMP, problem_code = NULL, updated_at = CURRENT_TIMESTAMP
+         WHERE public_key = {installation_key} AND state = 'removing'"
+    )
+    .update()
+    .await
+    .map_err(|error| Failure::Known(format!("database:{error}")))?;
+    Ok(())
+}
+
+async fn observe_native_remove(plan: &RemovePlan) -> Observation {
+    use crate::services::packages::host;
+    let Ok(Some(installation)) = load_installation(&plan.installation_key).await else {
+        return Observation::Unknown;
+    };
+    if installation.state == "removed" {
+        return Observation::Absent;
+    }
+    let Some(receipt) = parse_stored_receipt(&installation) else {
+        return Observation::Different;
+    };
+    let crate::services::library::Locator::Native { package, .. } = &receipt.locator else {
+        return Observation::Different;
+    };
+    let Some(manager) = host::detect() else {
+        return Observation::Unknown;
+    };
+    match host::query(&manager, package).await {
+        Ok(Some(_)) => Observation::Different,
+        Ok(None) => Observation::Absent,
+        Err(_) => Observation::Unknown,
+    }
+}
+
+async fn restore_native_remove(plan: &RemovePlan) -> Result<(), Failure> {
+    use crate::services::packages::host;
+    let installation_key = plan.installation_key.clone();
+    let installation = load_installation(&installation_key)
+        .await
+        .map_err(|error| Failure::Known(format!("database:{error}")))?
+        .ok_or_else(|| Failure::Known("unknown_installation".to_owned()))?;
+    if installation.state == "installed" {
+        return Ok(());
+    }
+    if installation.state != "removing" {
+        return Err(Failure::Known("restore_unsafe".to_owned()));
+    }
+    let receipt = parse_stored_receipt(&installation).ok_or_else(|| Failure::Known("invalid_receipt".to_owned()))?;
+    let crate::services::library::Locator::Native {
+        package, version, arch, ..
+    } = &receipt.locator
+    else {
+        return Err(Failure::Known("invalid_locator".to_owned()));
+    };
+    let Some(manager) = host::detect() else {
+        return Err(Failure::Known("restore_unsafe".to_owned()));
+    };
+    match host::query(&manager, package).await {
+        Ok(Some(installed)) if installed.version == *version && installed.arch == *arch => {}
+        _ => return Err(Failure::Known("restore_unsafe".to_owned())),
+    }
+    db::query!(
+        "UPDATE installations SET state = 'installed', revision = revision + 1, problem_code = 'interrupted_removal',
+         last_observed_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+         WHERE public_key = {installation_key} AND state = 'removing'"
+    )
+    .update()
+    .await
+    .map_err(|error| Failure::Known(format!("database:{error}")))?;
+    Ok(())
+}
+
+async fn complete_native_remove(paths: &DesktopPaths, plan: &RemovePlan) -> Result<(), Failure> {
+    use crate::services::packages::host;
+    let installation_key = plan.installation_key.clone();
+    let installation = load_installation(&installation_key)
+        .await
+        .map_err(|error| Failure::Known(format!("database:{error}")))?
+        .ok_or_else(|| Failure::Known("unknown_installation".to_owned()))?;
+    if installation.state == "removed" {
+        return Ok(());
+    }
+    if installation.state != "removing" {
+        return Err(Failure::Known("not_removing".to_owned()));
+    }
+    let receipt = parse_stored_receipt(&installation).ok_or_else(|| Failure::Known("invalid_receipt".to_owned()))?;
+    let crate::services::library::Locator::Native { package, .. } = &receipt.locator else {
+        return Err(Failure::Known("invalid_locator".to_owned()));
+    };
+    let manager = host::detect().ok_or_else(|| Failure::Known("host_manager_changed".to_owned()))?;
+    if host::query(&manager, package)
+        .await
+        .map_err(|error| Failure::Known(error.code.to_owned()))?
+        .is_some()
+    {
+        return Err(Failure::Known("absence_unproven".to_owned()));
+    }
+    let app_dir = paths.app_dir(&installation_key);
+    if app_dir.exists() {
+        fs::remove_dir_all(&app_dir).map_err(|error| Failure::Unknown(format!("cleanup:{error}")))?;
+    }
+    db::query!(
+        "UPDATE installations SET state = 'removed', revision = revision + 1, removed_at = CURRENT_TIMESTAMP,
+         last_observed_at = CURRENT_TIMESTAMP, problem_code = NULL, updated_at = CURRENT_TIMESTAMP
+         WHERE public_key = {installation_key} AND state = 'removing'"
+    )
+    .update()
+    .await
+    .map_err(|error| Failure::Known(format!("database:{error}")))?;
+    Ok(())
+}
+
+async fn plan_native_check(installation: &Installation) -> Result<CheckPlan, PlanFailure> {
+    use crate::services::packages::host;
+    if !matches!(installation.state.as_str(), "installed" | "needs_repair") {
+        return Err(PlanFailure::new("busy", "this installation is being changed right now"));
+    }
+    let receipt = parse_stored_receipt(installation)
+        .ok_or_else(|| PlanFailure::new("invalid_receipt", "the stored receipt is missing"))?;
+    let crate::services::library::Locator::Native {
+        manager,
+        package,
+        version,
+        arch,
+        executable,
+        ..
+    } = &receipt.locator
+    else {
+        return Err(PlanFailure::new(
+            "invalid_locator",
+            "the recorded entry is not a native package",
+        ));
+    };
+    let host_manager = host::detect()
+        .ok_or_else(|| PlanFailure::new("host_manager_changed", "the host package manager is not available"))?;
+    let (status, problem_code, warnings) = if host_manager.id() != manager {
+        (
+            "unavailable",
+            Some("host_manager_changed"),
+            vec!["The host package manager changed since this app was installed.".to_owned()],
+        )
+    } else {
+        match host::query(&host_manager, package).await {
+            Ok(Some(observed))
+                if observed.version == *version
+                    && observed.arch == *arch
+                    && executable
+                        .first()
+                        .is_some_and(|path| std::path::Path::new(path).exists()) =>
+            {
+                ("exact", None, Vec::new())
+            }
+            Ok(Some(_)) => (
+                "needs_repair",
+                Some("missing_entry"),
+                vec!["The host package or its recorded executable no longer matches the receipt.".to_owned()],
+            ),
+            Ok(None) => (
+                "needs_repair",
+                Some("missing_package"),
+                vec!["The host package is no longer installed.".to_owned()],
+            ),
+            Err(error) => ("unavailable", Some(error.code), vec![error.message]),
+        }
+    };
+    Ok(CheckPlan {
+        installation_key: installation.public_key.clone(),
+        revision: installation.revision,
+        display_name: installation.display_name.clone(),
+        provider: installation.provider.clone(),
+        profile: installation.profile.clone(),
+        status: status.to_owned(),
+        problem_code: problem_code.map(str::to_owned),
+        missing_exports: Vec::new(),
+        effects: vec!["Read the host package database and executable without changing them".to_owned()],
+        warnings,
+    })
+}
+
+async fn apply_native_check(plan: &CheckPlan) -> Result<Observation, Failure> {
+    match load_installation(&plan.installation_key).await {
+        Ok(Some(installation)) => {
+            let check = plan_native_check(&installation)
+                .await
+                .map_err(|error| Failure::Known(error.code.to_owned()))?;
+            if check.status == "exact" {
+                Ok(Observation::Exact)
+            } else {
+                let code = check.problem_code.unwrap_or_else(|| "needs_repair".to_owned());
+                let installation_key = plan.installation_key.clone();
+                db::query!(
+                    "UPDATE installations SET state = 'needs_repair', problem_code = {code},
+                     last_observed_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+                     WHERE public_key = {installation_key}"
+                )
+                .update()
+                .await
+                .map_err(|error| Failure::Known(format!("database:{error}")))?;
+                Ok(Observation::Different)
+            }
+        }
+        _ => Ok(Observation::Unknown),
+    }
 }
 
 async fn plan_guest_removal(
@@ -7332,6 +8533,9 @@ fn walk_payload(root: &Path, prefix: &str, expected: &std::collections::BTreeSet
 }
 
 async fn complete_remove(paths: &DesktopPaths, applications: &Path, plan: &RemovePlan) -> Result<(), Failure> {
+    if plan.provider == crate::services::packages::host::PROVIDER_NATIVE {
+        return complete_native_remove(paths, plan).await;
+    }
     #[cfg(feature = "flatpak")]
     if plan.provider == FLATPAK_PROVIDER {
         return complete_flatpak_remove(paths, plan).await;

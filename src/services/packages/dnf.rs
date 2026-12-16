@@ -1160,6 +1160,7 @@ pub struct RpmResolveRequest<'a> {
     pub source: Option<&'a NormalizedDnfSource>,
     pub local_path: Option<&'a str>,
     pub nevra: &'a str,
+    pub verify_local: bool,
 }
 
 /// Resolve one exact RPM transaction with DNF5's stored-transaction API.
@@ -1180,7 +1181,8 @@ pub async fn resolve_transaction(request: &RpmResolveRequest<'_>) -> Result<DnfP
             .await
             .map_err(|error| DnfError::new(error.code, error.message))?;
         import_key(&container, request.source).await?;
-        if request.source.is_some()
+        if request.verify_local
+            && request.source.is_some()
             && let Some(local) = request.local_path
         {
             verify_rpm_signature(&container, local).await?;
@@ -1224,7 +1226,7 @@ pub async fn resolve_transaction(request: &RpmResolveRequest<'_>) -> Result<DnfP
         }
         let plan = parse_transaction(&output.stdout)?;
         if request.source.is_some() {
-            verify_downloaded_signatures(&container).await?;
+            verify_downloaded_signatures(&container, &transaction_local_files(&output.stdout)).await?;
         }
         Ok(plan)
     }
@@ -1278,23 +1280,49 @@ async fn verify_rpm_signature(container: &str, path: &str) -> Result<(), DnfErro
     Ok(())
 }
 
-async fn verify_downloaded_signatures(container: &str) -> Result<(), DnfError> {
+fn transaction_local_files(text: &str) -> Vec<String> {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else {
+        return Vec::new();
+    };
+    let mut files = Vec::new();
+    if let Some(rpms) = value.get("rpms").and_then(|value| value.as_array()) {
+        for rpm in rpms {
+            if rpm.get("repo_id").and_then(|value| value.as_str()) != Some("@commandline") {
+                continue;
+            }
+            let Some(path) = rpm.get("package_path").and_then(|value| value.as_str()) else {
+                continue;
+            };
+            let name = path.rsplit('/').next().unwrap_or(path);
+            if !name.is_empty()
+                && name
+                    .chars()
+                    .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-' | '+'))
+            {
+                files.push(name.to_owned());
+            }
+        }
+    }
+    files
+}
+
+async fn verify_downloaded_signatures(container: &str, skip: &[String]) -> Result<(), DnfError> {
+    let skip_list = if skip.is_empty() {
+        String::new()
+    } else {
+        format!(" {} ", skip.join(" "))
+    };
+    let script = format!(
+        "for rpm in /home/ubuntu/aio/txn/packages/*.rpm; do [ -e \"$rpm\" ] || continue; name=$(basename \"$rpm\"); case \"{skip_list}\" in *\" $name \"*) continue;; esac; /usr/bin/rpm -K \"$rpm\" || exit 1; done"
+    );
     let output = crate::services::packages::guest::exec_container(
         container,
-        vec![
-            "/bin/sh".to_owned(),
-            "-c".to_owned(),
-            "for rpm in /home/ubuntu/aio/txn/packages/*.rpm; do rpm -K \"$rpm\" || exit 1; done".to_owned(),
-        ],
+        vec!["/bin/sh".to_owned(), "-c".to_owned(), script],
         Duration::from_secs(60),
     )
     .await
     .map_err(|error| DnfError::new(error.code, error.message))?;
-    if output.code != Some(0)
-        || output.stdout.contains("NOKEY")
-        || output.stdout.contains("NOTOK")
-        || !output.stdout.contains("signatures OK")
-    {
+    if output.code != Some(0) || output.stdout.contains("NOKEY") || output.stdout.contains("NOTOK") {
         return Err(DnfError::new(
             "signature_invalid",
             "a downloaded RPM is not signed by the pinned key",
@@ -1312,6 +1340,7 @@ pub struct RpmApplyRequest<'a> {
     pub source: Option<&'a NormalizedDnfSource>,
     pub local_path: Option<&'a str>,
     pub nevras: &'a [String],
+    pub verify_local: bool,
 }
 
 /// Apply an exact approved NEVRA set and publish the derived image.
@@ -1334,7 +1363,8 @@ pub async fn install_transaction(
             .await
             .map_err(|error| DnfError::new(error.code, error.message))?;
         import_key(&container, request.source).await?;
-        if request.source.is_some()
+        if request.verify_local
+            && request.source.is_some()
             && let Some(local) = request.local_path
         {
             verify_rpm_signature(&container, local).await?;
@@ -1558,5 +1588,15 @@ mod tests {
         assert!(clean.approved(&["a-1.0-1.x86_64".to_owned()]));
         let stored = parse_transaction(r#"{"rpms":[{"action":"Install","nevra":"a-2:1.0-1.x86_64"}]}"#).unwrap();
         assert_eq!(stored.install, vec!["a-2:1.0-1.x86_64"]);
+    }
+
+    #[test]
+    fn transaction_local_files_excludes_only_commandline_packages() {
+        let text = r#"{"rpms":[
+            {"nevra":"desk-clock-1:1.2.3-1.fc43.x86_64","action":"Install","repo_id":"@commandline","package_path":"./packages/payload.rpm"},
+            {"nevra":"zenity-4.0-1.fc43.x86_64","action":"Install","repo_id":"fedora","package_path":"./packages/zenity-4.0-1.fc43.x86_64.rpm"}
+        ]}"#;
+        assert_eq!(transaction_local_files(text), vec!["payload.rpm"]);
+        assert!(transaction_local_files("not json").is_empty());
     }
 }

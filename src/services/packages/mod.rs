@@ -7,6 +7,8 @@ pub mod dnf;
 #[cfg(feature = "flatpak")]
 pub mod flatpak;
 pub mod guest;
+pub mod host;
+pub mod official;
 pub mod openpgp;
 pub mod pacman;
 pub mod slackware;

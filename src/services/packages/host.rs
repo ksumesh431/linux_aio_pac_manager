@@ -1,0 +1,739 @@
+//! Native host package-manager planning and application for matching formats.
+//!
+//! Native installs use the host's own package manager and repositories. Only
+//! the package manager is trusted; the manager never edits repository configs.
+
+use std::path::Path;
+use std::process::Stdio;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use tokio::process::Command;
+
+pub const PROVIDER_NATIVE: &str = "native";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HostManager {
+    Apt { codename: String },
+    Dnf5 { release: String },
+    Pacman,
+}
+
+impl HostManager {
+    #[must_use]
+    pub fn id(&self) -> &'static str {
+        match self {
+            Self::Apt { .. } => "apt",
+            Self::Dnf5 { .. } => "dnf5",
+            Self::Pacman => "pacman",
+        }
+    }
+
+    #[must_use]
+    pub fn profile(&self) -> String {
+        format!("host-{}", self.id())
+    }
+
+    #[must_use]
+    pub fn arch(&self) -> &'static str {
+        match self {
+            Self::Apt { .. } => "amd64",
+            Self::Dnf5 { .. } | Self::Pacman => "x86_64",
+        }
+    }
+
+    #[must_use]
+    pub fn accepts_arch(&self, arch: &str) -> bool {
+        matches!(arch, "all" | "noarch" | "any") || arch == self.arch()
+    }
+
+    #[must_use]
+    pub fn target_id(&self) -> String {
+        match self {
+            Self::Apt { codename } => format!("host:apt:{codename}:amd64"),
+            Self::Dnf5 { release } => format!("host:dnf5:{release}:x86_64"),
+            Self::Pacman => "host:pacman:rolling:x86_64".to_owned(),
+        }
+    }
+
+    #[must_use]
+    pub fn runtime_reference(&self) -> String {
+        match self {
+            Self::Apt { .. } => "Host APT package manager".to_owned(),
+            Self::Dnf5 { .. } => "Host DNF5 package manager".to_owned(),
+            Self::Pacman => "Host pacman package manager".to_owned(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NativePackage {
+    pub version: String,
+    pub arch: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NativeError {
+    pub code: &'static str,
+    pub message: String,
+}
+
+impl NativeError {
+    pub fn new(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct NativePlan {
+    pub resolved: Vec<String>,
+    pub download_bytes: u64,
+    pub installed_bytes: u64,
+    pub warnings: Vec<String>,
+}
+
+#[must_use]
+pub fn parse_os_release(content: &str) -> Option<HostManager> {
+    let mut id = String::new();
+    let mut like = String::new();
+    let mut codename = String::new();
+    let mut version = String::new();
+    for line in content.lines() {
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let value = value.trim().trim_matches('"').trim_matches('\'').to_owned();
+        match key.trim() {
+            "ID" => id = value.to_ascii_lowercase(),
+            "ID_LIKE" => like = value.to_ascii_lowercase(),
+            "VERSION_CODENAME" | "UBUNTU_CODENAME" => {
+                if codename.is_empty() {
+                    codename = value;
+                }
+            }
+            "VERSION_ID" => version = value,
+            _ => {}
+        }
+    }
+    let tokens: Vec<&str> = std::iter::once(id.as_str()).chain(like.split_whitespace()).collect();
+    if tokens
+        .iter()
+        .any(|token| matches!(*token, "debian" | "ubuntu" | "linuxmint" | "pop" | "pikaos" | "pika"))
+    {
+        return Some(HostManager::Apt {
+            codename: if codename.is_empty() {
+                "host".to_owned()
+            } else {
+                codename
+            },
+        });
+    }
+    if tokens
+        .iter()
+        .any(|token| matches!(*token, "fedora" | "rhel" | "centos" | "rocky" | "almalinux"))
+    {
+        return Some(HostManager::Dnf5 {
+            release: if version.is_empty() { "host".to_owned() } else { version },
+        });
+    }
+    if tokens
+        .iter()
+        .any(|token| matches!(*token, "arch" | "archlinux" | "manjaro" | "endeavouros"))
+    {
+        return Some(HostManager::Pacman);
+    }
+    None
+}
+
+#[must_use]
+pub fn detect() -> Option<HostManager> {
+    let content = std::fs::read_to_string("/etc/os-release").ok()?;
+    let manager = parse_os_release(&content)?;
+    let available = match manager {
+        HostManager::Apt { .. } => {
+            Path::new("/usr/bin/apt-get").is_file() && Path::new("/usr/bin/dpkg-query").is_file()
+        }
+        HostManager::Dnf5 { .. } => Path::new("/usr/bin/dnf5").is_file() && Path::new("/usr/bin/rpm").is_file(),
+        HostManager::Pacman => Path::new("/usr/bin/pacman").is_file(),
+    };
+    available.then_some(manager)
+}
+
+fn output_tail(stdout: &[u8], stderr: &[u8]) -> String {
+    let mut text = String::new();
+    text.push_str(&String::from_utf8_lossy(stdout));
+    text.push('\n');
+    text.push_str(&String::from_utf8_lossy(stderr));
+    let trimmed = text.trim();
+    let start = trimmed.len().saturating_sub(400);
+    trimmed[start..].replace(char::is_control, " ")
+}
+
+fn command(program: &str, args: &[String]) -> Command {
+    let mut command = Command::new(program);
+    command
+        .args(args)
+        .env("LC_ALL", "C")
+        .env("LANG", "C")
+        .env("DEBIAN_FRONTEND", "noninteractive")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    command
+}
+
+async fn run(program: &str, args: &[String], timeout: Duration) -> Result<(i32, Vec<u8>, Vec<u8>), NativeError> {
+    let future = command(program, args).output();
+    let output = tokio::time::timeout(timeout, future)
+        .await
+        .map_err(|_| NativeError::new("host_timeout", "the host package manager did not finish in time"))?
+        .map_err(|error| NativeError::new("host_unavailable", error.to_string()))?;
+    Ok((output.status.code().unwrap_or(-1), output.stdout, output.stderr))
+}
+
+async fn run_privileged(program: &str, args: &[String], timeout: Duration) -> Result<(), NativeError> {
+    let mut envs = vec![
+        "LC_ALL=C".to_owned(),
+        "LANG=C".to_owned(),
+        "DEBIAN_FRONTEND=noninteractive".to_owned(),
+    ];
+    envs.extend(std::env::vars().filter_map(|(key, value)| {
+        matches!(
+            key.as_str(),
+            "PATH" | "HOME" | "USER" | "LOGNAME" | "XDG_RUNTIME_DIR" | "DBUS_SESSION_BUS_ADDRESS"
+        )
+        .then(|| format!("{key}={value}"))
+    }));
+    let pkexec = Path::new("/usr/bin/pkexec");
+    let sudo = Path::new("/usr/bin/sudo");
+    let mut candidates: Vec<(String, Vec<String>)> = Vec::new();
+    if pkexec.is_file() {
+        let mut full = vec!["/usr/bin/env".to_owned()];
+        full.extend(envs.iter().cloned());
+        full.push(program.to_owned());
+        full.extend(args.iter().cloned());
+        candidates.push(("/usr/bin/pkexec".to_owned(), full));
+    }
+    if sudo.is_file() {
+        let mut full = vec!["-n".to_owned(), "/usr/bin/env".to_owned()];
+        full.extend(envs.iter().cloned());
+        full.push(program.to_owned());
+        full.extend(args.iter().cloned());
+        candidates.push(("/usr/bin/sudo".to_owned(), full));
+    }
+    if candidates.is_empty() {
+        return Err(NativeError::new(
+            "authentication_unavailable",
+            "neither pkexec nor sudo is available to authorize a host package change",
+        ));
+    }
+    let mut last = None;
+    for (wrapper, full) in candidates {
+        let (code, stdout, stderr) = run(&wrapper, &full, timeout).await?;
+        if code == 0 {
+            return Ok(());
+        }
+        let tail = output_tail(&stdout, &stderr);
+        last = Some((code, tail));
+        if wrapper.ends_with("pkexec") {
+            // 126/127 mean the authorization dialog was dismissed or pkexec is unusable.
+            if matches!(code, 126 | 127) {
+                return Err(NativeError::new(
+                    "authentication_cancelled",
+                    "host administrator authorization was not granted",
+                ));
+            }
+        }
+    }
+    let (code, tail) = last.unwrap_or((1, String::new()));
+    Err(NativeError::new(
+        "host_install_failed",
+        format!("the host package manager failed (exit {code}): {tail}"),
+    ))
+}
+
+fn parse_size(text: &str, unit: &str) -> Option<u64> {
+    let value: f64 = text.replace(',', "").parse().ok()?;
+    let factor = match unit {
+        "B" => 1.0,
+        "kB" | "KB" => 1000.0,
+        "MB" => 1_000_000.0,
+        "GB" => 1_000_000_000.0,
+        _ => return None,
+    };
+    Some((value * factor).round() as u64)
+}
+
+fn parse_apt_amount(line: &str) -> Option<u64> {
+    let number = line.split_whitespace().find(|token| {
+        token
+            .trim_end_matches(',')
+            .chars()
+            .all(|ch| ch.is_ascii_digit() || ch == '.' || ch == ',')
+    })?;
+    let unit = line
+        .split_whitespace()
+        .find(|token| matches!(*token, "B" | "kB" | "KB" | "MB" | "GB"))?;
+    parse_size(number.trim_end_matches(','), unit)
+}
+
+pub fn parse_apt_simulate(output: &str, package: &str) -> Result<NativePlan, NativeError> {
+    let mut plan = NativePlan::default();
+    let mut already = false;
+    for line in output.lines() {
+        if line.contains("is already the newest version") && line.contains(package) {
+            already = true;
+        }
+        if let Some(rest) = line.strip_prefix("Inst ")
+            && let Some(open) = rest.find('(')
+        {
+            let name = rest[..open].trim();
+            let inside = &rest[open + 1..];
+            let version = inside
+                .split_whitespace()
+                .next()
+                .unwrap_or_default()
+                .trim_end_matches(',');
+            if !name.is_empty() && !version.is_empty() {
+                plan.resolved.push(format!("{name}={version}"));
+            }
+        }
+        if line.contains("Need to get") && line.contains("archives") {
+            plan.download_bytes = parse_apt_amount(line).unwrap_or(0);
+        }
+        if line.contains("After this operation") && line.contains("disk space will be used") {
+            plan.installed_bytes = parse_apt_amount(line).unwrap_or(0);
+        }
+    }
+    if already && plan.resolved.is_empty() {
+        return Err(NativeError::new(
+            "already_installed",
+            format!("{package} is already installed on this host"),
+        ));
+    }
+    if plan.resolved.is_empty() {
+        return Err(NativeError::new(
+            "resolve_failed",
+            "the host APT resolver produced no transaction",
+        ));
+    }
+    Ok(plan)
+}
+
+pub async fn query(manager: &HostManager, package: &str) -> Result<Option<NativePackage>, NativeError> {
+    let (program, args) = match manager {
+        HostManager::Apt { .. } => (
+            "/usr/bin/dpkg-query",
+            vec![
+                "-W".to_owned(),
+                "-f=${Status}\\t${Version}\\t${Architecture}\\n".to_owned(),
+                package.to_owned(),
+            ],
+        ),
+        HostManager::Dnf5 { .. } => (
+            "/usr/bin/rpm",
+            vec![
+                "-q".to_owned(),
+                "--qf".to_owned(),
+                "%{VERSION}-%{RELEASE}\\t%{ARCH}\\n".to_owned(),
+                package.to_owned(),
+            ],
+        ),
+        HostManager::Pacman => ("/usr/bin/pacman", vec!["-Q".to_owned(), package.to_owned()]),
+    };
+    let (code, stdout, _) = run(program, &args, Duration::from_secs(20)).await?;
+    if code != 0 {
+        return Ok(None);
+    }
+    let text = String::from_utf8_lossy(&stdout);
+    let line = text.lines().find(|line| !line.trim().is_empty()).unwrap_or_default();
+    match manager {
+        HostManager::Apt { .. } => {
+            let mut parts = line.split('\t');
+            let status = parts.next().unwrap_or_default();
+            let version = parts.next().unwrap_or_default().trim().to_owned();
+            let arch = parts.next().unwrap_or_default().trim().to_owned();
+            if !status.contains("install ok installed") || version.is_empty() {
+                return Ok(None);
+            }
+            Ok(Some(NativePackage { version, arch }))
+        }
+        HostManager::Dnf5 { .. } => {
+            let mut parts = line.split('\t');
+            let version = parts.next().unwrap_or_default().trim().to_owned();
+            let arch = parts.next().unwrap_or_default().trim().to_owned();
+            if version.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(NativePackage { version, arch }))
+            }
+        }
+        HostManager::Pacman => {
+            let mut parts = line.split_whitespace();
+            let name = parts.next().unwrap_or_default();
+            let version = parts.next().unwrap_or_default().trim().to_owned();
+            if name != package || version.is_empty() {
+                return Ok(None);
+            }
+            Ok(Some(NativePackage {
+                version,
+                arch: manager.arch().to_owned(),
+            }))
+        }
+    }
+}
+
+pub fn query_sync(manager: &HostManager, package: &str) -> Result<Option<NativePackage>, NativeError> {
+    let (program, args) = match manager {
+        HostManager::Apt { .. } => (
+            "/usr/bin/dpkg-query",
+            vec![
+                "-W".to_owned(),
+                "-f=${Status}\t${Version}\t${Architecture}\n".to_owned(),
+                package.to_owned(),
+            ],
+        ),
+        HostManager::Dnf5 { .. } => (
+            "/usr/bin/rpm",
+            vec![
+                "-q".to_owned(),
+                "--qf".to_owned(),
+                "%{VERSION}-%{RELEASE}\t%{ARCH}\n".to_owned(),
+                package.to_owned(),
+            ],
+        ),
+        HostManager::Pacman => ("/usr/bin/pacman", vec!["-Q".to_owned(), package.to_owned()]),
+    };
+    let output = std::process::Command::new(program)
+        .args(&args)
+        .env("LC_ALL", "C")
+        .env("LANG", "C")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|error| NativeError::new("host_unavailable", error.to_string()))?;
+    if !output.status.success() {
+        return Ok(None);
+    }
+    let stdout = output.stdout;
+    let text = String::from_utf8_lossy(&stdout);
+    let line = text.lines().find(|line| !line.trim().is_empty()).unwrap_or_default();
+    match manager {
+        HostManager::Apt { .. } => {
+            let mut parts = line.split('\t');
+            let status = parts.next().unwrap_or_default();
+            let version = parts.next().unwrap_or_default().trim().to_owned();
+            let arch = parts.next().unwrap_or_default().trim().to_owned();
+            if !status.contains("install ok installed") || version.is_empty() {
+                return Ok(None);
+            }
+            Ok(Some(NativePackage { version, arch }))
+        }
+        HostManager::Dnf5 { .. } => {
+            let mut parts = line.split('\t');
+            let version = parts.next().unwrap_or_default().trim().to_owned();
+            let arch = parts.next().unwrap_or_default().trim().to_owned();
+            if version.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(NativePackage { version, arch }))
+            }
+        }
+        HostManager::Pacman => {
+            let mut parts = line.split_whitespace();
+            let name = parts.next().unwrap_or_default();
+            let version = parts.next().unwrap_or_default().trim().to_owned();
+            if name != package || version.is_empty() {
+                return Ok(None);
+            }
+            Ok(Some(NativePackage {
+                version,
+                arch: manager.arch().to_owned(),
+            }))
+        }
+    }
+}
+
+pub async fn resolve(
+    manager: &HostManager,
+    payload: &Path,
+    package: &str,
+    version: &str,
+    arch: &str,
+    scratch: &Path,
+) -> Result<NativePlan, NativeError> {
+    if !manager.accepts_arch(arch) {
+        return Err(NativeError::new(
+            "incompatible_arch",
+            format!("{} packages do not fit this host architecture", manager.id()),
+        ));
+    }
+    let payload_text = payload.display().to_string();
+    let mut plan = match manager {
+        HostManager::Apt { .. } => {
+            let (code, stdout, stderr) = run(
+                "/usr/bin/apt-get",
+                &[
+                    "-s".to_owned(),
+                    "--no-install-recommends".to_owned(),
+                    "-o".to_owned(),
+                    "Debug::NoLocking=1".to_owned(),
+                    "install".to_owned(),
+                    payload_text.clone(),
+                ],
+                Duration::from_secs(120),
+            )
+            .await?;
+            let text = format!(
+                "{}\n{}",
+                String::from_utf8_lossy(&stdout),
+                String::from_utf8_lossy(&stderr)
+            );
+            if code != 0 {
+                return Err(NativeError::new(
+                    "resolve_failed",
+                    format!(
+                        "the host APT resolver rejected the request: {}",
+                        output_tail(&stdout, &stderr)
+                    ),
+                ));
+            }
+            parse_apt_simulate(&text, package)?
+        }
+        HostManager::Dnf5 { .. } => {
+            for dir in ["txn", "cache", "tmp"] {
+                std::fs::create_dir_all(scratch.join(dir))
+                    .map_err(|error| NativeError::new("storage_failed", error.to_string()))?;
+            }
+            let txn = scratch.join("txn");
+            let (code, stdout, stderr) = run(
+                "/usr/bin/dnf5",
+                &[
+                    format!("--setopt=cachedir={}", scratch.join("cache").display()),
+                    format!("--setopt=persistdir={}", scratch.join("tmp").display()),
+                    "--setopt=install_weak_deps=False".to_owned(),
+                    "--setopt=localpkg_gpgcheck=0".to_owned(),
+                    "-y".to_owned(),
+                    "install".to_owned(),
+                    format!("--store={}", txn.display()),
+                    payload_text.clone(),
+                ],
+                Duration::from_secs(300),
+            )
+            .await?;
+            if code != 0 {
+                return Err(NativeError::new(
+                    "resolve_failed",
+                    format!(
+                        "the host DNF5 resolver rejected the request: {}",
+                        output_tail(&stdout, &stderr)
+                    ),
+                ));
+            }
+            let transaction = std::fs::read_to_string(txn.join("transaction.json"))
+                .map_err(|_| NativeError::new("resolve_failed", "the DNF5 transaction was not stored"))?;
+            let parsed = crate::services::packages::dnf::parse_transaction(&transaction)
+                .map_err(|error| NativeError::new("resolve_failed", error.message))?;
+            if !parsed.other.is_empty() {
+                return Err(NativeError::new(
+                    "unapproved_transaction",
+                    "the host DNF5 resolver requested a non-install action",
+                ));
+            }
+            let installed_bytes = std::fs::read_dir(txn.join("packages"))
+                .map(|entries| {
+                    entries
+                        .flatten()
+                        .filter_map(|entry| entry.metadata().ok().map(|meta| meta.len()))
+                        .sum()
+                })
+                .unwrap_or(0);
+            NativePlan {
+                resolved: parsed.install,
+                download_bytes: installed_bytes,
+                installed_bytes,
+                warnings: Vec::new(),
+            }
+        }
+        HostManager::Pacman => {
+            let (code, stdout, stderr) = run(
+                "/usr/bin/pacman",
+                &[
+                    "-S".to_owned(),
+                    "--print".to_owned(),
+                    "--print-format".to_owned(),
+                    "%n %v %s".to_owned(),
+                    payload_text.clone(),
+                ],
+                Duration::from_secs(120),
+            )
+            .await?;
+            if code != 0 {
+                return Err(NativeError::new(
+                    "resolve_failed",
+                    format!(
+                        "the host pacman resolver rejected the request: {}",
+                        output_tail(&stdout, &stderr)
+                    ),
+                ));
+            }
+            let mut plan = NativePlan::default();
+            for line in String::from_utf8_lossy(&stdout).lines() {
+                let mut parts = line.split_whitespace();
+                let name = parts.next().unwrap_or_default();
+                let version = parts.next().unwrap_or_default();
+                let size: u64 = parts.next().unwrap_or_default().parse().unwrap_or(0);
+                if !name.is_empty() && !version.is_empty() {
+                    plan.resolved.push(format!("{name} {version}"));
+                    plan.download_bytes = plan.download_bytes.saturating_add(size);
+                }
+            }
+            if plan.resolved.is_empty() {
+                return Err(NativeError::new(
+                    "resolve_failed",
+                    "the host pacman resolver produced no transaction",
+                ));
+            }
+            plan
+        }
+    };
+    match query(manager, package).await? {
+        Some(installed) if installed.version == version => {
+            return Err(NativeError::new(
+                "already_installed",
+                format!("{package} {version} is already installed on this host"),
+            ));
+        }
+        Some(installed) => {
+            plan.warnings.push(format!(
+                "This replaces the host package {package} {version} with the local version {}.",
+                installed.version
+            ));
+        }
+        None => {}
+    }
+    Ok(plan)
+}
+
+pub async fn install(manager: &HostManager, payload: &Path, package: &str, version: &str) -> Result<(), NativeError> {
+    let payload_text = payload.display().to_string();
+    match manager {
+        HostManager::Apt { .. } => {
+            run_privileged(
+                "/usr/bin/apt-get",
+                &[
+                    "-y".to_owned(),
+                    "--no-install-recommends".to_owned(),
+                    "install".to_owned(),
+                    payload_text,
+                ],
+                Duration::from_secs(600),
+            )
+            .await?;
+        }
+        HostManager::Dnf5 { .. } => {
+            run_privileged(
+                "/usr/bin/dnf5",
+                &[
+                    "--setopt=install_weak_deps=False".to_owned(),
+                    "--setopt=localpkg_gpgcheck=0".to_owned(),
+                    "-y".to_owned(),
+                    "install".to_owned(),
+                    payload_text,
+                ],
+                Duration::from_secs(600),
+            )
+            .await?;
+        }
+        HostManager::Pacman => {
+            run_privileged(
+                "/usr/bin/pacman",
+                &["-S".to_owned(), "--noconfirm".to_owned(), payload_text],
+                Duration::from_secs(600),
+            )
+            .await?;
+        }
+    }
+    let installed = query(manager, package)
+        .await?
+        .ok_or_else(|| NativeError::new("install_failed", "the host package manager did not install the package"))?;
+    if installed.version != version {
+        return Err(NativeError::new(
+            "identity_changed",
+            format!("the host installed {} instead of {version}", installed.version),
+        ));
+    }
+    Ok(())
+}
+
+pub async fn remove(manager: &HostManager, package: &str) -> Result<(), NativeError> {
+    let args = match manager {
+        HostManager::Apt { .. } => vec!["-y".to_owned(), "remove".to_owned(), package.to_owned()],
+        HostManager::Dnf5 { .. } => vec!["-y".to_owned(), "remove".to_owned(), package.to_owned()],
+        HostManager::Pacman => vec!["-R".to_owned(), "--noconfirm".to_owned(), package.to_owned()],
+    };
+    let program = match manager {
+        HostManager::Apt { .. } => "/usr/bin/apt-get",
+        HostManager::Dnf5 { .. } => "/usr/bin/dnf5",
+        HostManager::Pacman => "/usr/bin/pacman",
+    };
+    run_privileged(program, &args, Duration::from_secs(600)).await?;
+    if query(manager, package).await?.is_some() {
+        return Err(NativeError::new(
+            "remove_failed",
+            "the host package is still installed after removal",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn os_release_maps_supported_hosts() {
+        assert_eq!(
+            parse_os_release("ID=pika\nID_LIKE=debian\nVERSION_CODENAME=nest\n"),
+            Some(HostManager::Apt {
+                codename: "nest".to_owned()
+            })
+        );
+        assert_eq!(
+            parse_os_release("ID=ubuntu\nID_LIKE=debian\nUBUNTU_CODENAME=noble\nVERSION_CODENAME=noble\n"),
+            Some(HostManager::Apt {
+                codename: "noble".to_owned()
+            })
+        );
+        assert_eq!(
+            parse_os_release("ID=fedora\nVERSION_ID=43\n"),
+            Some(HostManager::Dnf5 {
+                release: "43".to_owned()
+            })
+        );
+        assert_eq!(parse_os_release("ID=arch\n"), Some(HostManager::Pacman));
+        assert_eq!(parse_os_release("ID=alpine\n"), None);
+    }
+
+    #[test]
+    fn apt_simulation_lists_transaction_and_sizes() {
+        let output = "Reading package lists...\nInst desk-clock (2.4.0-1ubuntu1 local [amd64])\nInst zenity (4.0.1-1build3 Ubuntu:24.04/noble [amd64])\nNeed to get 1,234 kB of archives.\nAfter this operation, 4,096 kB of additional disk space will be used.\n";
+        let plan = parse_apt_simulate(output, "desk-clock").unwrap();
+        assert_eq!(plan.resolved, vec!["desk-clock=2.4.0-1ubuntu1", "zenity=4.0.1-1build3"]);
+        assert_eq!(plan.download_bytes, 1_234_000);
+        assert_eq!(plan.installed_bytes, 4_096_000);
+    }
+
+    #[test]
+    fn apt_simulation_detects_already_installed() {
+        let output =
+            "aio-pac-manager is already the newest version (0.1.0-1).\n0 upgraded, 0 newly installed, 0 to remove.\n";
+        let error = parse_apt_simulate(output, "aio-pac-manager").unwrap_err();
+        assert_eq!(error.code, "already_installed");
+    }
+}

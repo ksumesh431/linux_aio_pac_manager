@@ -60,12 +60,14 @@ The pinned profiles embedded in the executable are:
 | ubuntu-24.04-gui-test | shared GUI base 24.04 (apt >=2.7,<3) | 161 MiB |
 
 Podman 5.8.x rootless is the tested runtime; a missing or incompatible Podman disables only
-the affected guest profiles and is shown in the source screen. Each profile also requires
-its pinned local runtime image (`localhost/aio-*-test:dev` at the digest recorded in
-`resources/guest-profiles/`) in the user's Podman store; the manager does not download or
-build that image, so a guest source stays unavailable until it is present. Rootless image
-storage grows by the downloaded base plus each installed guest layer; remove unused guest
-copies from the Installed screen to reclaim them.
+the affected guest profiles and is shown in the source screen. Packages matching the host
+family and architecture install through the host package manager after the normal system
+authorization prompt. Foreign packages use a matching guest: the manager automatically
+pulls the pinned base image when the verified runtime image is absent and resolves missing
+dependencies from the distribution's official repositories using the embedded pinned signing
+keys. A local package or catalog source that needs a third-party repository still needs a
+reviewed source. Rootless image storage grows by the downloaded base plus each installed
+guest layer; remove unused guest copies from the Installed screen to reclaim them.
 
 ## Upgrade, restore and rollback
 

@@ -557,6 +557,14 @@ pub enum Locator {
         #[serde(default)]
         recipe_digest: Option<String>,
     },
+    Native {
+        manager: String,
+        package: String,
+        version: String,
+        arch: String,
+        entry_id: String,
+        executable: Vec<String>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -583,7 +591,7 @@ impl Receipt {
         }
         if !matches!(
             self.provider.as_str(),
-            "appimage" | "tar" | "flatpak" | "guest" | "apt" | "dnf" | "pacman" | "aur" | "apk"
+            "appimage" | "tar" | "flatpak" | "guest" | "native" | "apt" | "dnf" | "pacman" | "aur" | "apk"
         ) {
             return Err(LibraryError::Receipt(format!("unknown provider {}", self.provider)));
         }
@@ -664,6 +672,28 @@ impl Locator {
                 }
                 if let Some(digest) = recipe_digest {
                     require_hash("locator.recipeDigest", digest)?;
+                }
+            }
+            Self::Native {
+                manager,
+                package,
+                version,
+                arch,
+                entry_id,
+                executable,
+            } => {
+                if !matches!(manager.as_str(), "apt" | "dnf5" | "pacman") {
+                    return Err(LibraryError::Receipt("the native manager is not supported".to_owned()));
+                }
+                require_text("locator.package", package)?;
+                require_text("locator.version", version)?;
+                require_text("locator.arch", arch)?;
+                require_key("locator.entryId", entry_id)?;
+                if executable.is_empty() {
+                    return Err(LibraryError::Receipt("the native executable is missing".to_owned()));
+                }
+                for part in executable {
+                    require_text("locator.executable", part)?;
                 }
             }
         }

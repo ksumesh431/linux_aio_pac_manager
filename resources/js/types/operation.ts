@@ -115,6 +115,7 @@ export interface FlatpakPlan {
 }
 
 export interface DebPlan {
+    mode?: string;
     installationKey: string;
     operationKey: string;
     intakeKey: string;
@@ -147,6 +148,7 @@ export interface DebPlan {
 }
 
 export interface RpmPlan {
+    mode?: string;
     installationKey: string;
     operationKey: string;
     intakeKey: string;
@@ -187,6 +189,7 @@ export interface PacmanTarget {
 }
 
 export interface PacmanPlan {
+    mode?: string;
     installationKey: string;
     operationKey: string;
     intakeKey: string;
