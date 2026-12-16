@@ -95,9 +95,10 @@ schema backups. An incompatible newer database is refused rather than rewritten.
 - This first candidate is verified on the documented Debian-family reference environment and
   the distribution package variants listed in the tested matrix below; it does not claim
   universal portability to untested hosts.
-- The artifacts are signed with a candidate rehearsal key (`47EE9E07C183E1BFFAF57979FBE09D7D6B14F7E1`)
-  and its public key is published with the candidate. Production publication/key custody and
-  final channel ownership remain the S23 release handoff.
+- Local rehearsal artifacts are signed with a local candidate rehearsal key whose public key
+  is published with the candidate (`release-public.asc`); production releases are signed by CI
+  with the production key in the protected `release` environment. Production publication/key
+  custody and final channel ownership remain the S23 release handoff.
 - Slackware guest packages do not automatically resolve missing dependencies (the pkgtools
   format has no solver); other package families resolve from pinned official repositories.
 
