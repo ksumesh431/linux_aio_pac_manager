@@ -324,6 +324,22 @@ pub fn parse_apt_simulate(output: &str, package: &str) -> Result<NativePlan, Nat
     Ok(plan)
 }
 
+fn parse_rpm_query(line: &str) -> Option<(String, String)> {
+    let mut parts = line.split('\t');
+    let epoch = parts.next()?.trim();
+    let version = parts.next()?.trim();
+    let arch = parts.next()?.trim();
+    if version.is_empty() || arch.is_empty() {
+        return None;
+    }
+    let full = if epoch.is_empty() || epoch == "0" || epoch == "(none)" {
+        version.to_owned()
+    } else {
+        format!("{epoch}:{version}")
+    };
+    Some((full, arch.to_owned()))
+}
+
 pub async fn query(manager: &HostManager, package: &str) -> Result<Option<NativePackage>, NativeError> {
     let (program, args) = match manager {
         HostManager::Apt { .. } => (
@@ -339,7 +355,7 @@ pub async fn query(manager: &HostManager, package: &str) -> Result<Option<Native
             vec![
                 "-q".to_owned(),
                 "--qf".to_owned(),
-                "%{VERSION}-%{RELEASE}\\t%{ARCH}\\n".to_owned(),
+                "%{EPOCHNUM}\\t%{VERSION}-%{RELEASE}\\t%{ARCH}\\n".to_owned(),
                 package.to_owned(),
             ],
         ),
@@ -363,14 +379,10 @@ pub async fn query(manager: &HostManager, package: &str) -> Result<Option<Native
             Ok(Some(NativePackage { version, arch }))
         }
         HostManager::Dnf5 { .. } => {
-            let mut parts = line.split('\t');
-            let version = parts.next().unwrap_or_default().trim().to_owned();
-            let arch = parts.next().unwrap_or_default().trim().to_owned();
-            if version.is_empty() {
-                Ok(None)
-            } else {
-                Ok(Some(NativePackage { version, arch }))
-            }
+            let Some((version, arch)) = parse_rpm_query(line) else {
+                return Ok(None);
+            };
+            Ok(Some(NativePackage { version, arch }))
         }
         HostManager::Pacman => {
             let mut parts = line.split_whitespace();
@@ -402,7 +414,7 @@ pub fn query_sync(manager: &HostManager, package: &str) -> Result<Option<NativeP
             vec![
                 "-q".to_owned(),
                 "--qf".to_owned(),
-                "%{VERSION}-%{RELEASE}\t%{ARCH}\n".to_owned(),
+                "%{EPOCHNUM}\t%{VERSION}-%{RELEASE}\t%{ARCH}\n".to_owned(),
                 package.to_owned(),
             ],
         ),
@@ -435,14 +447,10 @@ pub fn query_sync(manager: &HostManager, package: &str) -> Result<Option<NativeP
             Ok(Some(NativePackage { version, arch }))
         }
         HostManager::Dnf5 { .. } => {
-            let mut parts = line.split('\t');
-            let version = parts.next().unwrap_or_default().trim().to_owned();
-            let arch = parts.next().unwrap_or_default().trim().to_owned();
-            if version.is_empty() {
-                Ok(None)
-            } else {
-                Ok(Some(NativePackage { version, arch }))
-            }
+            let Some((version, arch)) = parse_rpm_query(line) else {
+                return Ok(None);
+            };
+            Ok(Some(NativePackage { version, arch }))
         }
         HostManager::Pacman => {
             let mut parts = line.split_whitespace();
@@ -564,7 +572,7 @@ pub async fn resolve(
             let (code, stdout, stderr) = run(
                 "/usr/bin/pacman",
                 &[
-                    "-S".to_owned(),
+                    "-U".to_owned(),
                     "--print".to_owned(),
                     "--print-format".to_owned(),
                     "%n %v %s".to_owned(),
@@ -653,7 +661,7 @@ pub async fn install(manager: &HostManager, payload: &Path, package: &str, versi
         HostManager::Pacman => {
             run_privileged(
                 "/usr/bin/pacman",
-                &["-S".to_owned(), "--noconfirm".to_owned(), payload_text],
+                &["-U".to_owned(), "--noconfirm".to_owned(), payload_text],
                 Duration::from_secs(600),
             )
             .await?;
@@ -727,6 +735,23 @@ mod tests {
         assert_eq!(plan.resolved, vec!["desk-clock=2.4.0-1ubuntu1", "zenity=4.0.1-1build3"]);
         assert_eq!(plan.download_bytes, 1_234_000);
         assert_eq!(plan.installed_bytes, 4_096_000);
+    }
+
+    #[test]
+    fn rpm_query_normalizes_missing_epochs() {
+        assert_eq!(
+            parse_rpm_query("0\t1.2.3-1.fc43\tx86_64"),
+            Some(("1.2.3-1.fc43".to_owned(), "x86_64".to_owned()))
+        );
+        assert_eq!(
+            parse_rpm_query("(none)\t1.2.3-1.fc43\tx86_64"),
+            Some(("1.2.3-1.fc43".to_owned(), "x86_64".to_owned()))
+        );
+        assert_eq!(
+            parse_rpm_query("2\t1.2.3-1.fc43\tx86_64"),
+            Some(("2:1.2.3-1.fc43".to_owned(), "x86_64".to_owned()))
+        );
+        assert_eq!(parse_rpm_query("0\t\tx86_64"), None);
     }
 
     #[test]
