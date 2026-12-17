@@ -105,18 +105,17 @@ def choose(port, session, path):
     fl.click_button(port, session, "Open package…", exact=True)
     dialog = wait_for(lambda: next((row for row in windows() if row[0] not in existing), None))
     run("wmctrl", "-ia", dialog[0])
-    wait_for(lambda: int(run("xdotool", "getactivewindow")) == int(dialog[0], 16))
-    time.sleep(0.6)
-    run("xdotool", "key", "ctrl+l")
+    time.sleep(0.8)
+    run("xdotool", "key", "--clearmodifiers", "ctrl+l")
     time.sleep(0.5)
-    run("xdotool", "key", "ctrl+a")
+    run("xdotool", "key", "--clearmodifiers", "ctrl+a")
     time.sleep(0.15)
     for _ in range(3):
-        run("xdotool", "key", "BackSpace")
+        run("xdotool", "key", "--clearmodifiers", "BackSpace")
         time.sleep(0.08)
     run("xdotool", "type", "--clearmodifiers", "--delay", "20", str(path))
     time.sleep(0.5)
-    run("xdotool", "key", "Return")
+    run("xdotool", "key", "--clearmodifiers", "Return")
     fl.wait_for_text(port, session, "Inspect files", time.time() + 40)
 
 
@@ -178,19 +177,24 @@ def start_driver(root):
 def install_from_catalog(port, session):
     fl.execute(port, session, "location.href = '/';")
     fl.wait_for_text(port, session, "Flatpak applications", time.time() + 60)
+    select = os.environ.get("AIO_FLATPAK_SELECT", "")
     fl.execute(
         port,
         session,
         """
-        const row = [...document.querySelectorAll('li')].find((item) => item.querySelector('button'));
-        if (!row) throw new Error('no Flatpak offer');
+        const select = arguments[0];
+        const rows = [...document.querySelectorAll('li')].filter((item) => item.querySelector('button'));
+        const row = select ? rows.find((item) => item.innerText.includes(select)) : rows[0];
+        if (!row) throw new Error('no matching Flatpak offer: ' + select);
         row.querySelector('button').click();
         return true;
         """,
+        [select],
     )
     wait_advanced(port, session, "Review the plan", 60)
     press(port, session, "Install", exact=True)
-    fl.wait_for_reloaded_text(port, session, "is ready in the library", time.time() + 90)
+    install_wait = float(os.environ.get("AIO_FLATPAK_INSTALL_WAIT", "90"))
+    fl.wait_for_reloaded_text(port, session, "is ready in the library", time.time() + install_wait)
 
 
 def remove_app(port, session, key):

@@ -1561,3 +1561,24 @@ Frozen artifacts: `~/.cache/aio-s23/73dd1d8/` (`.deb` 14,487,604 B `57b1c7b2…`
 **Deferred / remaining.** Ubuntu APT, Fedora DNF5 and Arch pacman 50-cycle adapter soaks were started on `d24b7bc` and stopped by owner after ~15 minutes (`STOPPED_BY_OWNER` in `~/.cache/aio-s23/logs/d24-chain-status.txt`); no soak pass is claimed. Still pending: X05 idle/launch/search budgets, packaged host/clean-VM lifecycle reruns, guest-adapter soaks later, real drag-drop/VM matrix, owner pilot (incl. Ubuntu 26.04) and owner go/no-go. Snap is deferred until S24–S26; in-app AppImage/Flatpak updates are deferred until S27–S29.
 
 **Candidate state.** Source candidate remains `d24b7bc` with frozen artifacts in `~/.cache/aio-s23/d24b7bc/` (`.deb` `5f2ac982…`, RPM `10238616…`, Arch `cc5f5190…`, stripped binary `85c67797…`); final `.deb` installed. S23 remains **blocked / release NO-GO**.
+
+### S23-21 · Real-app Flatpak and AppImage matrix — candidate `d24b7bc`
+
+2026-12-18 · source `d24b7bc` plus e2e harness fix · S23/D40 · status **real Obsidian/Neovim AppImage and Obsidian/Neovim Flathub checks pass; updates not implemented; release remains NO-GO**.
+
+**Owner request.** Run the same real-app install/reinstall/uninstall coverage with popular apps for AppImage and Flatpak (not only local fixtures).
+
+**Real AppImage checks (installed `d24b7bc`, M2).**
+- Downloaded official `Obsidian-1.15.1.AppImage` (131.8 MiB) and `nvim-linux-x86_64.appimage` (11.4 MiB) to `~/Downloads/app-matrix/appimage/`.
+- For each app in a fresh isolated root, real GTK picker → Preview (`AppImage (type2) is ready to install`) → **Install…** → single review (`provider appimage`, `profile portable`, staged SHA-256) → Install → Open/Installed state → Remove → select same file again → reinstall with a new installation key → Remove:
+  - Obsidian: install **2.56 s**, remove **0.76 s**; reinstall **2.57 s**, remove **0.76 s**; both operations succeeded/cancelled as expected; zero app dirs/exports/orphan rows after each removal.
+  - Neovim: install **0.36 s**, remove **0.16 s**; reinstall **0.36 s**, remove **0.16 s**; two distinct installation keys; zero residue.
+- Both passed `MATRIX_PASS appimage` twice.
+
+**Real Flathub checks (installed `d24b7bc`, M2, isolated user Flatpak roots).**
+- Downloaded `md.obsidian.Obsidian.flatpakref` and `io.neovim.nvim.flatpakref` from Flathub into `~/Downloads/app-matrix/flatpak/`.
+- Obsidian (`app/md.obsidian.Obsidian/x86_64/stable`): real picker → remote review → Apply source change (registers reviewed Flathub remote/key) → catalog offer selection matching `md.obsidian.Obsidian` → Install from Flathub (app + shared runtime) → Remove; `FLATPAK_REF_PASS`, `FLATPAK_REF_REMOVAL_PASS`.
+- Neovim (`app/io.neovim.nvim/x86_64/stable`): same real picker → remote review → apply source → catalog install → remove; `FLATPAK_REF_PASS`, `FLATPAK_REF_REMOVAL_PASS`; then same-session reinstall (second catalog install after removal) produced a new installation key and removed cleanly (`FLATPAK_REAL_REINSTALL_PASS`).
+- Harness fixes in `tests/e2e/flatpak_intake.py`: clear the GTK location entry before typing, tolerate slower picker focus, support selecting the requested catalog offer with `AIO_FLATPAK_SELECT` (the first real Flathub attempt clicked the first catalog row, `ai.jan.Jan`, and timed out; selecting the requested row fixed the harness), and allow configurable install wait. No product-code defect was found for the real-app flows; `.flatpakref` source review registers the remote and the catalog lists its apps.
+
+**Still pending / explicit scope.** AppImage/Flatpak in-app updates are **not implemented until Phase 2 S27–S29**; no Update control exists in this build, so update testing is deferred. Scripted M2 Dolphin drop remains a harness limitation (picker and provider flows pass; real VM file-manager drops remain). Guest-adapter soaks are stopped/deferred as recorded in S23-20. X05/packaged/VM/owner-pilot/go-no-go remain pending. Candidate artifacts remain `~/.cache/aio-s23/d24b7bc/`; S23 remains **blocked / release NO-GO**.
