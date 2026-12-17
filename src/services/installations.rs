@@ -9857,10 +9857,26 @@ fn host_arch() -> &'static str {
 }
 
 fn fallback_name(source_name: &str) -> String {
-    let stem = source_name
-        .strip_suffix(".AppImage")
-        .or_else(|| source_name.strip_suffix(".appimage"))
-        .unwrap_or(source_name);
+    const SUFFIXES: [&str; 10] = [
+        ".appimage",
+        ".tar.gz",
+        ".tgz",
+        ".tar.xz",
+        ".txz",
+        ".tar.zst",
+        ".tar.bz2",
+        ".tbz2",
+        ".tar",
+        "",
+    ];
+    let lower = source_name.to_ascii_lowercase();
+    let mut stem = source_name;
+    for suffix in SUFFIXES {
+        if !suffix.is_empty() && lower.ends_with(suffix) && source_name.len() >= suffix.len() {
+            stem = &source_name[..source_name.len() - suffix.len()];
+            break;
+        }
+    }
     let cleaned: String = stem
         .trim()
         .chars()

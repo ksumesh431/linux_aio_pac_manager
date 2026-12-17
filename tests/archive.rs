@@ -244,6 +244,62 @@ fn multiple_executable_candidates_require_a_choice() {
 }
 
 #[test]
+fn special_mode_bits_are_normalized_and_never_preserved() {
+    let temp = tempdir().unwrap();
+    let archive_path = temp.path().join("setuid.tar");
+    write_archive(
+        &archive_path,
+        Compression::Tar,
+        &[
+            item("AppRun", 0o6755, probe()),
+            item("data.txt", 0o4644, b"data".to_vec()),
+        ],
+    );
+    let preview = inspect(&archive_path).unwrap();
+    assert_eq!(preview.entry.as_deref(), Some("AppRun"));
+    assert!(preview.inventory.paths.iter().all(|entry| entry.mode & 0o7000 == 0));
+    let destination = temp.path().join("setuid-out");
+    extract(
+        &archive_path,
+        &destination,
+        preview.wrapper.as_deref(),
+        &preview.inventory,
+        ArchiveLimits::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        fs::metadata(destination.join("AppRun")).unwrap().permissions().mode() & 0o7777,
+        0o500
+    );
+    assert_eq!(
+        fs::metadata(destination.join("data.txt")).unwrap().permissions().mode() & 0o7777,
+        0o600
+    );
+}
+
+#[test]
+fn electron_helpers_and_shared_libraries_are_not_entrypoint_choices() {
+    let temp = tempdir().unwrap();
+    let archive_path = temp.path().join("code-stable-x64-1.0.tar.gz");
+    write_archive(
+        &archive_path,
+        Compression::Gzip,
+        &[
+            dir("VSCode-linux-x64"),
+            item("VSCode-linux-x64/code", 0o755, probe()),
+            item("VSCode-linux-x64/chrome-sandbox", 0o4755, probe()),
+            item("VSCode-linux-x64/chrome_crashpad_handler", 0o755, probe()),
+            item("VSCode-linux-x64/libffmpeg.so", 0o755, probe()),
+            item("VSCode-linux-x64/libvk.so.1", 0o755, probe()),
+        ],
+    );
+    let preview = inspect(&archive_path).unwrap();
+    assert_eq!(preview.wrapper.as_deref(), Some("VSCode-linux-x64"));
+    assert_eq!(preview.entry.as_deref(), Some("code"));
+    assert!(preview.choices.is_empty());
+}
+
+#[test]
 fn desktop_exec_selects_a_contained_binary_and_metadata() {
     let temp = tempdir().unwrap();
     let archive_path = temp.path().join("desktop.tar");
@@ -291,7 +347,6 @@ fn unsafe_archives_are_rejected_before_extraction() {
                 item("AppRun/child", 0o644, b"x".to_vec()),
             ],
         ),
-        ("setuid", vec![item("AppRun", 0o4755, probe())]),
         ("fifo", vec![item("AppRun", 0o755, probe()), fifo("pipe")]),
     ];
     for (name, items) in cases {

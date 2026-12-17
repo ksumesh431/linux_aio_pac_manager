@@ -405,12 +405,8 @@ pub fn inspect_with(path: &Path, limits: ArchiveLimits) -> Result<ArchivePreview
             }
         };
         let mode = entry.header().mode().map_err(archive_io_error)?;
-        if mode & 0o7000 != 0 {
-            return Err(ArchiveError::new(
-                "unsafe_mode",
-                format!("{raw_path} requests setuid, setgid or sticky bits"),
-            ));
-        }
+        // Special mode bits are ignored: inventory modes below are always
+        // normalized to 0700/0500/0600 and never preserve setuid/setgid/sticky.
         if raw.len() >= limits.max_entries {
             return Err(ArchiveError::new(
                 "too_many_entries",
@@ -723,6 +719,13 @@ fn validate_relative(path: &str, limits: &ArchiveLimits) -> Result<(), ArchiveEr
     Ok(())
 }
 
+fn is_runtime_helper(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
+    name.ends_with(".so")
+        || name.contains(".so.")
+        || matches!(name.as_str(), "chrome-sandbox" | "chrome_crashpad_handler")
+}
+
 fn choose_entry(
     entries: &[ArchiveEntry],
     metadata_files: &[(String, Vec<u8>)],
@@ -730,7 +733,9 @@ fn choose_entry(
 ) -> (Option<String>, Vec<String>) {
     let candidates: Vec<&ArchiveEntry> = entries
         .iter()
-        .filter(|entry| entry.kind == EntryKind::File && entry.executable && entry.is_elf)
+        .filter(|entry| {
+            entry.kind == EntryKind::File && entry.executable && entry.is_elf && !is_runtime_helper(&entry.path)
+        })
         .collect();
     if candidates.is_empty() {
         return (None, Vec::new());
