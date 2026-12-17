@@ -13,31 +13,50 @@ function stateLabel(state: string) {
 }
 
 function statusText(operation: OperationDetail) {
+    const kind = operation.kind;
     switch (operation.state) {
         case 'queued_plan':
         case 'planning':
-            return 'Preparing package…';
+            return kind === 'remove'
+                ? 'Preparing removal…'
+                : kind === 'check'
+                  ? 'Preparing check…'
+                  : 'Preparing package…';
         case 'awaiting_review':
             return 'Ready to review';
         case 'awaiting_choice':
             return 'Choose an option';
         case 'queued_apply':
         case 'applying':
+            if (kind === 'remove') {
+                return operation.review?.removal?.provider === 'native'
+                    ? 'Waiting for authorization and removing with the system package manager…'
+                    : 'Removing…';
+            }
+            if (kind === 'check') {
+                return 'Checking installed files…';
+            }
             return operation.deb?.mode === 'native' ||
                 operation.dnf?.mode === 'native' ||
                 operation.pacman?.mode === 'native'
                 ? 'Waiting for authorization and installing with the system package manager…'
                 : 'Installing…';
         case 'verifying':
-            return 'Verifying installation…';
+            return kind === 'remove' ? 'Verifying removal…' : 'Verifying installation…';
         case 'publishing':
-            return 'Finishing…';
+            return kind === 'remove' ? 'Finishing removal…' : 'Finishing…';
         case 'needs_repair':
         case 'queued_reconcile':
         case 'reconciling':
             return 'Needs attention';
         case 'succeeded':
-            return operation.kind === 'install' ? 'Installed' : stateLabel(operation.state);
+            return kind === 'install'
+                ? 'Installed'
+                : kind === 'remove'
+                  ? 'Removed'
+                  : kind === 'check'
+                    ? 'Check complete'
+                    : stateLabel(operation.state);
         case 'failed':
             return 'Failed';
         case 'cancelled':
