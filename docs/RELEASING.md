@@ -43,7 +43,8 @@ and [the ledger](plan/evidence.md).
    workflow can sign.
 
 The owner confirmed on 2026-12-15 that the three environment secrets were added.
-The first production workflow run is still pending.
+The first production workflow run (`50160055066`) published `v0.1.0` on 2026-12-17/18.
+Note: when checked during that release, the `release` environment's **Required reviewers** checkbox was unchecked; enable it before future releases.
 
 ## The key directory
 
