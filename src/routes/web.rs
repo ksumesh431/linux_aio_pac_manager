@@ -1,3 +1,4 @@
+use laravel::http::middleware::Timeout;
 use laravel::prelude::*;
 
 use crate::http::handlers::{
@@ -43,10 +44,14 @@ pub fn routes(route: &mut Router) {
         .middleware(desktop_only);
     route.get("/activity/{key}", operations::show).middleware(desktop_only);
     route.get("/intake/error", intake::error).middleware(desktop_only);
+    route
+        .get("/intake/preparing", intake::preparing)
+        .middleware(desktop_only);
     route.get("/intake/{key}", intake::show).middleware(desktop_only);
     route
         .post("/file-selections", file_selections::store)
-        .middleware(desktop_only);
+        .middleware(desktop_only)
+        .middleware(Timeout::none());
     route
         .post("/intake/{key}/installations", intake_installations::store)
         .middleware(desktop_only);

@@ -106,7 +106,8 @@ fn main() {
                                     let registry = laravel::resolve::<app::services::intake::IntakeRegistry>().await?;
                                     let tauri = laravel::resolve::<Tauri>().await?;
                                     let data_dir = tauri.data_dir()?;
-                                    match app::services::intake::accept_paths(&registry, &data_dir, paths).await {
+                                    let _ = tauri.main_window().navigate("/intake/preparing");
+                                    match app::services::intake::accept_or_reuse(&registry, &data_dir, paths).await {
                                         Ok(batch) => {
                                             tauri.main_window().navigate(&format!("/intake/{}", batch.key))?;
                                         }
@@ -135,6 +136,9 @@ fn main() {
                     let data_dir = tauri.data_dir()?;
                     state.begin();
                     let recovered = app::services::operations::recover_pending(Some(&data_dir)).await;
+                    if recovered.is_ok() {
+                        let _ = app::services::operations::prune_stale_staging(&data_dir).await;
+                    }
                     state.finish(recovered.is_ok());
                     recovered?;
                     let applications = app::services::installations::applications_dir()

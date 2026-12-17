@@ -145,6 +145,14 @@ impl PlanFailure {
     }
 }
 
+async fn blocking_plan<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, PlanFailure> + Send + 'static,
+) -> Result<T, PlanFailure> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|error| PlanFailure::new("storage_failed", error.to_string()))?
+}
+
 /// Inspect the staged bytes and build the exact install review.
 pub async fn plan_install(
     paths: &DesktopPaths,
@@ -287,8 +295,12 @@ pub async fn plan_tar_install(
             "the staged archive changed since it was inspected",
         ));
     }
-    let preview = crate::services::packages::archive::inspect(&staged)
-        .map_err(|error| PlanFailure::new(error.code, error.message))?;
+    let inspect_path = staged.clone();
+    let preview = blocking_plan(move || {
+        crate::services::packages::archive::inspect(&inspect_path)
+            .map_err(|error| PlanFailure::new(error.code, error.message))
+    })
+    .await?;
     if preview.entry.is_none() && preview.choices.is_empty() {
         return Err(PlanFailure::new(
             "no_entrypoint",
@@ -592,9 +604,7 @@ fn prepare_deb_mounts(
     let root = paths.staging_root(intake_key).join("guest");
     fs::create_dir_all(&root).map_err(|error| PlanFailure::new("storage", error.to_string()))?;
     let payload = root.join("payload.deb");
-    if !payload.exists() {
-        fs::copy(&staged, &payload).map_err(|error| PlanFailure::new("storage", error.to_string()))?;
-    }
+    link_or_copy(&staged, &payload).map_err(|error| PlanFailure::new("storage", error.to_string()))?;
     if let Some(source) = source {
         crate::services::packages::apt::prepare_guest_source(
             &root,
@@ -800,7 +810,13 @@ pub async fn plan_deb_install(
     require_key(&intake_key).map_err(|_| PlanFailure::new("invalid_request", "the staged package key is invalid"))?;
     let staged = paths.staging_root(&intake_key).join("input");
     verify_staged_file(&staged)?;
-    let package = apt::inspect(&staged).map_err(|error| PlanFailure::new(error.code, error.message))?;
+    let inspect_path = staged.clone();
+    let known_sha = intent.source_sha256.clone();
+    let package = blocking_plan(move || {
+        apt::inspect_with_sha256(&inspect_path, known_sha.as_deref())
+            .map_err(|error| PlanFailure::new(error.code, error.message))
+    })
+    .await?;
     if let Some(expected) = intent.source_sha256.as_deref()
         && expected != package.sha256
     {
@@ -809,9 +825,6 @@ pub async fn plan_deb_install(
             "the staged package digest changed",
         ));
     }
-    let payload = apt::inspect_payload(&staged).map_err(|error| PlanFailure::new(error.code, error.message))?;
-    let (entry_id, executable, display_name) = deb_entry(&package.package, &payload)
-        .ok_or_else(|| PlanFailure::new("no_entrypoint", "the package has no desktop entry or executable entry"))?;
     if intent.source_key.is_none()
         && intent.offer_key.is_none()
         && let Some(manager) = crate::services::packages::host::detect()
@@ -819,9 +832,10 @@ pub async fn plan_deb_install(
         && manager.accepts_arch(&package.architecture)
     {
         let payload_path = paths.staging_root(&intake_key).join("payload.deb");
-        if !payload_path.exists() {
-            fs::copy(&staged, &payload_path).map_err(|error| PlanFailure::new("storage", error.to_string()))?;
-        }
+        link_or_copy(&staged, &payload_path).map_err(|error| PlanFailure::new("storage", error.to_string()))?;
+        let entry_id = String::new();
+        let executable: Vec<String> = Vec::new();
+        let display_name = package.package.clone();
         let scratch = paths.staging_root(&intake_key).join("native");
         fs::create_dir_all(&scratch).map_err(|error| PlanFailure::new("storage", error.to_string()))?;
         let native = crate::services::packages::host::resolve(
@@ -892,6 +906,15 @@ pub async fn plan_deb_install(
             warnings,
         })));
     }
+    let inspect_path = staged.clone();
+    let package_name = package.package.clone();
+    let payload = blocking_plan(move || {
+        apt::inspect_payload_for(&inspect_path, &package_name)
+            .map_err(|error| PlanFailure::new(error.code, error.message))
+    })
+    .await?;
+    let (entry_id, executable, display_name) = deb_entry(&package.package, &payload)
+        .ok_or_else(|| PlanFailure::new("no_entrypoint", "the package has no desktop entry or executable entry"))?;
     let candidates = deb_candidates(paths, intent, operation_key, &package).await?;
     let viable: Vec<DebTargetChoice> = candidates.iter().filter(|item| item.viable).cloned().collect();
     if viable.is_empty() {
@@ -1416,15 +1439,11 @@ fn prepare_pacman_mounts(
     let root = paths.staging_root(intake_key).join("guest");
     fs::create_dir_all(&root).map_err(|error| PlanFailure::new("storage", error.to_string()))?;
     let payload = root.join("payload.pkg.tar.zst");
-    if !payload.exists() {
-        fs::copy(&staged, &payload).map_err(|error| PlanFailure::new("storage", error.to_string()))?;
-    }
+    link_or_copy(&staged, &payload).map_err(|error| PlanFailure::new("storage", error.to_string()))?;
     let staged_signature = paths.staging_root(intake_key).join("input.sig");
     if staged_signature.exists() {
         let signature = root.join("payload.pkg.tar.zst.sig");
-        if !signature.exists() {
-            fs::copy(&staged_signature, &signature).map_err(|error| PlanFailure::new("storage", error.to_string()))?;
-        }
+        link_or_copy(&staged_signature, &signature).map_err(|error| PlanFailure::new("storage", error.to_string()))?;
     }
     if let Some(source) = source {
         let normalized = pacman::NormalizedPacmanSource {
@@ -1480,7 +1499,11 @@ pub async fn plan_pacman_install(
     require_key(&intake_key).map_err(|_| PlanFailure::new("invalid_request", "the staged package key is invalid"))?;
     let staged = paths.staging_root(&intake_key).join("input");
     verify_staged_file(&staged)?;
-    let package = pacman::inspect(&staged).map_err(|error| PlanFailure::new(error.code, error.message))?;
+    let inspect_path = staged.clone();
+    let package = blocking_plan(move || {
+        pacman::inspect(&inspect_path).map_err(|error| PlanFailure::new(error.code, error.message))
+    })
+    .await?;
     if let Some(expected) = intent.source_sha256.as_deref()
         && expected != package.sha256
     {
@@ -1527,9 +1550,7 @@ pub async fn plan_pacman_install(
             })
             .ok_or_else(|| PlanFailure::new("no_entrypoint", "the package has no desktop entry or executable entry"))?;
         let payload_path = paths.staging_root(&intake_key).join("payload.pkg.tar.zst");
-        if !payload_path.exists() {
-            fs::copy(&staged, &payload_path).map_err(|error| PlanFailure::new("storage", error.to_string()))?;
-        }
+        link_or_copy(&staged, &payload_path).map_err(|error| PlanFailure::new("storage", error.to_string()))?;
         let scratch = paths.staging_root(&intake_key).join("native");
         fs::create_dir_all(&scratch).map_err(|error| PlanFailure::new("storage", error.to_string()))?;
         let native = crate::services::packages::host::resolve(
@@ -2368,9 +2389,7 @@ fn prepare_apk_mounts(
     let root = paths.staging_root(intake_key).join("guest");
     fs::create_dir_all(&root).map_err(|error| PlanFailure::new("storage", error.to_string()))?;
     let payload = root.join("payload.apk");
-    if !payload.exists() {
-        fs::copy(&staged, &payload).map_err(|error| PlanFailure::new("storage", error.to_string()))?;
-    }
+    link_or_copy(&staged, &payload).map_err(|error| PlanFailure::new("storage", error.to_string()))?;
     if let Some(source) = source {
         let normalized = apk::NormalizedApkSource {
             profile: source.profile.clone(),
@@ -2425,7 +2444,10 @@ pub async fn plan_apk_install(
     require_key(&intake_key).map_err(|_| PlanFailure::new("invalid_request", "the staged package key is invalid"))?;
     let staged = paths.staging_root(&intake_key).join("input");
     verify_staged_file(&staged)?;
-    let package = apk::inspect(&staged).map_err(|error| PlanFailure::new(error.code, error.message))?;
+    let inspect_path = staged.clone();
+    let package =
+        blocking_plan(move || apk::inspect(&inspect_path).map_err(|error| PlanFailure::new(error.code, error.message)))
+            .await?;
     if let Some(expected) = intent.source_sha256.as_deref()
         && expected != package.sha256
     {
@@ -2748,15 +2770,11 @@ fn prepare_xbps_mounts(
     fs::create_dir_all(&root).map_err(|error| PlanFailure::new("storage", error.to_string()))?;
     let filename = format!("{}-{}.{}.xbps", package.name, package.version, package.arch);
     let target = root.join(&filename);
-    if !target.exists() {
-        fs::copy(&staged, &target).map_err(|error| PlanFailure::new("storage", error.to_string()))?;
-    }
+    link_or_copy(&staged, &target).map_err(|error| PlanFailure::new("storage", error.to_string()))?;
     let signature = paths.staging_root(intake_key).join("input.sig2");
     if signature.exists() {
         let target = root.join(format!("{filename}.sig2"));
-        if !target.exists() {
-            fs::copy(&signature, &target).map_err(|error| PlanFailure::new("storage", error.to_string()))?;
-        }
+        link_or_copy(&signature, &target).map_err(|error| PlanFailure::new("storage", error.to_string()))?;
     }
     if let Some(source) = source {
         let normalized = xbps::NormalizedXbpsSource {
@@ -2810,7 +2828,11 @@ pub async fn plan_xbps_install(
     require_key(&intake_key).map_err(|_| PlanFailure::new("invalid_request", "the staged package key is invalid"))?;
     let staged = paths.staging_root(&intake_key).join("input");
     verify_staged_file(&staged)?;
-    let package = xbps::inspect(&staged).map_err(|error| PlanFailure::new(error.code, error.message))?;
+    let inspect_path = staged.clone();
+    let package = blocking_plan(move || {
+        xbps::inspect(&inspect_path).map_err(|error| PlanFailure::new(error.code, error.message))
+    })
+    .await?;
     if let Some(expected) = intent.source_sha256.as_deref()
         && expected != package.sha256
     {
@@ -3071,9 +3093,7 @@ fn prepare_slackware_mounts(
     let root = paths.staging_root(intake_key).join("guest");
     fs::create_dir_all(&root).map_err(|error| PlanFailure::new("storage", error.to_string()))?;
     let target = root.join(basename);
-    if !target.exists() {
-        fs::copy(&staged, &target).map_err(|error| PlanFailure::new("storage", error.to_string()))?;
-    }
+    link_or_copy(&staged, &target).map_err(|error| PlanFailure::new("storage", error.to_string()))?;
     slackware::prepare_offline_scratch(&root).map_err(|error| PlanFailure::new(error.code, error.message))?;
     Ok((
         root,
@@ -3108,8 +3128,13 @@ pub async fn plan_slackware_install(
         .clone()
         .filter(|name| name.ends_with(".tgz") || name.ends_with(".txz"))
         .ok_or_else(|| PlanFailure::new("invalid_name", "the Slackware package basename is missing"))?;
-    let package = slackware::inspect_named(&staged, &package_name)
-        .map_err(|error| PlanFailure::new(error.code, error.message))?;
+    let inspect_path = staged.clone();
+    let inspect_name = package_name.clone();
+    let package = blocking_plan(move || {
+        slackware::inspect_named(&inspect_path, &inspect_name)
+            .map_err(|error| PlanFailure::new(error.code, error.message))
+    })
+    .await?;
     if let Some(expected) = intent.source_sha256.as_deref()
         && expected != package.sha256
     {
@@ -3636,8 +3661,12 @@ pub async fn apply_xbps_install(paths: &DesktopPaths, plan: &XbpsInstallPlan) ->
             return Err(Failure::Known("stale_repodata".to_owned()));
         }
     }
-    let package = xbps::inspect(&paths.staging_root(&plan.intake_key).join("input"))
-        .map_err(|error| Failure::Known(error.code.to_owned()))?;
+    let inspect_path = paths.staging_root(&plan.intake_key).join("input");
+    let package = blocking_plan(move || {
+        xbps::inspect(&inspect_path).map_err(|error| PlanFailure::new(error.code, error.message))
+    })
+    .await
+    .map_err(|error| Failure::Known(error.code.to_owned()))?;
     let (_, mounts) = prepare_xbps_mounts(paths, &plan.intake_key, &package, source.as_ref())
         .map_err(|error| Failure::Known(error.code.to_owned()))?;
     let origin_json = serde_json::json!({
@@ -4583,9 +4612,7 @@ fn prepare_rpm_mounts(
     let root = paths.staging_root(intake_key).join("guest");
     fs::create_dir_all(&root).map_err(|error| PlanFailure::new("storage", error.to_string()))?;
     let payload = root.join("payload.rpm");
-    if !payload.exists() {
-        fs::copy(&staged, &payload).map_err(|error| PlanFailure::new("storage", error.to_string()))?;
-    }
+    link_or_copy(&staged, &payload).map_err(|error| PlanFailure::new("storage", error.to_string()))?;
     if let Some(source) = source {
         let normalized = dnf::NormalizedDnfSource {
             profile: source.profile.clone(),
@@ -4638,7 +4665,10 @@ pub async fn plan_rpm_install(
     require_key(&intake_key).map_err(|_| PlanFailure::new("invalid_request", "the staged package key is invalid"))?;
     let staged = paths.staging_root(&intake_key).join("input");
     verify_staged_file(&staged)?;
-    let package = dnf::inspect(&staged).map_err(|error| PlanFailure::new(error.code, error.message))?;
+    let inspect_path = staged.clone();
+    let package =
+        blocking_plan(move || dnf::inspect(&inspect_path).map_err(|error| PlanFailure::new(error.code, error.message)))
+            .await?;
     if package.is_source() {
         return Err(PlanFailure::new(
             "source_rpm",
@@ -4691,9 +4721,7 @@ pub async fn plan_rpm_install(
             })
             .ok_or_else(|| PlanFailure::new("no_entrypoint", "the package has no desktop entry or executable entry"))?;
         let payload_path = paths.staging_root(&intake_key).join("payload.rpm");
-        if !payload_path.exists() {
-            fs::copy(&staged, &payload_path).map_err(|error| PlanFailure::new("storage", error.to_string()))?;
-        }
+        link_or_copy(&staged, &payload_path).map_err(|error| PlanFailure::new("storage", error.to_string()))?;
         let scratch = paths.staging_root(&intake_key).join("native");
         fs::create_dir_all(&scratch).map_err(|error| PlanFailure::new("storage", error.to_string()))?;
         let native = crate::services::packages::host::resolve(
@@ -5289,6 +5317,16 @@ pub async fn apply_deb_install(paths: &DesktopPaths, plan: &DebInstallPlan) -> R
     Ok(())
 }
 
+fn link_or_copy(source: &Path, target: &Path) -> std::io::Result<()> {
+    if target.exists() {
+        return Ok(());
+    }
+    match fs::hard_link(source, target) {
+        Ok(()) => Ok(()),
+        Err(_) => fs::copy(source, target).map(|_| ()),
+    }
+}
+
 fn prepare_native_payload(
     paths: &DesktopPaths,
     intake_key: &str,
@@ -5299,9 +5337,7 @@ fn prepare_native_payload(
     let staged = root.join("input");
     verify_staged_file(&staged).map_err(|error| Failure::Known(error.code.to_owned()))?;
     let payload = root.join(filename);
-    if !payload.exists() {
-        fs::copy(&staged, &payload).map_err(|error| Failure::Known(format!("storage:{error}")))?;
-    }
+    link_or_copy(&staged, &payload).map_err(|error| Failure::Known(format!("storage:{error}")))?;
     fs::set_permissions(&payload, fs::Permissions::from_mode(0o600))
         .map_err(|error| Failure::Known(format!("storage:{error}")))?;
     Ok(payload)
@@ -5376,6 +5412,15 @@ async fn apply_native_install(
             Failure::Known(format!("database:{error}"))
         }
     })?;
+    let hash_path = payload.to_path_buf();
+    let actual_pin = tokio::task::spawn_blocking(move || crate::services::library::sha256_file(&hash_path))
+        .await
+        .map_err(|error| Failure::Known(format!("storage_failed:{error}")))?
+        .map_err(|error| Failure::Known(format!("unreadable:{error}")))?;
+    if actual_pin != source_sha256 {
+        close_reservation(installation_key).await;
+        return Err(Failure::Known("input_changed".to_owned()));
+    }
     if let Err(error) = host::install(manager, payload, native_id, version).await {
         close_reservation(installation_key).await;
         return Err(Failure::Known(error.code.to_owned()));
@@ -5392,6 +5437,25 @@ async fn apply_native_install(
     if observed.version != version || observed.arch != arch {
         return Err(Failure::Known("identity_changed".to_owned()));
     }
+    let discovered = match host::discover_entry(manager, native_id).await {
+        Ok(entry) => Some(entry),
+        Err(_) if entry_id.is_empty() || executable.is_empty() => {
+            return Err(Failure::Known("no_entrypoint".to_owned()));
+        }
+        Err(_) => None,
+    };
+    if let Some(display_name) = discovered.as_ref().and_then(|entry| entry.display_name.clone()) {
+        let installation_key = installation_key.to_owned();
+        let _ = db::query!(
+            "UPDATE installations SET display_name = {display_name}, updated_at = CURRENT_TIMESTAMP WHERE public_key = {installation_key}"
+        )
+        .update()
+        .await;
+    }
+    let (entry_id, executable) = match discovered {
+        Some(entry) => (entry.entry_id, entry.executable),
+        None => (entry_id.to_owned(), executable.to_vec()),
+    };
     publish_native_install(
         paths,
         installation_key,
@@ -5404,8 +5468,8 @@ async fn apply_native_install(
         channel,
         source_label,
         source_sha256,
-        entry_id,
-        executable,
+        &entry_id,
+        &executable,
     )
     .await
 }
@@ -5713,6 +5777,25 @@ async fn complete_native_install(
             return Err(Failure::Known("not_installed".to_owned()));
         }
     }
+    let discovered = match host::discover_entry(&manager, native_id).await {
+        Ok(entry) => Some(entry),
+        Err(_) if entry_id.is_empty() || executable.is_empty() => {
+            return Err(Failure::Known("no_entrypoint".to_owned()));
+        }
+        Err(_) => None,
+    };
+    if let Some(display_name) = discovered.as_ref().and_then(|entry| entry.display_name.clone()) {
+        let installation_key = installation_key.to_owned();
+        let _ = db::query!(
+            "UPDATE installations SET display_name = {display_name}, updated_at = CURRENT_TIMESTAMP WHERE public_key = {installation_key}"
+        )
+        .update()
+        .await;
+    }
+    let (entry_id, executable) = match discovered {
+        Some(entry) => (entry.entry_id, entry.executable),
+        None => (entry_id.to_owned(), executable.to_vec()),
+    };
     publish_native_install(
         paths,
         installation_key,
@@ -5725,8 +5808,8 @@ async fn complete_native_install(
         channel,
         source_label,
         source_sha256,
-        entry_id,
-        executable,
+        &entry_id,
+        &executable,
     )
     .await
 }

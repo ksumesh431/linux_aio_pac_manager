@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -759,6 +760,91 @@ async fn recover_terminal_offer_staging(workspace: &Path) -> Result<(), Operatio
             last_id = operation.id;
             discard_offer_staging(workspace, &operation).await;
         }
+    }
+    Ok(())
+}
+
+fn nonterminal_states() -> Vec<String> {
+    [
+        STATE_QUEUED_PLAN,
+        STATE_PLANNING,
+        STATE_AWAITING_CHOICE,
+        STATE_AWAITING_REVIEW,
+        STATE_QUEUED_APPLY,
+        STATE_APPLYING,
+        STATE_VERIFYING,
+        STATE_PUBLISHING,
+        STATE_NEEDS_REPAIR,
+        STATE_QUEUED_RECONCILE,
+        STATE_RECONCILING,
+    ]
+    .map(str::to_owned)
+    .to_vec()
+}
+
+fn collect_intake_keys(value: &Value, keys: &mut HashSet<String>) {
+    match value {
+        Value::Object(map) => {
+            for (key, value) in map {
+                if key == "intakeKey"
+                    && let Some(text) = value.as_str()
+                    && require_public_key(text).is_ok()
+                {
+                    keys.insert(text.to_owned());
+                }
+                collect_intake_keys(value, keys);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                collect_intake_keys(item, keys);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Drop staging directories left by abandoned previews or terminal operations
+/// on startup; keep only directories referenced by non-terminal operations.
+pub async fn prune_stale_staging(workspace: &Path) -> Result<(), OperationError> {
+    let staging = DesktopPaths::from_data_dir(workspace).staging;
+    let entries = match std::fs::read_dir(&staging) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(OperationError::Invalid(format!("cannot read staging: {error}"))),
+    };
+    let mut keep: HashSet<String> = HashSet::new();
+    for operation in Operation::query()
+        .filter(Operation::state.is_in(nonterminal_states()))
+        .get()
+        .await?
+    {
+        keep.insert(operation.public_key.clone());
+        if let Ok(intent) = serde_json::from_str::<Intent>(&operation.intent_json)
+            && let Some(key) = intent.intake_key
+        {
+            keep.insert(key);
+        }
+        if let Some(plan_json) = operation.plan_json.as_deref()
+            && let Ok(value) = serde_json::from_str::<Value>(plan_json)
+        {
+            collect_intake_keys(&value, &mut keep);
+        }
+    }
+    let mut stale = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if entry.file_type().is_ok_and(|kind| kind.is_dir()) && !keep.contains(&name) {
+            stale.push(entry.path());
+        }
+    }
+    for path in stale {
+        let label = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("staging")
+            .to_owned();
+        remove_staging(&path, &label).await;
     }
     Ok(())
 }

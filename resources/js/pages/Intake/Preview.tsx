@@ -1,5 +1,5 @@
-import { Form, Head, Link } from '@inertiajs/react';
-import { type ReactNode, useMemo } from 'react';
+import { Form, Head, Link, router } from '@inertiajs/react';
+import { type ReactNode, useEffect, useMemo, useRef } from 'react';
 
 import ManagerLayout from '../../layouts/ManagerLayout';
 import { requestKey } from '../../lib/request';
@@ -39,6 +39,45 @@ function IntakePreview({ batch }: Props) {
         () => Object.fromEntries(batch.items.map((item) => [item.intakeKey, requestKey()])),
         [batch.key],
     );
+    const autoItem =
+        batch.items.length === 1 &&
+        batch.items[0].providerAvailable &&
+        ['deb', 'rpm', 'pacman', 'apk', 'xbps', 'slackware', 'aur'].includes(batch.items[0].family)
+            ? batch.items[0]
+            : null;
+    const submitted = useRef(false);
+    useEffect(() => {
+        if (!autoItem || submitted.current) return;
+        submitted.current = true;
+        router.post(
+            `/intake/${batch.key}/installations`,
+            { request_key: batch.key, intake_key: autoItem.intakeKey },
+            { replace: true },
+        );
+    }, [batch.key, autoItem]);
+
+    if (autoItem) {
+        return (
+            <>
+                <Head title="Preparing install" />
+                <div className="mx-auto max-w-3xl px-6 py-10 lg:px-10">
+                    <header className="mt-5 mb-8">
+                        <h1 className="text-2xl font-semibold tracking-tight">Preparing install…</h1>
+                        <p className="mt-2 text-sm text-[#706f6c] dark:text-[#a1a09a]">
+                            {autoItem.safeName} · {familyLabel(autoItem.family)} · {formatBytes(autoItem.sizeBytes)}
+                        </p>
+                    </header>
+                    <div
+                        role="status"
+                        className="flex items-center gap-3 rounded-xl border border-[#e3e3e0] bg-white/60 px-5 py-4 text-sm dark:border-[#2a2a27] dark:bg-[#161615]"
+                    >
+                        <span className="h-4 w-4 animate-spin rounded-full border-2 border-[#1b1b18]/20 border-t-[#1b1b18] dark:border-white/20 dark:border-t-white" />
+                        Reading package details and preparing the review…
+                    </div>
+                </div>
+            </>
+        );
+    }
 
     return (
         <>

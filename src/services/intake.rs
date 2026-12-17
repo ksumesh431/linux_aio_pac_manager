@@ -87,6 +87,7 @@ pub struct Batch {
     pub key: String,
     items: Vec<Preview>,
     root: PathBuf,
+    fingerprints: Vec<String>,
 }
 
 impl Batch {
@@ -106,20 +107,59 @@ pub struct BatchView {
     pub items: Vec<Preview>,
 }
 
-#[derive(Default)]
 pub struct IntakeRegistry {
     batches: Mutex<VecDeque<Batch>>,
+    sources: Mutex<Vec<(String, Vec<String>)>>,
+    intake_lock: tokio::sync::Mutex<()>,
+}
+
+impl Default for IntakeRegistry {
+    fn default() -> Self {
+        Self {
+            batches: Mutex::new(VecDeque::new()),
+            sources: Mutex::new(Vec::new()),
+            intake_lock: tokio::sync::Mutex::new(()),
+        }
+    }
 }
 
 impl IntakeRegistry {
     pub fn insert(&self, batch: Batch) {
-        let mut batches = self.batches.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        batches.push_back(batch);
-        while batches.len() > MAX_BATCHES {
-            if let Some(old) = batches.pop_front() {
-                remove_staged(&old);
+        let key = batch.key.clone();
+        let fingerprints = batch.fingerprints.clone();
+        let mut evicted = Vec::new();
+        {
+            let mut batches = self.batches.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            batches.push_back(batch);
+            while batches.len() > MAX_BATCHES {
+                if let Some(old) = batches.pop_front() {
+                    evicted.push(old);
+                }
             }
         }
+        for old in &evicted {
+            let mut sources = self.sources.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            sources.retain(|(known, _)| known != &old.key);
+        }
+        {
+            let mut sources = self.sources.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            sources.push((key, fingerprints));
+        }
+        for old in &evicted {
+            remove_staged(old);
+        }
+    }
+
+    fn reusable(&self, fingerprints: &[String]) -> Option<BatchView> {
+        let key = {
+            let sources = self.sources.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            sources
+                .iter()
+                .rev()
+                .find(|(_, known)| known == fingerprints)
+                .map(|(key, _)| key.clone())?
+        };
+        self.find(&key)
     }
 
     #[must_use]
@@ -146,6 +186,24 @@ pub async fn accept_paths(
     data_dir: &Path,
     paths: Vec<PathBuf>,
 ) -> Result<BatchView, IntakeError> {
+    accept_paths_inner(registry, data_dir, paths, false).await
+}
+
+/// Reuse an existing preview when the same source files are dropped/selected again.
+pub async fn accept_or_reuse(
+    registry: &IntakeRegistry,
+    data_dir: &Path,
+    paths: Vec<PathBuf>,
+) -> Result<BatchView, IntakeError> {
+    accept_paths_inner(registry, data_dir, paths, true).await
+}
+
+async fn accept_paths_inner(
+    registry: &IntakeRegistry,
+    data_dir: &Path,
+    paths: Vec<PathBuf>,
+    reuse: bool,
+) -> Result<BatchView, IntakeError> {
     if paths.is_empty() || paths.len() > MAX_FILES {
         return Err(IntakeError::Count);
     }
@@ -156,6 +214,15 @@ pub async fn accept_paths(
         .sum();
     if total > MAX_BATCH_BYTES {
         return Err(IntakeError::Count);
+    }
+    let fingerprints: Vec<String> = paths.iter().map(|path| source_fingerprint(path)).collect();
+    let _guard = if reuse {
+        Some(registry.intake_lock.lock().await)
+    } else {
+        None
+    };
+    if reuse && let Some(view) = registry.reusable(&fingerprints) {
+        return Ok(view);
     }
 
     let root = data_dir.to_path_buf();
@@ -174,10 +241,28 @@ pub async fn accept_paths(
         key: generate_key(),
         items,
         root,
+        fingerprints,
     };
     let view = batch.view();
     registry.insert(batch);
     Ok(view)
+}
+
+fn source_fingerprint(path: &Path) -> String {
+    use std::os::unix::fs::MetadataExt;
+    let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => format!(
+            "{}|{}|{}|{}|{}|{}",
+            canonical.display(),
+            metadata.dev(),
+            metadata.ino(),
+            metadata.len(),
+            metadata.mtime(),
+            metadata.mtime_nsec()
+        ),
+        Err(_) => canonical.display().to_string(),
+    }
 }
 
 fn stage_one(root: &Path, path: &Path) -> Preview {
@@ -303,20 +388,13 @@ fn stage_one(root: &Path, path: &Path) -> Preview {
             Err(error) => (false, Some(error.code), error.message),
         }
     } else if family == Family::Deb {
-        match crate::services::packages::apt::inspect(&target).and_then(|package| {
-            crate::services::packages::apt::inspect_payload(&target).map(|payload| (package, payload))
-        }) {
-            Ok((package, payload)) => {
+        match crate::services::packages::apt::inspect_with_sha256(&target, Some(&digest)) {
+            Ok(package) => {
                 let targets: Vec<String> = crate::services::packages::apt::profiles()
                     .into_iter()
                     .filter(|profile| package.architecture == "all" || package.architecture == profile.guest_arch)
                     .map(crate::services::packages::apt::target_id_for)
                     .collect();
-                let entry = payload.entry_command.is_some()
-                    || payload
-                        .files
-                        .iter()
-                        .any(|path| path == &format!("usr/bin/{}", package.package));
                 if targets.is_empty() {
                     (
                         false,
@@ -325,12 +403,6 @@ fn stage_one(root: &Path, path: &Path) -> Preview {
                             "{} {} is built for {}, which no pinned Debian or Ubuntu target supports.",
                             package.package, package.version, package.architecture
                         ),
-                    )
-                } else if !entry {
-                    (
-                        false,
-                        Some("no_entrypoint"),
-                        "The Debian package has no desktop entry or package executable.".to_owned(),
                     )
                 } else if targets.len() > 1 {
                     (
@@ -695,7 +767,7 @@ fn copy_and_hash(source: &Path, target: &Path) -> std::io::Result<String> {
     }
     let mut output = options.open(target)?;
     let mut hasher = Sha256::new();
-    let mut buffer = [0_u8; 64 * 1024];
+    let mut buffer = vec![0_u8; 1024 * 1024];
     loop {
         let read = input.read(&mut buffer)?;
         if read == 0 {
@@ -704,7 +776,7 @@ fn copy_and_hash(source: &Path, target: &Path) -> std::io::Result<String> {
         hasher.update(&buffer[..read]);
         output.write_all(&buffer[..read])?;
     }
-    output.sync_all()?;
+    output.flush()?;
     Ok(hex(&hasher.finalize()))
 }
 

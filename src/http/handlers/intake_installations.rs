@@ -41,7 +41,11 @@ pub async fn store(
         return Ok(Redirect::back().with("status", "This file is not ready to install."));
     }
 
-    let installation_key = generate_key();
+    let installation_key = if input.request_key == batch.key {
+        batch.key.clone()
+    } else {
+        generate_key()
+    };
     let intent = Intent {
         marker: "install".to_owned(),
         provider: Some(provider.to_owned()),

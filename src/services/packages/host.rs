@@ -3,6 +3,8 @@
 //! Native installs use the host's own package manager and repositories. Only
 //! the package manager is trusted; the manager never edits repository configs.
 
+use std::fs::OpenOptions;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
@@ -70,6 +72,13 @@ impl HostManager {
 pub struct NativePackage {
     pub version: String,
     pub arch: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NativeEntry {
+    pub entry_id: String,
+    pub executable: Vec<String>,
+    pub display_name: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -195,6 +204,53 @@ async fn run(program: &str, args: &[String], timeout: Duration) -> Result<(i32, 
     Ok((output.status.code().unwrap_or(-1), output.stdout, output.stderr))
 }
 
+async fn run_to_files(
+    program: &str,
+    args: &[String],
+    timeout: Duration,
+) -> Result<(i32, Vec<u8>, Vec<u8>), NativeError> {
+    let stamp = crate::services::library::generate_key();
+    let stdout_path = std::env::temp_dir().join(format!("aio-host-{stamp}.out"));
+    let stderr_path = std::env::temp_dir().join(format!("aio-host-{stamp}.err"));
+    let open = |path: &std::path::Path| {
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)
+            .map_err(|error| NativeError::new("storage_failed", error.to_string()))
+    };
+    let stdout_file = open(&stdout_path)?;
+    let stderr_file = open(&stderr_path)?;
+    let mut cmd = command(program, args);
+    cmd.stdout(Stdio::from(stdout_file)).stderr(Stdio::from(stderr_file));
+    let mut child = cmd
+        .spawn()
+        .map_err(|error| NativeError::new("host_unavailable", error.to_string()))?;
+    let status = match tokio::time::timeout(timeout, child.wait()).await {
+        Ok(Ok(status)) => status,
+        Ok(Err(error)) => {
+            let _ = std::fs::remove_file(&stdout_path);
+            let _ = std::fs::remove_file(&stderr_path);
+            return Err(NativeError::new("host_unavailable", error.to_string()));
+        }
+        Err(_) => {
+            let _ = child.kill().await;
+            let _ = std::fs::remove_file(&stdout_path);
+            let _ = std::fs::remove_file(&stderr_path);
+            return Err(NativeError::new(
+                "host_timeout",
+                "the host package manager did not finish in time",
+            ));
+        }
+    };
+    let stdout = std::fs::read(&stdout_path).unwrap_or_default();
+    let stderr = std::fs::read(&stderr_path).unwrap_or_default();
+    let _ = std::fs::remove_file(&stdout_path);
+    let _ = std::fs::remove_file(&stderr_path);
+    Ok((status.code().unwrap_or(-1), stdout, stderr))
+}
+
 async fn run_privileged(program: &str, args: &[String], timeout: Duration) -> Result<(), NativeError> {
     let mut envs = vec![
         "LC_ALL=C".to_owned(),
@@ -233,7 +289,7 @@ async fn run_privileged(program: &str, args: &[String], timeout: Duration) -> Re
     }
     let mut last = None;
     for (wrapper, full) in candidates {
-        let (code, stdout, stderr) = run(&wrapper, &full, timeout).await?;
+        let (code, stdout, stderr) = run_to_files(&wrapper, &full, timeout).await?;
         if code == 0 {
             return Ok(());
         }
@@ -465,6 +521,92 @@ pub fn query_sync(manager: &HostManager, package: &str) -> Result<Option<NativeP
             }))
         }
     }
+}
+
+/// Resolve the primary installed desktop entry and command after a native install.
+pub async fn discover_entry(manager: &HostManager, package: &str) -> Result<NativeEntry, NativeError> {
+    if package.is_empty() || package.chars().any(char::is_control) {
+        return Err(NativeError::new("invalid_package", "the package name is invalid"));
+    }
+    let (program, args) = match manager {
+        HostManager::Apt { .. } => ("/usr/bin/dpkg-query", vec!["-L".to_owned(), package.to_owned()]),
+        HostManager::Dnf5 { .. } => ("/usr/bin/rpm", vec!["-ql".to_owned(), package.to_owned()]),
+        HostManager::Pacman => ("/usr/bin/pacman", vec!["-Ql".to_owned(), package.to_owned()]),
+    };
+    let (code, stdout, _) = run(program, &args, Duration::from_secs(30)).await?;
+    if code != 0 {
+        return Err(NativeError::new(
+            "not_installed",
+            "the installed package files could not be read",
+        ));
+    }
+    let output = String::from_utf8_lossy(&stdout);
+    let mut files = Vec::new();
+    for line in output.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let path = match manager {
+            HostManager::Pacman => line.split_once(' ').map(|(_, path)| path.trim()).unwrap_or(""),
+            _ => line,
+        };
+        if !path.is_empty() {
+            files.push(path.to_owned());
+        }
+    }
+    let mut desktops = Vec::new();
+    for path in &files {
+        if path.ends_with(".desktop")
+            && path.contains("/applications/")
+            && let Ok(text) = std::fs::read_to_string(path)
+            && let Some(parsed) = crate::services::packages::desktop::parse(path, &text)
+        {
+            desktops.push(parsed);
+        }
+    }
+    if let Some(chosen) = crate::services::packages::desktop::choose(desktops, package) {
+        let mut command = chosen.command;
+        if let Some(first) = command.first_mut()
+            && !first.starts_with('/')
+        {
+            let candidate = format!("/usr/bin/{first}");
+            if files.iter().any(|path| path == &candidate) {
+                *first = candidate;
+            }
+        }
+        return Ok(NativeEntry {
+            entry_id: chosen.path,
+            executable: command,
+            display_name: chosen.name,
+        });
+    }
+    let expected = format!("/usr/bin/{package}");
+    if files.iter().any(|path| path == &expected) {
+        return Ok(NativeEntry {
+            entry_id: expected.clone(),
+            executable: vec![expected],
+            display_name: None,
+        });
+    }
+    for path in &files {
+        if (path.starts_with("/usr/bin/") || path.starts_with("/usr/games/"))
+            && std::fs::metadata(path).is_ok_and(|metadata| {
+                use std::os::unix::fs::PermissionsExt;
+                metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
+            })
+        {
+            return Ok(NativeEntry {
+                entry_id: path.clone(),
+                executable: vec![path.clone()],
+                display_name: None,
+            });
+        }
+    }
+    Err(NativeError::new(
+        "no_entrypoint",
+        "the installed package has no desktop entry or executable",
+    ))
 }
 
 pub async fn resolve(

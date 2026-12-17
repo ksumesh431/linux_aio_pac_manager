@@ -9,7 +9,7 @@ pub async fn store(tauri: Inject<Tauri>, registry: Inject<IntakeRegistry>) -> la
     };
     let data_dir = tauri.data_dir()?;
 
-    match intake::accept_paths(&registry, &data_dir, paths).await {
+    match intake::accept_or_reuse(&registry, &data_dir, paths).await {
         Ok(batch) => Ok(Redirect::to(format!("/intake/{}", batch.key))),
         Err(IntakeError::Count) => Ok(Redirect::back().with("status", "Choose between 1 and 8 files.")),
         Err(error) => Err(laravel::Error::msg(format!(

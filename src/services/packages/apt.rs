@@ -87,6 +87,15 @@ impl DebPackage {
 }
 
 pub fn inspect(path: &Path) -> Result<DebPackage, AptError> {
+    inspect_inner(path, None)
+}
+
+/// Inspect a package whose SHA-256 was already computed while staging.
+pub fn inspect_with_sha256(path: &Path, sha256: Option<&str>) -> Result<DebPackage, AptError> {
+    inspect_inner(path, sha256)
+}
+
+fn inspect_inner(path: &Path, known_sha256: Option<&str>) -> Result<DebPackage, AptError> {
     let metadata = std::fs::metadata(path).map_err(|_| AptError::new("unreadable", "the package is unreadable"))?;
     if !metadata.is_file() || metadata.len() > MAX_PACKAGE_BYTES {
         return Err(AptError::new(
@@ -171,8 +180,16 @@ pub fn inspect(path: &Path) -> Result<DebPackage, AptError> {
     let depends = split_depends(fields.get("Depends"));
     let pre_depends = split_depends(fields.get("Pre-Depends"));
     let installed_size = fields.get("Installed-Size").and_then(|value| value.parse().ok());
-    let sha256 = crate::services::library::sha256_file(path)
-        .map_err(|_| AptError::new("unreadable", "the package could not be hashed"))?;
+    let sha256 = match known_sha256.filter(|value| {
+        value.len() == 64
+            && value
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+    }) {
+        Some(value) => value.to_owned(),
+        None => crate::services::library::sha256_file(path)
+            .map_err(|_| AptError::new("unreadable", "the package could not be hashed"))?,
+    };
     Ok(DebPackage {
         package,
         version,
@@ -605,6 +622,10 @@ pub struct DebPayload {
 /// Read the data member's tar headers without writing any file. The desktop
 /// entry text is bounded; no maintainer script is read or run.
 pub fn inspect_payload(path: &Path) -> Result<DebPayload, AptError> {
+    inspect_payload_for(path, "")
+}
+
+pub fn inspect_payload_for(path: &Path, package: &str) -> Result<DebPayload, AptError> {
     let metadata = std::fs::metadata(path).map_err(|_| AptError::new("unreadable", "the package is unreadable"))?;
     if !metadata.is_file() || metadata.len() > MAX_PACKAGE_BYTES {
         return Err(AptError::new(
@@ -680,9 +701,7 @@ pub fn inspect_payload(path: &Path) -> Result<DebPayload, AptError> {
         .entries()
         .map_err(|_| AptError::new("invalid_data", "the data tar is invalid"))?;
     let mut files = Vec::new();
-    let mut desktop_entry: Option<String> = None;
-    let mut display_name: Option<String> = None;
-    let mut entry_command: Option<Vec<String>> = None;
+    let mut desktop_entries: Vec<crate::services::packages::desktop::DesktopFile> = Vec::new();
     for entry in entries.take(20_000) {
         let mut entry = entry.map_err(|_| AptError::new("invalid_data", "the data tar entry is invalid"))?;
         let path = entry
@@ -694,25 +713,24 @@ pub fn inspect_payload(path: &Path) -> Result<DebPayload, AptError> {
         if entry.header().entry_type().is_file() {
             files.push(path.clone());
         }
-        if desktop_entry.is_none() && path.ends_with(".desktop") {
+        if path.ends_with(".desktop") && desktop_entries.len() < 64 {
             let mut text = String::new();
             entry
                 .by_ref()
                 .take(64 * 1024)
                 .read_to_string(&mut text)
                 .map_err(|_| AptError::new("invalid_data", "the desktop entry is invalid"))?;
-            if let Some(command) = parse_desktop_entry(&text) {
-                desktop_entry = Some(format!("/{path}"));
-                display_name = text
-                    .lines()
-                    .find_map(|line| line.strip_prefix("Name="))
-                    .map(str::trim)
-                    .filter(|name| !name.is_empty())
-                    .map(str::to_owned);
-                entry_command = Some(command);
+            let full = format!("/{path}");
+            if let Some(parsed) = crate::services::packages::desktop::parse(&full, &text) {
+                desktop_entries.push(parsed);
             }
         }
     }
+    let chosen = crate::services::packages::desktop::choose(desktop_entries, package);
+    let (desktop_entry, display_name, entry_command) = match chosen {
+        Some(entry) => (Some(entry.path), entry.name, Some(entry.command)),
+        None => (None, None, None),
+    };
     Ok(DebPayload {
         files,
         desktop_entry,
@@ -1421,8 +1439,7 @@ pub fn parse_installed(stdout: &str) -> Result<DebPackage, AptError> {
 pub fn parse_desktop_entry(text: &str) -> Option<Vec<String>> {
     text.lines()
         .find_map(|line| line.strip_prefix("Exec="))
-        .map(|command| command.split_whitespace().map(str::to_owned).collect::<Vec<String>>())
-        .filter(|command| !command.is_empty())
+        .and_then(crate::services::packages::desktop::parse_exec)
 }
 
 /// Ordinary scratch directory for release verification.

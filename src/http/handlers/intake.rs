@@ -20,3 +20,7 @@ pub async fn show(Params(key): Params<BatchKey>, registry: Inject<IntakeRegistry
 pub async fn error() -> Page {
     inertia::render("Intake/Error", props! {})
 }
+
+pub async fn preparing() -> Page {
+    inertia::render("Intake/Preparing", props! {})
+}

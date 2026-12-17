@@ -512,8 +512,7 @@ fn read_desktop(path: &Path, payload: usize, desktop: &str) -> Result<String, Dn
 pub fn parse_desktop_entry(text: &str) -> Option<Vec<String>> {
     text.lines()
         .find_map(|line| line.strip_prefix("Exec="))
-        .map(|command| command.split_whitespace().map(str::to_owned).collect::<Vec<String>>())
-        .filter(|command| !command.is_empty())
+        .and_then(crate::services::packages::desktop::parse_exec)
 }
 
 fn valid_name(name: &str) -> bool {

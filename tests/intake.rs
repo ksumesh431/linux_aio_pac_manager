@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::Path;
 
-use app::services::intake::{IntakeRegistry, accept_paths};
+use app::services::intake::{IntakeRegistry, accept_or_reuse, accept_paths};
 use laravel::testing::prelude::*;
 use laravel_rust_tauri::testing::TauriFake;
 use tempfile::tempdir;
@@ -155,4 +155,18 @@ async fn preview_mode_cannot_start_intake(app: Application) {
     app.get("/intake/00000000000000000000000000000000")
         .await
         .assert_not_found();
+}
+
+#[laravel::test]
+async fn the_same_source_reuses_its_preview_instead_of_copying_again(_app: Application) -> laravel::Result<()> {
+    let temp = tempdir().unwrap();
+    let registry = IntakeRegistry::default();
+    let root = temp.path().join("data");
+    let file = appimage(temp.path());
+    let first = accept_or_reuse(&registry, &root, vec![file.clone()]).await.unwrap();
+    let second = accept_or_reuse(&registry, &root, vec![file]).await.unwrap();
+    assert_eq!(first.key, second.key);
+    assert_eq!(first.items[0].intake_key, second.items[0].intake_key);
+    assert_eq!(fs::read_dir(root.join("staging")).unwrap().count(), 1);
+    Ok(())
 }

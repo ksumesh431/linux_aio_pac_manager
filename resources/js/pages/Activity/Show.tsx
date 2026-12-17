@@ -1,4 +1,4 @@
-import { Form, Head, Link } from '@inertiajs/react';
+import { Form, Head, Link, router } from '@inertiajs/react';
 import { type ReactNode, useEffect, useRef } from 'react';
 
 import ManagerLayout from '../../layouts/ManagerLayout';
@@ -12,12 +12,76 @@ function stateLabel(state: string) {
     return state.replaceAll('_', ' ');
 }
 
+function statusText(operation: OperationDetail) {
+    switch (operation.state) {
+        case 'queued_plan':
+        case 'planning':
+            return 'Preparing package…';
+        case 'awaiting_review':
+            return 'Ready to review';
+        case 'awaiting_choice':
+            return 'Choose an option';
+        case 'queued_apply':
+        case 'applying':
+            return operation.deb?.mode === 'native' ||
+                operation.dnf?.mode === 'native' ||
+                operation.pacman?.mode === 'native'
+                ? 'Waiting for authorization and installing with the system package manager…'
+                : 'Installing…';
+        case 'verifying':
+            return 'Verifying installation…';
+        case 'publishing':
+            return 'Finishing…';
+        case 'needs_repair':
+        case 'queued_reconcile':
+        case 'reconciling':
+            return 'Needs attention';
+        case 'succeeded':
+            return operation.kind === 'install' ? 'Installed' : stateLabel(operation.state);
+        case 'failed':
+            return 'Failed';
+        case 'cancelled':
+            return 'Cancelled';
+        default:
+            return stateLabel(operation.state);
+    }
+}
+
 function ActivityShow({ operation }: Props) {
     const { review } = operation;
     const finished = ['succeeded', 'failed', 'cancelled'].includes(operation.state);
     const removal = review?.kind === 'remove';
     const missingEntry = review?.removal?.mode === 'missing_entry';
     const keepRef = useRef<HTMLButtonElement | null>(null);
+    const terminal = [
+        'succeeded',
+        'failed',
+        'cancelled',
+        'needs_repair',
+        'awaiting_review',
+        'awaiting_choice',
+    ].includes(operation.state);
+    useEffect(() => {
+        if (terminal) return;
+        const timer = window.setInterval(() => {
+            if (document.visibilityState === 'visible') {
+                router.reload({ only: ['operation'] });
+            }
+        }, 400);
+        return () => window.clearInterval(timer);
+    }, [terminal, operation.operationKey]);
+    useEffect(() => {
+        if (operation.kind === 'install' && operation.state === 'succeeded') {
+            document.title = `Installed · ${operation.label}`;
+            try {
+                if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+                    new Notification('AIO PAC Manager', { body: `${operation.label} is installed.` });
+                }
+            } catch {
+                // Notifications are best-effort; the page already updates inline.
+            }
+        }
+    }, [operation.kind, operation.state, operation.label]);
     const libraryRef = useRef<HTMLAnchorElement | null>(null);
     const confirmLabel =
         review?.kind === 'install'
@@ -104,9 +168,14 @@ function ActivityShow({ operation }: Props) {
 
                 <header className="mt-5 mb-8">
                     <h1 className="text-2xl font-semibold tracking-tight">{operation.label}</h1>
-                    <p className="mt-2 text-sm text-[#706f6c] dark:text-[#a1a09a]">
-                        {operation.kind} · {stateLabel(operation.state)}
-                        {operation.phase ? ` · ${operation.phase}` : ''}
+                    <p role="status" className="mt-2 text-sm text-[#706f6c] dark:text-[#a1a09a]">
+                        {operation.kind} · {statusText(operation)}
+                        {!terminal && (
+                            <span
+                                aria-hidden="true"
+                                className="ml-2 inline-block h-3 w-3 animate-spin rounded-full border-2 border-[#1b1b18]/20 border-t-[#1b1b18] align-middle dark:border-white/20 dark:border-t-white"
+                            />
+                        )}
                     </p>
                 </header>
 
