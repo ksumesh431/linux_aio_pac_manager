@@ -1519,3 +1519,22 @@ Frozen artifacts: `~/.cache/aio-s23/73dd1d8/` (`.deb` 14,487,604 B `57b1c7b2…`
 **Verification.** `cargo test --locked` **229 passed, 0 failed, 70 ignored**; clippy (default and `--features flatpak`), `cargo fmt --all --check`, `npm run types:check`, `npm run check` and `npm run build` pass.
 
 **Artifacts.** `~/.cache/aio-s23/6a2e215/`: `.deb` `bc252d89…`; Fedora RPM `e98d3b85…`; Arch `52b44e66…`; stripped binary 55,844,976 B `2c0efaed…`; `sha256sum -c SHA256SUMS` passes; local rehearsal signatures verified. Final `.deb` installed; build-info reports revision `6a2e2155…` and stripped SHA-256 `2c0efaed…`. S23 remains **blocked / release NO-GO**.
+
+### S23-19 · Popular-app multi-format matrix: Discord, Neovim and VS Code Arch — candidate `d24b7bc`
+
+2026-12-18 · source `d24b7bc` · S23/D40 · status **matrix fixes built, packaged and real-UI verified; release remains NO-GO pending full reruns, owner pilot and go/no-go**.
+
+**Request.** Download several popular apps in `.deb`, `.rpm`, Arch package and portable tar formats, then exercise install → uninstall → reinstall → uninstall end to end and fix common issues.
+
+**Test corpus (kept in `~/Downloads/app-matrix/`).** Discord 1.0.175 official `.deb`, `.rpm`, `Discord.tar.gz` and Arch extra `discord-1:1.0.175-1`; Neovim `0.13.0` `.deb`/Arch, official `nvim-linux-x86_64.tar.gz` and Fedora 43 `neovim-0.11.6-1.fc43` RPM; VS Code Arch extra `code-1.138.0-2` (combined with the earlier VS Code `.deb`/RPM/tar checks, all four standards are covered). Every format was run in a fresh isolated session: preview → single review → install → Installed → Remove → reselect the same file → reinstall → Remove. Twenty-one two-cycle format runs passed; host packages were absent/config-purged afterwards and no guest images, containers or exports remained.
+
+**Common issues found and fixed.**
+- **Discord tar multi-choice:** the archive contains both `Discord/discord` and `Discord/updater_bootstrap`; the updater helper was treated as an entrypoint candidate and would force a choice. `updater_bootstrap` is now excluded alongside Chromium helpers/shared libraries, so Discord selects `Entry: discord` automatically and metadata gives `Name: Discord`. Archive regression fixture updated.
+- **VS Code Arch chose URL Handler:** `code-1.138.0-2` contains `code-url-handler.desktop` and `code-oss.desktop`; the pacman inspector picked the first file and named the installation **Code - OSS - URL Handler**. Pacman, APK, XBPS, Slackware and installed-package observation (including APT/RPM guest read-back) now use the shared `desktop::choose_text` parser/selector instead of the first `.desktop` file. VS Code Arch now installs as **Code - OSS** (`code-oss.desktop`).
+- **Discord deb/RPM desktop dropped:** `desktop::parse` marked any entry whose only MIME type was `x-scheme-handler/*` as a URL handler. Discord's primary `discord.desktop` registers `x-scheme-handler/discord` and was discarded, yielding the lowercase fallback name `discord` and no selected desktop entry. URL-handler detection now uses the name/path plus `--open-url` only; Discord deb/RPM report **Discord** and use `discord.desktop`. Added unit coverage for scheme-only primary entries and `choose_text` skipping URL handlers.
+
+**Timings (install / remove; planning first cycle → reinstall cycle).** Discord: deb 5.8/4.4 s, rpm 19.2/0.36 s, arch 34.3/0.36 s, tar 0.36/0.16 s; Neovim: deb 7.1/4.8 s, rpm 21.8/0.36 s, arch 88.7/0.36 s (reinstall 27.9 s), tar 1.16/0.36 s; VS Code arch 126.2/0.96 s and 136.2/0.96 s (electron42 plus dependencies from official Arch repos). Reinstall cycles generated new installation keys and reused prior staged preview bytes without stale operations; all final Installed pages showed “Nothing installed yet”.
+
+**Verification.** `cargo test --locked` **231 passed, 0 failed, 70 ignored**; clippy (default and `--features flatpak`), `cargo fmt --all --check`, `npm run types:check`, `npm run check` and `npm run build` pass.
+
+**Artifacts.** `~/.cache/aio-s23/d24b7bc/`: `.deb` `5f2ac982…`; Fedora RPM `10238616…`; Arch `cc5f5190…`; stripped binary 55,847,280 B `85c67797…`; `sha256sum -c SHA256SUMS` passes; local rehearsal signatures verified. Final `.deb` installed; build-info reports revision `d24b7bce…` and stripped SHA-256 `85c67797…`. S23 remains **blocked / release NO-GO**.
