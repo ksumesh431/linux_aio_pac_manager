@@ -12,13 +12,19 @@ if [ ! -f "$TARBALL" ]; then
 fi
 sed "s/@VERSION@/$VERSION/g" "$ROOT/packaging/aio-pac-manager.spec.in" > "$ROOT/dist/build/aio-pac-manager.spec"
 
+# Create the output directory as the host user: rootful Podman creates
+# root-owned files inside the bind mount, but keeping the directory itself
+# host-owned lets the unprivileged script move and remove the built RPM.
+rm -rf "$ROOT/dist/x86_64"
+mkdir -p "$ROOT/dist/x86_64"
+
 podman run --rm --network host \
     -v "$ROOT/dist:/work:rw" \
     -w /work \
     "$IMAGE" \
     bash -euo pipefail -c '
         dnf install -y --setopt=install_weak_deps=False rpm-build >/dev/null
-        rm -rf /tmp/aio-rpmbuild /work/x86_64
+        rm -rf /tmp/aio-rpmbuild
         mkdir -p /tmp/aio-rpmbuild/{BUILD,RPMS,SOURCES,SPECS,SRPMS}
         cp /work/build/aio-pac-manager-'"$VERSION"'-root.tar.gz /tmp/aio-rpmbuild/SOURCES/
         rpmbuild -bb --define "_topdir /tmp/aio-rpmbuild" --define "_rpmdir /work" /work/build/aio-pac-manager.spec

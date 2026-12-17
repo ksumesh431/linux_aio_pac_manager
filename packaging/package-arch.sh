@@ -12,15 +12,16 @@ if [ ! -f "$TARBALL" ]; then
 fi
 SHA=$(sha256sum "$TARBALL" | cut -d' ' -f1)
 WORK="$ROOT/dist/build/arch"
-rm -rf "$WORK"
-mkdir -p "$WORK"
+OUT="$ROOT/dist/.arch-out"
+rm -rf "$WORK" "$OUT"
+mkdir -p "$WORK" "$OUT"
 cp "$TARBALL" "$WORK/aio-pac-manager-$VERSION-root.tar.gz"
 sed -e "s/@VERSION@/$VERSION/g" -e "s/@ROOT_TAR_SHA256@/$SHA/g" \
     "$ROOT/packaging/PKGBUILD.in" > "$WORK/PKGBUILD"
 
 podman run --rm --network host --user 0:0 \
     -v "$WORK:/input:ro" \
-    -v "$ROOT/dist:/output:rw" \
+    -v "$OUT:/output:rw" \
     "$IMAGE" \
     bash -euo pipefail -c '
         if ! command -v fakeroot >/dev/null 2>&1; then
@@ -33,4 +34,6 @@ podman run --rm --network host --user 0:0 \
         su - builder -c "cd /tmp/aio-arch && makepkg --noconfirm --nodeps"
         cp /tmp/aio-arch/*.pkg.tar.zst /output/
     '
+mv "$OUT"/*.pkg.tar.zst "$ROOT/dist/"
+rmdir "$OUT"
 echo "built $(ls "$ROOT"/dist/*.pkg.tar.zst | xargs -n1 basename)"
