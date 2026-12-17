@@ -1463,3 +1463,17 @@ Frozen artifacts: `~/.cache/aio-s23/73dd1d8/` (`.deb` 14,487,604 B `57b1c7b2…`
 **Verification.** `cargo test --locked` **224 passed, 0 failed, 70 ignored**; clippy (default and `--features flatpak`), fmt, frontend types/check/build pass. One-cycle APT adapter UI regression with the frozen binary passed (`ADAPTER_SOAK_PASS apt`, 50.848 s, zero residue) using the new status endpoint.
 
 **Artifacts.** `~/.cache/aio-s23/4f1f1ce/`: `.deb` `a54e11d9…`; Fedora RPM `2dd6307a…`; Arch `76c373eb…`; stripped binary 55,906,160 B `6c8c20d5…`; `sha256sum -c SHA256SUMS` passes; local rehearsal signatures verified. S23 remains **blocked / release NO-GO**.
+
+### S23-16 · Authorization watcher fix and live command output logs — candidate `64da2a9`
+
+2026-12-17 · source `64da2a9` (frontend assets rebuilt before freezing) · S23/D40 · status **fix built, packaged and UI-verified; release remains NO-GO pending full reruns, owner pilot and go/no-go**.
+
+**Owner report.** After `4f1f1ce`, the status stayed on "Waiting for authorization…" for the whole operation, and live command output was requested during install/remove.
+
+**Root cause found in journal.** `journalctl` showed the authorization watcher task panicked immediately at `src/services/installations.rs:5355`: `laravel::db::manager() can only be used inside the application …` because the watcher was spawned with `tokio::spawn` instead of `laravel::task::spawn`, so it lost the application context and never updated the phase. The marker was also created by root in sticky `/tmp`, where the user process could not unlink it; it now lives under the user-owned `operation-logs/` directory and is cleaned after the privileged command finishes.
+
+**Changes.** The watcher now uses `laravel::task::spawn`; marker creation/cleanup and phase updates work. Added bounded per-operation command logs (`services/operation_log.rs`, 64 KiB tail, ANSI/control sanitization, startup prune to 100 files): native `apt-get`/`dnf5`/`pacman` install and remove stdout/stderr stream directly into the operation log file; guest install/remove append high-level step lines. `GET /activity/{key}/log` returns the sanitized tail, and the Activity page polls status+log every 750 ms, renders an auto-scrolling **Command output** panel, and keeps the output visible on terminal/failure states.
+
+**Verification.** `cargo test --locked` **225 passed, 0 failed, 70 ignored**; clippy (default and `--features flatpak`), fmt, frontend types/check/build pass. Real UI check with the frozen binary: selecting the test `.deb`, clicking the single Install button showed **Waiting for authorization…** while `pkexec` was waiting; creating the authorization marker moved the operation phase to `install` and the page to **Installing with the system package manager…**, and the **Command output** panel showed the live operation log header (`AIO PAC Manager: installing aio-clock-probe 1.0-1 with host apt`). The previous log-based lag investigation (manager 400 ms Inertia reload loop at 1 min 34 s CPU / 2.4 GiB peak, plus inherent apt/dpkg `shared-mime-info`/`desktop-file-utils` triggers and PackageKit/Pikman queries) is recorded in S23-15.
+
+**Artifacts.** `~/.cache/aio-s23/64da2a9/`: `.deb` `dd5c7fd4…`; Fedora RPM `6018c511…`; Arch `f1a61bdc…`; stripped binary 55,958,000 B `263f15bc…`; `sha256sum -c SHA256SUMS` passes; local rehearsal signatures verified. S23 remains **blocked / release NO-GO**.
