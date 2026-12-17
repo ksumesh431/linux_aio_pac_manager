@@ -1538,3 +1538,26 @@ Frozen artifacts: `~/.cache/aio-s23/73dd1d8/` (`.deb` 14,487,604 B `57b1c7b2…`
 **Verification.** `cargo test --locked` **231 passed, 0 failed, 70 ignored**; clippy (default and `--features flatpak`), `cargo fmt --all --check`, `npm run types:check`, `npm run check` and `npm run build` pass.
 
 **Artifacts.** `~/.cache/aio-s23/d24b7bc/`: `.deb` `5f2ac982…`; Fedora RPM `10238616…`; Arch `cc5f5190…`; stripped binary 55,847,280 B `85c67797…`; `sha256sum -c SHA256SUMS` passes; local rehearsal signatures verified. Final `.deb` installed; build-info reports revision `d24b7bce…` and stripped SHA-256 `85c67797…`. S23 remains **blocked / release NO-GO**.
+
+### S23-20 · Flatpak and AppImage verification; soak reruns deferred by owner — candidate `d24b7bc`
+
+2026-12-18 · source `d24b7bc` · S23/D40 · status **Flatpak/AppImage checks pass; guest-adapter 50-cycle reruns stopped by owner and deferred; Snap deferred to S24–S26; release remains NO-GO**.
+
+**Owner direction.** Prioritize AppImage and Flatpak install/reinstall/update/uninstall verification; stop the long guest-adapter soak reruns and revisit soaks later (possibly after the Snap track). Defer Snaps until the planned S24–S26 implementation; update workflows are also not implemented yet (Phase 2 S27–S29), so no Update action exists to test; install/reinstall/uninstall was exercised instead.
+
+**Fixtures rebuilt for the current candidate.** Signed Flatpak fixture under `/tmp/aio-s10/fixture` (runtime `org.example.Platform/x86_64/master`, app `org.example.Clock/x86_64/master` plus `beta`, `clock.flatpak`, `clock.flatpakref`, `clock.flatpakrepo`, GPG key `8BDC6D71…`), and Type 2 AppImage fixture `/tmp/aio-s05/ClockProbe-1.2.3.AppImage` (static `runtime-x86_64` + gzip SquashFS with `launch-probe` `AppRun`, SHA-256 `0e3837f2…`, 927 KiB).
+
+**Flatpak results on installed `d24b7bc` (M2).**
+- `flatpak_soak.py` **50/50 cycles**, median **0.158 s**, zero residual app refs/exports/app dirs, runtime retained, system inventory unchanged (`FLATPAK_SOAK_PASS`).
+- Catalog UI lifecycle (`flatpak_lifecycle.py`): install user ref, launch via **Open**, verify single native menu export, remove, exact ref removed and shared runtime retained (`FLATPAK_UI_PASS`).
+- Intake via real file picker: `.flatpak` bundle (`FLATPAK_BUNDLE_PASS`/`FLATPAK_BUNDLE_REMOVAL_PASS`), `.flatpakref` remote review → source apply → catalog install → remove (`FLATPAK_REF_PASS`/`FLATPAK_REF_REMOVAL_PASS`), `.flatpakrepo` source review → catalog install → remove (`FLATPAK_REPO_PASS`/`FLATPAK_REPO_REMOVAL_PASS`).
+- Same-session bundle reinstall after removal: two distinct install keys, both install/remove cycles succeeded (`FLATPAK_REINSTALL_PASS`).
+- Harness fix: `flatpak_intake.choose` now clears the GTK location entry before typing the path, avoiding stale completion paths.
+
+**AppImage results on installed `d24b7bc` (M2).**
+- `appimage_soak.py` picker path: **1-cycle smoke** passed (6.179 s, zero residual app dirs/exports/orphan rows, sentinel/user document unchanged, staging bounded to one 948,728 B batch, `APPIMAGE_SOAK_PASS`) and **2-cycle install/launch/remove reinstall** passed (median 6.129 s, zero residual app dirs/exports, staging bounded, `APPIMAGE_SOAK_PASS`).
+- The scripted M2 Dolphin forced-X11 drop attempt did not deliver the file to the WebKit window and failed at `Inspect files`; this is a harness/desktop-input limitation on M2, not a provider result; the picker path passed and OS file-manager drops remain separately owned by the M3/M4 VM cells and owner pilot.
+
+**Deferred / remaining.** Ubuntu APT, Fedora DNF5 and Arch pacman 50-cycle adapter soaks were started on `d24b7bc` and stopped by owner after ~15 minutes (`STOPPED_BY_OWNER` in `~/.cache/aio-s23/logs/d24-chain-status.txt`); no soak pass is claimed. Still pending: X05 idle/launch/search budgets, packaged host/clean-VM lifecycle reruns, guest-adapter soaks later, real drag-drop/VM matrix, owner pilot (incl. Ubuntu 26.04) and owner go/no-go. Snap is deferred until S24–S26; in-app AppImage/Flatpak updates are deferred until S27–S29.
+
+**Candidate state.** Source candidate remains `d24b7bc` with frozen artifacts in `~/.cache/aio-s23/d24b7bc/` (`.deb` `5f2ac982…`, RPM `10238616…`, Arch `cc5f5190…`, stripped binary `85c67797…`); final `.deb` installed. S23 remains **blocked / release NO-GO**.
