@@ -461,7 +461,7 @@ pub fn inspect_named(path: &Path, filename: &str) -> Result<SlackPackage, Slackw
     let mut scripts = Vec::new();
     let mut files = Vec::new();
     let mut payload_bytes = 0_u64;
-    let mut desktop: Option<(String, String)> = None;
+    let mut desktops: Vec<(String, String)> = Vec::new();
     let mut executable: Option<Vec<u8>> = None;
     let mut seen = BTreeSet::new();
     for (index, entry) in archive
@@ -541,12 +541,12 @@ pub fn inspect_named(path: &Path, filename: &str) -> Result<SlackPackage, Slackw
                 "the Slackware package has too many files",
             ));
         }
-        if desktop.is_none()
+        if desktops.len() < 64
             && normalized.starts_with("usr/share/applications/")
             && normalized.ends_with(".desktop")
             && entry.header().entry_type().is_file()
         {
-            desktop = Some((format!("/{normalized}"), read_utf8(&mut entry, MAX_DESKTOP_BYTES)?));
+            desktops.push((format!("/{normalized}"), read_utf8(&mut entry, MAX_DESKTOP_BYTES)?));
         } else if executable.is_none()
             && entry.header().entry_type().is_file()
             && normalized == format!("usr/bin/{name}")
@@ -569,26 +569,18 @@ pub fn inspect_named(path: &Path, filename: &str) -> Result<SlackPackage, Slackw
             "install/slack-desc does not name this package",
         ));
     }
-    let (desktop_entry, display_name, entry_command) = match desktop {
-        Some((entry, text)) => {
-            let command = crate::services::packages::dnf::parse_desktop_entry(&text);
-            let display = text
-                .lines()
-                .find_map(|line| line.strip_prefix("Name="))
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .map(str::to_owned);
-            (command.as_ref().map(|_| entry), display, command)
-        }
-        None => {
-            let path = format!("/usr/bin/{name}");
-            (
-                None,
-                Some(name.clone()),
-                files.iter().any(|file| file == &path).then(|| vec![path]),
-            )
-        }
-    };
+    let (desktop_entry, display_name, entry_command) =
+        match crate::services::packages::desktop::choose_text(desktops, &name) {
+            Some(entry) => (Some(entry.path), entry.name, Some(entry.command)),
+            None => {
+                let path = format!("/usr/bin/{name}");
+                (
+                    None,
+                    Some(name.clone()),
+                    files.iter().any(|file| file == &path).then(|| vec![path]),
+                )
+            }
+        };
     let interpreter = executable.as_deref().and_then(elf_interpreter);
     let sha256 =
         sha256_hex(&std::fs::read(path).map_err(|_| SlackwareError::new("unreadable", "the package is unreadable"))?);
@@ -1175,14 +1167,12 @@ pub async fn observe_image(
             ));
         }
     }
-    let desktop = files
+    let mut desktops = Vec::new();
+    for path in files
         .iter()
-        .find(|path| path.starts_with("/usr/share/applications/") && path.ends_with(".desktop"))
-        .cloned();
-    let mut desktop_entry = None;
-    let mut entry_command = None;
-    let mut executable_owner = None;
-    if let Some(path) = desktop {
+        .filter(|path| path.starts_with("/usr/share/applications/") && path.ends_with(".desktop"))
+        .take(64)
+    {
         let output = crate::services::packages::guest::run_once(
             image_id,
             vec!["/bin/cat".to_owned(), path.clone()],
@@ -1191,10 +1181,13 @@ pub async fn observe_image(
         .await
         .map_err(|error| SlackwareError::new(error.code, error.message))?;
         if output.code == Some(0) {
-            desktop_entry = Some(path);
-            entry_command = crate::services::packages::dnf::parse_desktop_entry(&output.stdout);
+            desktops.push((path.clone(), output.stdout));
         }
     }
+    let selected = crate::services::packages::desktop::choose_text(desktops, name);
+    let desktop_entry = selected.as_ref().map(|entry| entry.path.clone());
+    let entry_command = selected.map(|entry| entry.command);
+    let mut executable_owner = None;
     if let Some(command) = entry_command.as_ref().filter(|command| !command.is_empty())
         && files.iter().any(|file| file.ends_with(&format!("/{}", command[0])))
     {

@@ -1889,11 +1889,8 @@ pub async fn observe_image(image_id: &str, package: &str) -> Result<InstalledObs
         .filter(|line| !line.is_empty())
         .map(str::to_owned)
         .collect();
-    let desktop = files.iter().find(|path| path.ends_with(".desktop")).cloned();
-    let mut desktop_entry: Option<String> = None;
-    let mut entry_command: Option<Vec<String>> = None;
-    let mut executable_owner = None;
-    if let Some(path) = &desktop {
+    let mut desktops = Vec::new();
+    for path in files.iter().filter(|path| path.ends_with(".desktop")).take(64) {
         let output = crate::services::packages::guest::run_once(
             image_id,
             vec!["/usr/bin/cat".to_owned(), path.clone()],
@@ -1902,29 +1899,32 @@ pub async fn observe_image(image_id: &str, package: &str) -> Result<InstalledObs
         .await
         .map_err(|error| AptError::new(error.code, error.message))?;
         if output.code == Some(0) {
-            entry_command = parse_desktop_entry(&output.stdout);
-            desktop_entry = Some(path.clone());
+            desktops.push((path.clone(), output.stdout));
         }
-        if let Some(command) = entry_command.as_ref().filter(|command| !command.is_empty()) {
-            let executable = if command[0].starts_with('/') {
-                Some(command[0].clone())
-            } else {
-                files
-                    .iter()
-                    .find(|path| path.ends_with(&format!("/{}", command[0])))
-                    .cloned()
-            };
-            if let Some(executable) = executable {
-                let output = crate::services::packages::guest::run_once(
-                    image_id,
-                    vec!["/usr/bin/dpkg".to_owned(), "-S".to_owned(), executable],
-                    Duration::from_secs(30),
-                )
-                .await
-                .map_err(|error| AptError::new(error.code, error.message))?;
-                if output.code == Some(0) {
-                    executable_owner = Some(output.stdout.trim().to_owned());
-                }
+    }
+    let selected = crate::services::packages::desktop::choose_text(desktops, package);
+    let desktop_entry: Option<String> = selected.as_ref().map(|entry| entry.path.clone());
+    let entry_command: Option<Vec<String>> = selected.map(|entry| entry.command);
+    let mut executable_owner = None;
+    if let Some(command) = entry_command.as_ref().filter(|command| !command.is_empty()) {
+        let executable = if command[0].starts_with('/') {
+            Some(command[0].clone())
+        } else {
+            files
+                .iter()
+                .find(|path| path.ends_with(&format!("/{}", command[0])))
+                .cloned()
+        };
+        if let Some(executable) = executable {
+            let output = crate::services::packages::guest::run_once(
+                image_id,
+                vec!["/usr/bin/dpkg".to_owned(), "-S".to_owned(), executable],
+                Duration::from_secs(30),
+            )
+            .await
+            .map_err(|error| AptError::new(error.code, error.message))?;
+            if output.code == Some(0) {
+                executable_owner = Some(output.stdout.trim().to_owned());
             }
         }
     }

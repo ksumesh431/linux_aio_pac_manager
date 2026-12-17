@@ -65,8 +65,7 @@ pub fn parse(path: &str, text: &str) -> Option<DesktopFile> {
     let url_handler = lower_path.contains("url-handler")
         || lower_path.contains("urlhandler")
         || lower_path.contains("url_handler")
-        || command.iter().any(|part| part == "--open-url")
-        || (!mime_types.is_empty() && mime_types.iter().all(|mime| mime.starts_with("x-scheme-handler/")));
+        || command.iter().any(|part| part == "--open-url");
     Some(DesktopFile {
         path: path.to_owned(),
         name,
@@ -208,6 +207,15 @@ pub fn choose(files: Vec<DesktopFile>, package: &str) -> Option<DesktopFile> {
     best.map(|(_, file)| file)
 }
 
+/// Parse candidate desktop files and choose the primary application entry.
+pub fn choose_text(files: Vec<(String, String)>, package: &str) -> Option<DesktopFile> {
+    let parsed = files
+        .into_iter()
+        .filter_map(|(path, text)| parse(&path, &text))
+        .collect();
+    choose(parsed, package)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -223,6 +231,36 @@ mod tests {
             Some(vec!["code".to_owned(), "--unity-launch".to_owned()])
         );
         assert_eq!(parse_exec("probe %%"), Some(vec!["probe".to_owned(), "%".to_owned()]));
+    }
+
+    #[test]
+    fn a_primary_entry_with_only_a_url_scheme_is_not_discarded() {
+        let discord = parse(
+            "/usr/share/applications/discord.desktop",
+            "[Desktop Entry]\nType=Application\nName=Discord\nExec=/usr/bin/discord --url -- %u\nMimeType=x-scheme-handler/discord;\n",
+        )
+        .unwrap();
+        assert!(!discord.url_handler);
+        let chosen = choose(vec![discord], "discord").unwrap();
+        assert_eq!(chosen.name.as_deref(), Some("Discord"));
+        assert_eq!(chosen.path, "/usr/share/applications/discord.desktop");
+    }
+
+    #[test]
+    fn choose_text_skips_a_url_handler_entry() {
+        let files = vec![
+            (
+                "/usr/share/applications/code-url-handler.desktop".to_owned(),
+                "[Desktop Entry]\nType=Application\nName=Code - URL Handler\nExec=/usr/bin/code --open-url %U\nMimeType=x-scheme-handler/code;\n".to_owned(),
+            ),
+            (
+                "/usr/share/applications/code-oss.desktop".to_owned(),
+                "[Desktop Entry]\nType=Application\nName=Code - OSS\nExec=/usr/bin/code-oss %F\nMimeType=text/plain;\n".to_owned(),
+            ),
+        ];
+        let chosen = choose_text(files, "code").unwrap();
+        assert_eq!(chosen.path, "/usr/share/applications/code-oss.desktop");
+        assert_eq!(chosen.name.as_deref(), Some("Code - OSS"));
     }
 
     #[test]

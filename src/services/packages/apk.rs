@@ -548,7 +548,7 @@ pub fn inspect(path: &Path) -> Result<ApkPackage, ApkError> {
         ));
     }
     let mut files = Vec::new();
-    let mut desktop: Option<(String, String)> = None;
+    let mut desktops: Vec<(String, String)> = Vec::new();
     let mut seen = BTreeSet::new();
     for (start, end) in members.iter().skip(2) {
         let entries = parse_tar(&bytes[*start..*end], MAX_UNPACKED_STREAM)?;
@@ -575,13 +575,13 @@ pub fn inspect(path: &Path) -> Result<ApkPackage, ApkError> {
                 ));
             }
             let absolute = format!("/{path}");
-            if desktop.is_none()
+            if desktops.len() < 64
                 && path.starts_with("usr/share/applications/")
                 && path.ends_with(".desktop")
                 && let Some(data) = data
                 && data.len() as u64 <= MAX_DESKTOP_BYTES
             {
-                desktop = Some((absolute.clone(), String::from_utf8_lossy(&data).into_owned()));
+                desktops.push((absolute.clone(), String::from_utf8_lossy(&data).into_owned()));
             }
             files.push(absolute);
         }
@@ -625,26 +625,18 @@ pub fn inspect(path: &Path) -> Result<ApkPackage, ApkError> {
         .collect();
     let replaces = fields.get("replaces").cloned().unwrap_or_default();
     let provides = fields.get("provides").cloned().unwrap_or_default();
-    let (desktop_entry, display_name, entry_command) = match desktop {
-        Some((entry, text)) => {
-            let command = crate::services::packages::dnf::parse_desktop_entry(&text);
-            let display = text
-                .lines()
-                .find_map(|line| line.strip_prefix("Name="))
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .map(str::to_owned);
-            (command.as_ref().map(|_| entry), display, command)
-        }
-        None => {
-            let executable = format!("/usr/bin/{name}");
-            (
-                None,
-                Some(name.clone()),
-                files.iter().any(|file| file == &executable).then(|| vec![executable]),
-            )
-        }
-    };
+    let (desktop_entry, display_name, entry_command) =
+        match crate::services::packages::desktop::choose_text(desktops, &name) {
+            Some(entry) => (Some(entry.path), entry.name, Some(entry.command)),
+            None => {
+                let executable = format!("/usr/bin/{name}");
+                (
+                    None,
+                    Some(name.clone()),
+                    files.iter().any(|file| file == &executable).then(|| vec![executable]),
+                )
+            }
+        };
     let sha256 = sha256_hex(&bytes);
     Ok(ApkPackage {
         name,
@@ -1693,14 +1685,12 @@ pub async fn observe_image(image_id: &str, name: &str) -> Result<InstalledApkObs
         .filter(|line| !line.is_empty())
         .map(|line| format!("/{}", line.trim_start_matches('/')))
         .collect();
-    let desktop = files
+    let mut desktops = Vec::new();
+    for path in files
         .iter()
-        .find(|path| path.starts_with("/usr/share/applications/") && path.ends_with(".desktop"))
-        .cloned();
-    let mut desktop_entry = None;
-    let mut entry_command = None;
-    let mut executable_owner = None;
-    if let Some(path) = &desktop {
+        .filter(|path| path.starts_with("/usr/share/applications/") && path.ends_with(".desktop"))
+        .take(64)
+    {
         let output = crate::services::packages::guest::run_once(
             image_id,
             vec!["/bin/cat".to_owned(), path.clone()],
@@ -1709,10 +1699,13 @@ pub async fn observe_image(image_id: &str, name: &str) -> Result<InstalledApkObs
         .await
         .map_err(|error| ApkError::new(error.code, error.message))?;
         if output.code == Some(0) {
-            desktop_entry = Some(path.clone());
-            entry_command = crate::services::packages::dnf::parse_desktop_entry(&output.stdout);
+            desktops.push((path.clone(), output.stdout));
         }
     }
+    let selected = crate::services::packages::desktop::choose_text(desktops, name);
+    let desktop_entry = selected.as_ref().map(|entry| entry.path.clone());
+    let entry_command = selected.map(|entry| entry.command);
+    let mut executable_owner = None;
     if let Some(command) = entry_command.as_ref().filter(|command| !command.is_empty()) {
         let executable = if command[0].starts_with('/') {
             Some(command[0].clone())

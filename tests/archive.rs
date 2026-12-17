@@ -291,6 +291,7 @@ fn electron_helpers_and_shared_libraries_are_not_entrypoint_choices() {
             item("VSCode-linux-x64/chrome_crashpad_handler", 0o755, probe()),
             item("VSCode-linux-x64/libffmpeg.so", 0o755, probe()),
             item("VSCode-linux-x64/libvk.so.1", 0o755, probe()),
+            item("VSCode-linux-x64/updater_bootstrap", 0o755, probe()),
         ],
     );
     let preview = inspect(&archive_path).unwrap();

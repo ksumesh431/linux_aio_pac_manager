@@ -517,7 +517,7 @@ pub fn inspect(path: &Path) -> Result<ArchPackage, PacmanError> {
     let mut pkginfo_count = 0_usize;
     let mut aur_recipe = false;
     let mut files = Vec::new();
-    let mut desktop: Option<(String, String)> = None;
+    let mut desktops: Vec<(String, String)> = Vec::new();
     let entries = archive
         .entries()
         .map_err(|_| PacmanError::new("invalid_package", "the Arch package archive is incomplete or corrupt"))?;
@@ -566,10 +566,10 @@ pub fn inspect(path: &Path) -> Result<ArchPackage, PacmanError> {
         if entry.header().entry_type().is_dir() {
             continue;
         }
-        if desktop.is_none() && normalized.starts_with("usr/share/applications/") && normalized.ends_with(".desktop") {
+        if desktops.len() < 64 && normalized.starts_with("usr/share/applications/") && normalized.ends_with(".desktop")
+        {
             let text = read_bounded(&mut entry, MAX_DESKTOP_BYTES)?;
-            let text = String::from_utf8_lossy(&text).into_owned();
-            desktop = Some((format!("/{normalized}"), text));
+            desktops.push((format!("/{normalized}"), String::from_utf8_lossy(&text).into_owned()));
         }
         files.push(if normalized.starts_with('/') {
             normalized
@@ -631,26 +631,18 @@ pub fn inspect(path: &Path) -> Result<ArchPackage, PacmanError> {
     let conflicts = fields.get("conflict").cloned().unwrap_or_default();
     let replaces = fields.get("replaces").cloned().unwrap_or_default();
     let provides = fields.get("provides").cloned().unwrap_or_default();
-    let (desktop_entry, display_name, entry_command) = match desktop {
-        Some((entry, text)) => {
-            let command = crate::services::packages::dnf::parse_desktop_entry(&text);
-            let display = text
-                .lines()
-                .find_map(|line| line.strip_prefix("Name="))
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .map(str::to_owned);
-            (command.as_ref().map(|_| entry), display, command)
-        }
-        None => {
-            let executable = format!("/usr/bin/{name}");
-            (
-                None,
-                Some(name.clone()),
-                files.iter().any(|file| file == &executable).then(|| vec![executable]),
-            )
-        }
-    };
+    let (desktop_entry, display_name, entry_command) =
+        match crate::services::packages::desktop::choose_text(desktops, &name) {
+            Some(entry) => (Some(entry.path), entry.name, Some(entry.command)),
+            None => {
+                let executable = format!("/usr/bin/{name}");
+                (
+                    None,
+                    Some(name.clone()),
+                    files.iter().any(|file| file == &executable).then(|| vec![executable]),
+                )
+            }
+        };
     let signature_present = PathBuf::from(format!("{}.sig", path.display())).is_file();
     let sha256 = crate::services::library::sha256_file(path)
         .map_err(|error| PacmanError::new("unreadable", error.to_string()))?;
@@ -1816,14 +1808,12 @@ pub async fn observe_image(image_id: &str, name: &str) -> Result<InstalledArchOb
         .filter(|path| !path.is_empty() && !path.ends_with('/'))
         .map(str::to_owned)
         .collect();
-    let desktop = files
+    let mut desktops = Vec::new();
+    for path in files
         .iter()
-        .find(|path| path.starts_with("/usr/share/applications/") && path.ends_with(".desktop"))
-        .cloned();
-    let mut desktop_entry = None;
-    let mut entry_command = None;
-    let mut executable_owner = None;
-    if let Some(path) = &desktop {
+        .filter(|path| path.starts_with("/usr/share/applications/") && path.ends_with(".desktop"))
+        .take(64)
+    {
         let output = crate::services::packages::guest::run_once(
             image_id,
             vec!["/usr/bin/cat".to_owned(), path.clone()],
@@ -1832,10 +1822,13 @@ pub async fn observe_image(image_id: &str, name: &str) -> Result<InstalledArchOb
         .await
         .map_err(|error| PacmanError::new(error.code, error.message))?;
         if output.code == Some(0) {
-            desktop_entry = Some(path.clone());
-            entry_command = crate::services::packages::dnf::parse_desktop_entry(&output.stdout);
+            desktops.push((path.clone(), output.stdout));
         }
     }
+    let selected = crate::services::packages::desktop::choose_text(desktops, name);
+    let desktop_entry = selected.as_ref().map(|entry| entry.path.clone());
+    let entry_command = selected.map(|entry| entry.command);
+    let mut executable_owner = None;
     if let Some(command) = entry_command.as_ref().filter(|command| !command.is_empty()) {
         let executable = if command[0].starts_with('/') {
             Some(command[0].clone())

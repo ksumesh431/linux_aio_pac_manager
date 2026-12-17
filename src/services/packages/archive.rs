@@ -723,7 +723,10 @@ fn is_runtime_helper(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
     name.ends_with(".so")
         || name.contains(".so.")
-        || matches!(name.as_str(), "chrome-sandbox" | "chrome_crashpad_handler")
+        || matches!(
+            name.as_str(),
+            "chrome-sandbox" | "chrome_crashpad_handler" | "updater_bootstrap"
+        )
 }
 
 fn choose_entry(

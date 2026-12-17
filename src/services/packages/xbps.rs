@@ -523,37 +523,33 @@ pub fn inspect(path: &Path) -> Result<XbpsPackage, XbpsError> {
         .cloned()
         .collect();
     let file_list = parse_file_list(files.as_slice())?;
-    let desktop = file_list
+    let desktops: Vec<(String, String)> = file_list
         .iter()
-        .find(|path| path.starts_with("/usr/share/applications/") && path.ends_with(".desktop"))
-        .cloned();
-    let (desktop_entry, display_name, entry_command) = match desktop {
-        Some(entry) => {
+        .filter(|path| path.starts_with("/usr/share/applications/") && path.ends_with(".desktop"))
+        .take(64)
+        .map(|entry| {
             let content = entries
                 .get(entry.trim_start_matches('/'))
                 .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
                 .unwrap_or_default();
-            let command = crate::services::packages::dnf::parse_desktop_entry(&content);
-            let display = content
-                .lines()
-                .find_map(|line| line.strip_prefix("Name="))
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .map(str::to_owned);
-            (command.as_ref().map(|_| entry), display, command)
-        }
-        None => {
-            let executable = format!("/usr/bin/{name}");
-            (
-                None,
-                Some(name.clone()),
-                file_list
-                    .iter()
-                    .any(|file| file == &executable)
-                    .then(|| vec![executable]),
-            )
-        }
-    };
+            (entry.clone(), content)
+        })
+        .collect();
+    let (desktop_entry, display_name, entry_command) =
+        match crate::services::packages::desktop::choose_text(desktops, &name) {
+            Some(entry) => (Some(entry.path), entry.name, Some(entry.command)),
+            None => {
+                let executable = format!("/usr/bin/{name}");
+                (
+                    None,
+                    Some(name.clone()),
+                    file_list
+                        .iter()
+                        .any(|file| file == &executable)
+                        .then(|| vec![executable]),
+                )
+            }
+        };
     let signature_present = PathBuf::from(format!("{}.sig2", path.display())).is_file();
     let sha256 = sha256_hex(&bytes);
     Ok(XbpsPackage {
@@ -1435,14 +1431,12 @@ pub async fn observe_image(image_id: &str, name: &str) -> Result<InstalledXbpsOb
         .filter(|line| line.starts_with('/') && !line.ends_with('/'))
         .map(str::to_owned)
         .collect();
-    let desktop = files
+    let mut desktops = Vec::new();
+    for path in files
         .iter()
-        .find(|path| path.starts_with("/usr/share/applications/") && path.ends_with(".desktop"))
-        .cloned();
-    let mut desktop_entry = None;
-    let mut entry_command = None;
-    let mut executable_owner = None;
-    if let Some(path) = &desktop {
+        .filter(|path| path.starts_with("/usr/share/applications/") && path.ends_with(".desktop"))
+        .take(64)
+    {
         let content = crate::services::packages::guest::run_once(
             image_id,
             vec!["/bin/cat".to_owned(), path.clone()],
@@ -1451,9 +1445,12 @@ pub async fn observe_image(image_id: &str, name: &str) -> Result<InstalledXbpsOb
         .await
         .map(|output| output.stdout)
         .unwrap_or_default();
-        desktop_entry = Some(path.clone());
-        entry_command = crate::services::packages::dnf::parse_desktop_entry(&content);
+        desktops.push((path.clone(), content));
     }
+    let selected = crate::services::packages::desktop::choose_text(desktops, name);
+    let desktop_entry = selected.as_ref().map(|entry| entry.path.clone());
+    let entry_command = selected.map(|entry| entry.command);
+    let mut executable_owner = None;
     if let Some(command) = entry_command.as_ref().filter(|command| !command.is_empty()) {
         let executable = if command[0].starts_with('/') {
             Some(command[0].clone())
