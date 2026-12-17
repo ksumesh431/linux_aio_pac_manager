@@ -1,31 +1,34 @@
 # AIO PAC Manager
 
-A lightweight, per-user Linux desktop app for installing, launching, and removing applications in one place — across Flatpak, AppImage, portable archives, and distribution packages — without touching the host's package manager or mixing distribution package databases.
+A lightweight, per-user Linux desktop app for finding, installing, launching and removing applications from one place — with one consistent library, preview/review flow and removal path.
+
+It is **not** a replacement package manager. Matching-family packages install natively through the host package manager after the normal system authorization prompt; foreign-family packages run in automatically provisioned rootless Podman guests. Flatpak, AppImage and portable tar archives use their own providers.
 
 ## What it does
 
-- Drag a package file onto Applications or choose it in the picker, review exactly what will be installed and where before anything runs, then install, launch, and remove from one library.
-- Every managed install gets one predictable directory, a launch entry, and a receipt; removal affects only that verified manager-owned copy.
-- Supports typed package sources and local files: Flatpak, AppImage, portable tar (`.tar`, `.tgz`, `.txz`, `.tar.zst`, `.tar.bz2`), Debian/Ubuntu APT, Fedora DNF5/RPM, Arch pacman, AUR, Alpine apk, Void XBPS, and Slackware pkgtools.
-- Foreign-distribution apps run in isolated rootless Podman profiles; AUR recipes build in a disposable unprivileged builder.
-- Works with GTK and Qt apps under GNOME/Mutter and KDE/KWin, on both Wayland and X11.
+- Drop or pick a package/archive, review the exact plan and source, then install with one confirmation and live status/output.
+- Install, launch, check and remove from one library, with predictable per-install directories, receipts and desktop/menu integration.
+- Supported inputs: Flatpak (bundle, `.flatpakref`, `.flatpakrepo` and remotes), AppImage, portable tar, and Debian/Ubuntu APT, Fedora DNF5/RPM, Arch pacman, AUR, Alpine apk, Void XBPS and Slackware pkgtools packages.
+- Hybrid runtime (D40): native host installs for matching packages; persistent integrated guests for foreign packages, with automatic official-repository resolution and pinned keys.
+- Source management, catalog browsing, local fuzzy search, source grouping and network-aware default selection.
+- GTK and Qt apps under GNOME/Mutter and KDE/KWin, Wayland and X11.
 
 ## Status
 
-Active development, pre-release. Implementation and local verification are complete through S19: AppImage, portable tar, Flatpak (feature-gated), Debian, Ubuntu, Fedora, Arch, AUR, Alpine, Void XBPS, Slackware, catalog source grouping, durable operations and recovery, and desktop integration. Local fuzzy search (S20), network-aware default install (S21), and the installable release (S22) are next. Updates, advisories, CLI, and Open With are Phase 2 and not yet implemented; the signed popular directory is deferred.
+**v0.1.0** — the first installable release. The S23 certification work, release notes, known limitations and evidence are recorded in the repository; production packages are built, signed and published by the protected GitHub Actions release workflow.
 
-Exact verified scope, open cells, and waivers live in [AGENT_CONTEXT.md](AGENT_CONTEXT.md) and [docs/plan/evidence.md](docs/plan/evidence.md).
+Not included yet: Snap (S24–S26), in-app update workflows (S27–S29), and the signed Popular directory (S18, deferred after S36). Accessibility/Orca is owner-accepted and not claimed as passed. See [AGENT_CONTEXT.md](AGENT_CONTEXT.md) and the [evidence ledger](docs/plan/evidence.md) for exact verified scope and open cells.
 
 ## How it's built
 
-Rust backend (Laravel for Rust 0.3 + SQLite), Tauri v2 desktop shell using the system WebView, and a React 19 + Inertia v3 + TypeScript + Tailwind v4 frontend. One codebase, two entry points:
+Rust backend (Laravel for Rust + SQLite), Tauri v2 desktop shell using the system WebView, and React 19 + Inertia v3 + TypeScript + Tailwind v4 for the UI. **No Electron.**
 
-- `src/bin/desktop.rs` — the native app; stores its database under the OS app-data directory and serves built assets from `public/build`.
-- `src/main.rs` — the browser workflow via `laravel dev`; preview-only and cannot manage the machine.
+- `src/bin/desktop.rs` — native app (per-user database, local assets).
+- `src/main.rs` — browser preview via `laravel dev`; preview-only and cannot manage the machine.
 
-## Running it
+## Install and run
 
-Prerequisites and toolchain paths are in [DEV_ENV.md](DEV_ENV.md).
+Prebuilt packages and verification instructions are published on GitHub Releases (see [docs/RELEASING.md](docs/RELEASING.md)). For local development, prerequisites are in [DEV_ENV.md](DEV_ENV.md):
 
 ```sh
 npm ci
@@ -38,14 +41,15 @@ laravel dev                # browser preview at http://127.0.0.1:8000
 ## Checks
 
 ```sh
-cargo fmt --check
+cargo fmt --all --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 npm run types:check
 npm run check
+npm run build
 ```
 
-Desktop end-to-end tests (`npm run test:desktop` and the per-format lifecycle scripts) need `tauri-driver` and a WebKitWebDriver; see [DEV_ENV.md](DEV_ENV.md) and [AGENTS.md](AGENTS.md).
+Desktop end-to-end tests need `tauri-driver` and a WebKitWebDriver; see [DEV_ENV.md](DEV_ENV.md) and [AGENTS.md](AGENTS.md).
 
 ## Docs
 
@@ -54,6 +58,7 @@ Desktop end-to-end tests (`npm run test:desktop` and the per-format lifecycle sc
 - [Architecture and decision record](docs/plan/02-architecture.md)
 - [Evidence ledger](docs/plan/evidence.md)
 - [Current handoff](AGENT_CONTEXT.md)
+- [Release procedure](docs/RELEASING.md)
 - [Development environment](DEV_ENV.md)
 
 ## License

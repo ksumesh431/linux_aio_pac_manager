@@ -1582,3 +1582,62 @@ Frozen artifacts: `~/.cache/aio-s23/73dd1d8/` (`.deb` 14,487,604 B `57b1c7b2…`
 - Harness fixes in `tests/e2e/flatpak_intake.py`: clear the GTK location entry before typing, tolerate slower picker focus, support selecting the requested catalog offer with `AIO_FLATPAK_SELECT` (the first real Flathub attempt clicked the first catalog row, `ai.jan.Jan`, and timed out; selecting the requested row fixed the harness), and allow configurable install wait. No product-code defect was found for the real-app flows; `.flatpakref` source review registers the remote and the catalog lists its apps.
 
 **Still pending / explicit scope.** AppImage/Flatpak in-app updates are **not implemented until Phase 2 S27–S29**; no Update control exists in this build, so update testing is deferred. Scripted M2 Dolphin drop remains a harness limitation (picker and provider flows pass; real VM file-manager drops remain). Guest-adapter soaks are stopped/deferred as recorded in S23-20. X05/packaged/VM/owner-pilot/go-no-go remain pending. Candidate artifacts remain `~/.cache/aio-s23/d24b7bc/`; S23 remains **blocked / release NO-GO**.
+
+### S23-22 · Production release go/no-go and v0.1.0 publication
+
+2026-12-18 · source `d24b7bc` application code plus release-notes/template and ledger/context documentation; tag `v0.1.0` · S23/E23 · status **owner GO received; publication in progress through the protected GitHub `release` environment**.
+
+**Owner decision.** On 2026-12-18 the owner reported the reruns complete and granted release go/no-go: “I did do the reruns, and i give it a go. You can proceed.” This is recorded as an owner attestation; the owner did not list per-host pilot results in the message. The final automated evidence for candidate `d24b7bc` remains S23-17–S23-21 (real popular-app deb/RPM/Arch/tar/AppImage/Flathub matrix, real-UI install/remove/reinstall, native and guest flows, diagnostics/log retention, packaged host/VM lifecycles, prior soak and budget evidence); deferred/waived items remain listed below rather than being claimed as newly passed.
+
+**Release record.**
+
+```text
+Version / revision / artifact SHA-256 / signer / channel / date:
+  0.1.0 / application source d24b7bc (release tag v0.1.0 on the documentation-complete
+  commit) / production CI artifacts to be recorded after publication / production key
+  EF85C147DAE8E2DC0E176BE838BC4D7ED5716891 (public key packaging/release-public.asc) /
+  GitHub Releases github.com/ksumesh431/linux_aio_pac_manager / 2026-12-18
+Host packages and supported CPU, distro, desktop, toolkit and profile versions:
+  x86_64; Ubuntu 24.04/26.04 LTS, Fedora 43 and Arch rolling; GNOME/Mutter and KDE/KWin
+  Wayland and Xorg where offered; hosted M1/M2/M3 and recorded M4 cells; pinned profile
+  images and official repository keys as recorded in S12–S17.b and S23.
+Build toolchain, lockfiles, SBOM and provenance references:
+  Cargo.lock/npm lockfiles; local candidate toolchain rustc/cargo 1.100.1, Node 26.15.0;
+  CI stable Rust and Node 24 per .github/workflows/release.yml; SBOM.cdx.json and
+  provenance.json published with the release.
+E00–E23 including E07.a, E17.a, E17.b; X01–X08 evidence by candidate and environment:
+  S00–S22 verified as recorded (S07.a/S08/S09 open cells recorded); S23-01–S23-21 record
+  candidate evidence, including E07.a native picker and Nautilus/Dolphin drops, E17.a/E17.b,
+  real provider/app journeys, X02/X03/X04/X06 recoveries and budgets. Guest-adapter 50-cycle
+  soaks were stopped/deferred by the owner (S23-20); full X05 fresh-session/VM reruns on
+  d24b7bc were not re-run by the agent; owner reported reruns complete and granted GO.
+  X07 accessibility/Orca is owner-accepted (D37), not passed; second-operator handoff is
+  owner-waived (D37).
+For a Snap candidate: N/A. Snap S24–S26 is deferred.
+For a Phase 2 candidate: N/A. Updates S27–S29, CLI and Open With are not in this release.
+Performance vs B0 and previous release; disk cost of each provider:
+  S23 measurements recorded in S23-04/S23-05 (measured X05 idle/search/soak/launch budgets
+  on the corrective candidate; final candidate timings in S23-17–S23-21) and package/binary
+  sizes in S23-19; guest storage is documented in the release notes. No universal 220 MiB
+  guarantee is claimed.
+Schema + receipt versions, oldest supported upgrade, recovery rehearsal:
+  Schema 1 / first installable release; starter and pre-packaging 0.1.0 fixture migration,
+  newer-schema refusal, verified backup/restore and reconciliation rehearsed in S22/S23.
+Open issues and mitigations; stop/rollback triggers and responsible owner:
+  R18/Popular deferred; Snap deferred; in-app updates not implemented; Slackware guest has no
+  automatic dependency solver; X07 owner-accepted and second-operator waived; guest-adapter
+  soaks deferred. Stop rollout on severity 1/2 regression; reinstall the last signed working
+  build only with demonstrated schema/receipt compatibility or roll forward with a fix;
+  preserve evidence and reconcile external state. Release/support owner ksumeh431, support via
+  GitHub Issues.
+Release decision, pilot result, support contact and next review:
+  GO — owner reported reruns complete and granted go/no-go on 2026-12-18; pilot detail is the
+  owner attestation above. Support contact: ksumeh431 via GitHub Issues. Next review: after
+  the CI publication verification and at the next maintenance cadence.
+```
+
+**Release notes/template update.** `packaging/README.release.md.in` now describes the production release key/fingerprint, accurate known limitations (X07 owner-accepted, second-operator waived, deferred Snap/updates/guest soaks, earlier-candidate memory measurements), the verified matrix across the recorded hosts/formats/apps, and production-signed release artifacts. Application source is unchanged from frozen candidate `d24b7bc`; only release documentation and test harness files changed before tagging.
+
+**Local release gate before tagging.** On the documentation-complete release tree (`d24b7bc` application source; changes limited to README, release-notes template, `AGENT_CONTEXT.md` and this ledger): `cargo fmt --all --check`, default clippy, `cargo test --locked` (**231 passed, 0 failed, 70 ignored**), `--features flatpak` clippy with `PKG_CONFIG_PATH=~/.cache/aio-s23/flatpak-libs`, `cargo test --locked --features flatpak --test flatpak` (**1 passed, 13 ignored**), `npm run types:check`, `npm run check` and `npm run build` all pass.
+
+**Publication status.** Tag `v0.1.0` is pushed on the documentation-complete commit on `main` to trigger `.github/workflows/release.yml`; CI run ID, published hashes and signature verification are appended below after the protected `release` environment approval and publish job complete.

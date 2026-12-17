@@ -16,8 +16,8 @@ development asset server.
 - Fedora: `sudo dnf install ./aio-pac-manager-@VERSION@-1.fc43.x86_64.rpm`
 - Arch: `sudo pacman -U ./aio-pac-manager-@VERSION@-1-x86_64.pkg.tar.zst`
 
-Verify artifacts before installing (the release public key is distributed separately with
-the candidate):
+Verify artifacts before installing (the production public key `release-public.asc` is
+published with the release):
 
 ```sh
 sha256sum -c SHA256SUMS
@@ -25,7 +25,7 @@ gpg --dearmor < release-public.asc > release.gpg
 gpgv --keyring ./release.gpg SHA256SUMS.asc SHA256SUMS
 ```
 
-The reference candidate is built for x86_64 Debian-family hosts with system WebKitGTK 4.1.
+This release is built for x86_64 Linux hosts with system WebKitGTK 4.1.
 Desktop integration requires a Wayland or X11 session with GTK 3, libsoup 3 and the system
 graphics stack. The full build enables the Flatpak provider and declares `libflatpak0` /
 `flatpak` (or the distribution equivalents). Podman is an optional external capability for
@@ -41,7 +41,7 @@ exported launchers under `${XDG_DATA_HOME:-$HOME/.local/share}/applications/`. N
 `/usr/lib/aio-pac-manager` is written at runtime.
 
 Removing or uninstalling the manager package leaves per-user data and managed applications in
-place. Reinstalling the same candidate restores access to the existing library and launchers;
+place. Reinstalling the same package restores access to the existing library and launchers;
 an unsafe newer database is refused instead of being modified.
 
 ## Optional Podman guest runtimes
@@ -94,31 +94,40 @@ schema backups. An incompatible newer database is refused rather than rewritten.
 
 - The signed Popular repository directory (S18/R18) is deferred to the final card after S36;
   manual source configuration is the supported path and R18 is not claimed.
-- Accessibility/Orca verification (X07) remains owner-waived; the 220 MiB absolute idle aim and
-  the fresh-session memory series (X05/D15) remain deferred to S23.
-- This first candidate is verified on the documented Debian-family reference environment and
-  the distribution package variants listed in the tested matrix below; it does not claim
-  universal portability to untested hosts.
-- Local rehearsal artifacts are signed with a local candidate rehearsal key whose public key
-  is published with the candidate (`release-public.asc`); production releases are signed by CI
-  with the production key in the protected `release` environment. Production publication/key
-  custody and final channel ownership remain the S23 release handoff.
+- Accessibility/Orca verification (X07) is owner-accepted (D37) and is not claimed as passed.
+  The human second-operator runbook walkthrough is owner-waived (D37); the clean-context
+  automated handoff audit is recorded in the ledger.
+- The absolute 220 MiB idle aim and fresh-session memory series were measured on an earlier
+  S23 corrective candidate and are not a universal guarantee; see the release ledger for the
+  per-candidate measurements, deferred guest-adapter 50-cycle soaks, and X05 cells. Snap
+  (S24–S26) and in-app update workflows (S27–S29) are not included in this release.
+- This first release is verified on the documented Linux reference environments and package
+  variants listed in the tested matrix below; it does not claim universal portability to
+  untested hosts.
+- Production artifacts are built and signed in CI by GitHub Actions in the protected `release`
+  environment with production key `EF85C147DAE8E2DC0E176BE838BC4D7ED5716891`; the public key
+  is published as `release-public.asc`. CI signing is protected workflow storage, not
+  hardware-backed key custody.
 - Slackware guest packages do not automatically resolve missing dependencies (the pkgtools
   format has no solver); other package families resolve from pinned official repositories.
 
-## Tested matrix for this candidate
+## Tested matrix for this release
 
-- Clean Ubuntu 24.04 x86_64 VM: package install, first migration, offline menu/working-directory
-  launch, packaged lifecycle, package uninstall/reinstall retention and reconciliation.
-- Fedora 43 x86_64 and Arch rolling x86_64 clean container images: package install
-  with dependencies, `--version`, package verification and desktop/metainfo metadata
-  validation. Their full desktop journeys were not exercised in this pass; the full
-  packaged desktop lifecycle was exercised on Ubuntu 24.04 (M1/M3) and host M2.
-- Native host matrix M1/M2/M3; M4 Plasma Xorg is skipped only under the existing owner exception.
+- Clean Ubuntu 24.04.5 and Ubuntu 26.04.1 LTS x86_64 VMs: package install, first migration,
+  offline menu/working-directory launch, packaged lifecycle, diagnostics, package
+  uninstall/reinstall retention and reconciliation.
+- Fedora 43 x86_64 and Arch rolling x86_64: packaged lifecycle, menu launch without the
+  manager, Check/Open and removal; GTK/Qt desktop journeys and clean package checks.
+- Native host matrix M1/M2/M3; M4 Plasma Xorg cells are recorded in the ledger, with the
+  existing Plasma Xorg owner exception applying only to cards that record a skip.
+- Formats and real applications: native host installs and guest-backed package families,
+  AppImage, portable tar, and Flatpak bundle/ref/repo flows; Discord, Neovim, VS Code and
+  Obsidian install → remove → reinstall checks across the recorded deb/RPM/Arch/tar/AppImage
+  and Flathub paths.
 
 ## Provenance and SBOM
 
 `/usr/share/doc/aio-pac-manager/build-info.json` records the revision, toolchain, target ABI,
 enabled features and dependency manifest digests. `sbom.cdx.json` is the CycloneDX 1.5 software
 bill of materials. Detached OpenPGP signatures and SHA-256 checksums are published next to
-the candidate artifacts.
+the release artifacts.
