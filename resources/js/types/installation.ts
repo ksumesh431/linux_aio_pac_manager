@@ -1,3 +1,17 @@
+export interface UpdateView {
+    status: string;
+    freshness: string;
+    reasonCode: string | null;
+    lastErrorCode: string | null;
+    checkedAt: string | null;
+    verifiedAt: string | null;
+    validUntil: string | null;
+    candidateVersion: string | null;
+    candidateSourceLabel: string | null;
+    candidateArtifactPin: string | null;
+    canPlan: boolean;
+}
+
 export interface InstallationRow {
     installationKey: string;
     revision: number;
@@ -17,7 +31,9 @@ export interface InstallationRow {
     canReveal: boolean;
     canRemove: boolean;
     canCheck: boolean;
+    canUpdateCheck: boolean;
     canRemoveMissing: boolean;
+    update: UpdateView;
 }
 
 export interface Paginator<T> {

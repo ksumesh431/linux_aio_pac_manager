@@ -518,6 +518,8 @@ async fn a_pending_publication_reconciles_to_installed(_app: Application) -> lar
             source_key: None,
             source_revision: None,
             offer_key: None,
+            offer_native_id: None,
+            offer_channel: None,
             image_kind: "type2".to_owned(),
             metadata_source: "fallback".to_owned(),
             has_icon: false,

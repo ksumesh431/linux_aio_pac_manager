@@ -147,6 +147,7 @@ async fn apply(
             slackware: None,
             recipe: None,
             selection: None,
+            update_check: None,
         })
         .await
         .expect("the Debian operation applies")

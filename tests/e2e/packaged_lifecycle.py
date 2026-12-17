@@ -131,7 +131,7 @@ def phase_install() -> None:
     process = port = session = None
     try:
         process, port, session = start_driver()
-        assert db_scalar("SELECT count(*) FROM migrations")[0] == 9
+        assert db_scalar("SELECT count(*) FROM migrations")[0] == 10
         assert db_scalar("SELECT count(*) FROM installations")[0] == 0
         key_mode = (MANAGER / ".app_key").stat().st_mode & 0o777
         assert key_mode == 0o600, oct(key_mode)

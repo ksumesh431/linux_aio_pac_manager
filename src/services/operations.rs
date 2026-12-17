@@ -21,6 +21,7 @@ pub const KIND_CHECK: &str = "check";
 pub const KIND_SOURCE_CHANGE: &str = "source_change";
 pub const KIND_DIRECTORY_SYNC: &str = "directory_sync";
 pub const KIND_CATALOG_SYNC: &str = "catalog_sync";
+pub const KIND_UPDATE_CHECK: &str = "update_check";
 
 pub const STATE_QUEUED_PLAN: &str = "queued_plan";
 pub const STATE_PLANNING: &str = "planning";
@@ -72,6 +73,10 @@ pub struct Intent {
     #[serde(default)]
     pub offer_key: Option<String>,
     #[serde(default)]
+    pub offer_native_id: Option<String>,
+    #[serde(default)]
+    pub offer_channel: Option<String>,
+    #[serde(default)]
     pub generation: Option<String>,
     #[serde(default)]
     pub source_revision: Option<i64>,
@@ -105,6 +110,8 @@ pub struct Intent {
     pub auto_confirm: Option<bool>,
     #[serde(default)]
     pub selection: Option<crate::services::selection::SelectionEvidence>,
+    #[serde(default)]
+    pub update_targets: Vec<crate::services::updates::UpdateTarget>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -151,6 +158,8 @@ pub struct Plan {
     pub recipe: Option<crate::services::installations::RecipePlan>,
     #[serde(default)]
     pub selection: Option<crate::services::selection::SelectionEvidence>,
+    #[serde(default)]
+    pub update_check: Option<crate::services::updates::UpdateCheckPlan>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -301,7 +310,13 @@ pub async fn submit(request_key: &str, kind: &str, label: &str, intent: Intent) 
     validate_key("requestKey", request_key)?;
     if !matches!(
         kind,
-        KIND_INSTALL | KIND_REMOVE | KIND_CHECK | KIND_SOURCE_CHANGE | KIND_CATALOG_SYNC | KIND_DIRECTORY_SYNC
+        KIND_INSTALL
+            | KIND_REMOVE
+            | KIND_CHECK
+            | KIND_SOURCE_CHANGE
+            | KIND_CATALOG_SYNC
+            | KIND_DIRECTORY_SYNC
+            | KIND_UPDATE_CHECK
     ) {
         return Err(OperationError::Invalid("unsupported operation kind".to_owned()));
     }
@@ -656,6 +671,17 @@ pub async fn recover_pending(workspace: Option<&Path>) -> Result<(), OperationEr
 
     for state in [STATE_APPLYING, STATE_VERIFYING, STATE_PUBLISHING, STATE_RECONCILING] {
         for operation in Operation::query().filter(Operation::state.eq(state)).get().await? {
+            if operation.kind == KIND_UPDATE_CHECK {
+                finish(
+                    &operation,
+                    STATE_FAILED,
+                    Some("interrupted_check"),
+                    None,
+                    json!({ "from": state }),
+                )
+                .await?;
+                continue;
+            }
             transition(
                 &operation,
                 state,
@@ -1178,6 +1204,7 @@ async fn plan_operation(
             slackware: None,
             recipe: None,
             selection: None,
+            update_check: None,
         };
         finish_choice(&operation, &plan).await?;
         return Ok(());
@@ -1206,6 +1233,7 @@ async fn plan_operation(
         slackware: None,
         recipe: None,
         selection: None,
+        update_check: None,
     };
     plan.selection = intent.selection.clone();
 
@@ -1298,6 +1326,8 @@ async fn plan_operation(
                 inner.source_key = Some(prepared.source_key);
                 inner.source_revision = Some(prepared.source_revision);
                 inner.offer_key = Some(prepared.offer_key);
+                inner.offer_native_id = Some(prepared.native_id);
+                inner.offer_channel = Some(prepared.channel);
                 inner.target = prepared.target.clone();
                 let result = if is_apt {
                     if plan_deb_branch(&operation, &mut plan, workspace, &inner, selected.as_deref()).await? {
@@ -1566,6 +1596,40 @@ async fn plan_operation(
         return Ok(());
     }
 
+    if operation.kind == KIND_UPDATE_CHECK {
+        if intent.update_targets.is_empty() || intent.update_targets.len() > 50 {
+            finish(
+                &operation,
+                STATE_FAILED,
+                Some("invalid_targets"),
+                None,
+                json!({ "reason": "select between one and fifty installed applications" }),
+            )
+            .await?;
+            return Ok(());
+        }
+        match crate::services::updates::plan_check(&intent.update_targets).await {
+            Ok(check) => {
+                plan.update_check = Some(check);
+            }
+            Err(Failure::Known(code)) => {
+                finish(&operation, STATE_FAILED, Some(&code), None, json!({ "reason": code })).await?;
+                return Ok(());
+            }
+            Err(Failure::Unknown(reason)) => {
+                finish(
+                    &operation,
+                    STATE_FAILED,
+                    Some("database"),
+                    None,
+                    json!({ "reason": reason }),
+                )
+                .await?;
+                return Ok(());
+            }
+        }
+    }
+
     if operation.kind == KIND_CATALOG_SYNC {
         match Box::pin(crate::services::catalog::plan_sync(&intent)).await {
             Ok(catalog) => {
@@ -1725,6 +1789,78 @@ async fn apply_operation<P: OperationProvider>(operation: Operation, provider: &
         return Ok(());
     }
     let plan = plan_for(&operation)?;
+
+    if operation.kind == KIND_UPDATE_CHECK {
+        let (Some(workspace), Some(applications)) = (provider.workspace(), provider.applications()) else {
+            finish(
+                &operation,
+                STATE_FAILED,
+                Some("provider_unavailable"),
+                None,
+                json!({ "reason": "no provider can inspect the installed copies" }),
+            )
+            .await?;
+            return Ok(());
+        };
+        let check = plan
+            .update_check
+            .as_ref()
+            .ok_or_else(|| OperationError::Invalid("the update check plan is missing".to_owned()))?;
+        let paths = DesktopPaths::from_data_dir(workspace);
+        match crate::services::updates::run_check(&paths, applications, check).await {
+            Ok(results) => {
+                if !transition(
+                    &operation,
+                    STATE_APPLYING,
+                    STATE_VERIFYING,
+                    Some("verify"),
+                    "update_checked",
+                    json!({ "targetCount": results.len() }),
+                )
+                .await?
+                {
+                    return Ok(());
+                }
+                let operation = load(&operation.public_key).await?;
+                if !transition(
+                    &operation,
+                    STATE_VERIFYING,
+                    STATE_PUBLISHING,
+                    Some("publish"),
+                    "verified",
+                    json!({ "targetCount": results.len() }),
+                )
+                .await?
+                {
+                    return Ok(());
+                }
+                let operation = load(&operation.public_key).await?;
+                finish(
+                    &operation,
+                    STATE_SUCCEEDED,
+                    None,
+                    Some(1000),
+                    json!({ "observation": "exact", "updateResults": results }),
+                )
+                .await?;
+            }
+            Err(Failure::Known(code)) => {
+                finish(&operation, STATE_FAILED, Some(&code), None, json!({ "failure": code })).await?;
+            }
+            Err(Failure::Unknown(reason)) => {
+                transition(
+                    &operation,
+                    STATE_APPLYING,
+                    STATE_NEEDS_REPAIR,
+                    Some("reconcile"),
+                    "provider_uncertain",
+                    json!({ "reason": reason }),
+                )
+                .await?;
+            }
+        }
+        return Ok(());
+    }
 
     let applied = if operation.kind == KIND_SOURCE_CHANGE {
         provider.apply_source(&plan).await
@@ -1957,7 +2093,9 @@ fn agrees(kind: &str, observation: Observation) -> bool {
         KIND_INSTALL => observation == Observation::Exact,
         KIND_REMOVE => observation == Observation::Absent,
         KIND_CHECK => true,
-        KIND_SOURCE_CHANGE | KIND_CATALOG_SYNC | KIND_DIRECTORY_SYNC => observation == Observation::Exact,
+        KIND_SOURCE_CHANGE | KIND_CATALOG_SYNC | KIND_DIRECTORY_SYNC | KIND_UPDATE_CHECK => {
+            observation == Observation::Exact
+        }
         _ => false,
     }
 }

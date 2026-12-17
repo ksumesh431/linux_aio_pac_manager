@@ -38,7 +38,7 @@ fn diagnostics_are_aggregate_and_redacted(_app: Application) {
     assert!(!text.contains("?q="), "{text}");
     assert!(!text.contains("display_label"), "{text}");
     assert_eq!(summary["database"]["appliedMigrations"], 1);
-    assert_eq!(summary["database"]["knownMigrations"], 9);
+    assert_eq!(summary["database"]["knownMigrations"], 10);
     assert_eq!(
         summary["installations"]["anonymizedKeys"][0].as_str().unwrap().len(),
         12
@@ -89,7 +89,7 @@ async fn diagnostics_route_is_desktop_only_and_redacted(app: Application) -> lar
     );
     let text = response.text();
     assert!(text.contains("\"schema\": 1"), "{text}");
-    assert!(text.contains("\"knownMigrations\": 9"), "{text}");
+    assert!(text.contains("\"knownMigrations\": 10"), "{text}");
     assert!(!text.contains("/home/"), "{text}");
     Ok(())
 }

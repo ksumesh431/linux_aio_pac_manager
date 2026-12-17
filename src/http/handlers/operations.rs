@@ -82,6 +82,7 @@ pub struct Review {
     pub catalog: Option<crate::services::catalog::CatalogSyncPlan>,
     pub directory: Option<crate::services::directory::DirectorySyncPlan>,
     pub selection: Option<crate::services::selection::SelectionEvidence>,
+    pub update_check: Option<crate::services::updates::UpdateCheckPlan>,
 }
 
 #[derive(Debug, Serialize)]
@@ -122,6 +123,8 @@ pub struct OperationDetail {
     pub catalog: Option<crate::services::catalog::CatalogSyncPlan>,
     pub directory: Option<crate::services::directory::DirectorySyncPlan>,
     pub selection: Option<crate::services::selection::SelectionEvidence>,
+    pub update_check: Option<crate::services::updates::UpdateCheckPlan>,
+    pub update_results: Vec<crate::services::updates::UpdateCheckResult>,
     pub installation: Option<InstallationAction>,
     pub events: Vec<OperationEventRow>,
 }
@@ -181,6 +184,7 @@ pub async fn show(Params(key): Params<OperationKey>) -> laravel::Result<Page> {
             catalog: plan.catalog.clone(),
             directory: plan.directory.clone(),
             selection: plan.selection.clone(),
+            update_check: plan.update_check.clone(),
         })
     } else {
         None
@@ -201,6 +205,18 @@ pub async fn show(Params(key): Params<OperationKey>) -> laravel::Result<Page> {
     let catalog = plan.as_ref().and_then(|plan| plan.catalog.clone());
     let directory = plan.as_ref().and_then(|plan| plan.directory.clone());
     let selection = plan.as_ref().and_then(|plan| plan.selection.clone());
+    let update_check = plan.as_ref().and_then(|plan| plan.update_check.clone());
+    let update_results = if operation.kind == operations::KIND_UPDATE_CHECK {
+        operation
+            .checkpoint_json
+            .as_deref()
+            .and_then(|json| serde_json::from_str::<serde_json::Value>(json).ok())
+            .and_then(|value| value.get("updateResults").cloned())
+            .and_then(|value| serde_json::from_value::<Vec<crate::services::updates::UpdateCheckResult>>(value).ok())
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     let choices = plan.map(|plan| plan.choices).unwrap_or_default();
     let installation_key = install
         .as_ref()
@@ -258,6 +274,8 @@ pub async fn show(Params(key): Params<OperationKey>) -> laravel::Result<Page> {
         catalog,
         directory,
         selection,
+        update_check,
+        update_results,
         installation,
         events: events.into_iter().map(OperationEventRow::from).collect(),
     };

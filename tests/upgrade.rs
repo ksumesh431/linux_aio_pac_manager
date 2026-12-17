@@ -157,10 +157,7 @@ async fn prior_candidate_fixture_preserves_receipts_sources_copies_and_operation
         .unwrap()
         .unwrap()
         .path();
-    assert_eq!(
-        verify_backup(&backup_path).unwrap().schema as usize,
-        KNOWN_MIGRATIONS.len()
-    );
+    assert_eq!(verify_backup(&backup_path).unwrap().schema, 9);
     drop(guard);
 
     let app = configure_database(&database);
@@ -177,6 +174,22 @@ async fn prior_candidate_fixture_preserves_receipts_sources_copies_and_operation
         .query_row("SELECT count(*) FROM installations", [], |row| row.get(0))
         .unwrap();
     assert_eq!(installations, 10);
+    let migration_count: i64 = connection
+        .query_row("SELECT count(*) FROM migrations", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(migration_count as usize, KNOWN_MIGRATIONS.len());
+    let bindings: i64 = connection
+        .query_row(
+            "SELECT count(*) FROM installations WHERE update_binding_json IS NOT NULL",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(bindings, 0);
+    let updates: i64 = connection
+        .query_row("SELECT count(*) FROM installation_updates", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(updates, 0);
     let sources: i64 = connection
         .query_row("SELECT count(*) FROM sources WHERE retired_at IS NOT NULL", [], |row| {
             row.get(0)
@@ -226,9 +239,9 @@ fn newer_schema_is_refused_without_mutating_the_database() {
     load_fixture(&database, "prior-0.1.0.sql");
     let connection = Connection::open(&database).unwrap();
     connection
-        .execute(
-            "INSERT INTO migrations (migration, batch) VALUES ('2027_01_01_future_feature', 2)",
-            [],
+        .execute_batch(
+            "INSERT INTO migrations (migration, batch) VALUES ('2027_01_01_future_feature', 2);
+             INSERT INTO migrations (migration, batch) VALUES ('2027_01_02_another_future_feature', 2);",
         )
         .unwrap();
     drop(connection);
@@ -242,9 +255,8 @@ fn newer_schema_is_refused_without_mutating_the_database() {
 
     let connection = Connection::open(&database).unwrap();
     connection
-        .execute(
-            "DELETE FROM migrations WHERE migration = '2027_01_01_future_feature'",
-            [],
+        .execute_batch(
+            "DELETE FROM migrations WHERE migration IN ('2027_01_01_future_feature', '2027_01_02_another_future_feature');",
         )
         .unwrap();
     drop(connection);
@@ -435,7 +447,7 @@ fn verified_restore_replaces_database_and_reconciles_external_state() {
     fs::write(paths.app_dir(&changed_key).join("manifest.json"), b"{}").unwrap();
 
     let report = restore_backup(&data, &applications, None).unwrap();
-    assert_eq!(report.backup.schema as usize, KNOWN_MIGRATIONS.len());
+    assert_eq!(report.backup.schema, 9);
     assert!(report.backup_name.starts_with("schema-"));
     let displaced = report.displaced_path.expect("previous database was retained");
     let displaced_count: i64 = Connection::open(displaced.join("database.sqlite"))

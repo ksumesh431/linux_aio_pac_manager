@@ -1418,6 +1418,8 @@ pub struct PreparedOffer {
     pub source_key: String,
     pub source_revision: i64,
     pub offer_key: String,
+    pub native_id: String,
+    pub channel: String,
     pub profile: String,
     pub target: Option<String>,
 }
@@ -1448,7 +1450,7 @@ pub async fn prepare_offer(
         .as_deref()
         .ok_or_else(|| SourceFailure::new("unknown_offer", "the generation is missing"))?;
     let rows = db::query!(
-        "SELECT o.offer_key, o.provider, o.display_name, o.native_id, o.version, o.arch, o.artifact_pin, o.metadata_json,          o.generation, o.profile, s.public_key AS source_key, s.label AS source_label, s.revision AS source_revision,          s.active_generation, s.enabled, s.retired_at, s.config_json          FROM offers o JOIN sources s ON s.id = o.source_id WHERE o.offer_key = {offer_key} LIMIT 1"
+        "SELECT o.offer_key, o.provider, o.display_name, o.native_id, o.version, o.arch, o.channel, o.artifact_pin, o.metadata_json,          o.generation, o.profile, s.public_key AS source_key, s.label AS source_label, s.revision AS source_revision,          s.active_generation, s.enabled, s.retired_at, s.config_json          FROM offers o JOIN sources s ON s.id = o.source_id WHERE o.offer_key = {offer_key} LIMIT 1"
     )
     .select()
     .await
@@ -1475,6 +1477,7 @@ pub async fn prepare_offer(
     let native_id: String = row.try_get("native_id").map_err(db_failure)?;
     let version: String = row.try_get("version").map_err(db_failure)?;
     let arch: String = row.try_get("arch").map_err(db_failure)?;
+    let channel: String = row.try_get("channel").map_err(db_failure)?;
     let pin: String = row.try_get("artifact_pin").map_err(db_failure)?;
     let metadata_json: String = row.try_get("metadata_json").map_err(db_failure)?;
     let config_json: String = row.try_get("config_json").map_err(db_failure)?;
@@ -1849,6 +1852,8 @@ pub async fn prepare_offer(
         source_key,
         source_revision,
         offer_key: offer_key.to_owned(),
+        native_id,
+        channel,
         profile,
         target,
     })

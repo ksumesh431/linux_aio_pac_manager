@@ -51,6 +51,10 @@ pub struct InstallPlan {
     pub source_revision: Option<i64>,
     #[serde(default)]
     pub offer_key: Option<String>,
+    #[serde(default)]
+    pub offer_native_id: Option<String>,
+    #[serde(default)]
+    pub offer_channel: Option<String>,
     pub image_kind: String,
     pub metadata_source: String,
     pub has_icon: bool,
@@ -116,6 +120,10 @@ pub struct TarPlan {
     pub source_revision: Option<i64>,
     #[serde(default)]
     pub offer_key: Option<String>,
+    #[serde(default)]
+    pub offer_native_id: Option<String>,
+    #[serde(default)]
+    pub offer_channel: Option<String>,
     pub compression: String,
     pub wrapper: Option<String>,
     pub entry: Option<String>,
@@ -250,6 +258,8 @@ pub async fn plan_install(
         source_key: intent.source_key.clone(),
         source_revision: intent.source_revision,
         offer_key: intent.offer_key.clone(),
+        offer_native_id: intent.offer_native_id.clone(),
+        offer_channel: intent.offer_channel.clone(),
         image_kind: info.kind.as_str().to_owned(),
         metadata_source: info.metadata_source.to_owned(),
         has_icon: info.icon.is_some(),
@@ -415,6 +425,8 @@ pub async fn plan_tar_install(
         source_key: intent.source_key.clone(),
         source_revision: intent.source_revision,
         offer_key: intent.offer_key.clone(),
+        offer_native_id: intent.offer_native_id.clone(),
+        offer_channel: intent.offer_channel.clone(),
         compression: preview.compression.as_str().to_owned(),
         wrapper: preview.wrapper.clone(),
         entry,
@@ -3414,6 +3426,7 @@ pub async fn apply_slackware_install(paths: &DesktopPaths, plan: &SlackInstallPl
         removed_at: None,
         last_observed_at: None,
         problem_code: None,
+        update_binding_json: None,
     })
     .await
     .map_err(|error| {
@@ -3710,6 +3723,7 @@ pub async fn apply_xbps_install(paths: &DesktopPaths, plan: &XbpsInstallPlan) ->
         removed_at: None,
         last_observed_at: None,
         problem_code: None,
+        update_binding_json: None,
     })
     .await
     .map_err(|error| {
@@ -3994,6 +4008,7 @@ pub async fn apply_apk_install(paths: &DesktopPaths, plan: &ApkInstallPlan) -> R
         removed_at: None,
         last_observed_at: None,
         problem_code: None,
+        update_binding_json: None,
     })
     .await
     .map_err(|error| {
@@ -4288,6 +4303,7 @@ pub async fn apply_pacman_install(paths: &DesktopPaths, plan: &PacmanInstallPlan
         removed_at: None,
         last_observed_at: None,
         problem_code: None,
+        update_binding_json: None,
     })
     .await
     .map_err(|error| {
@@ -5031,6 +5047,7 @@ pub async fn apply_rpm_install(paths: &DesktopPaths, plan: &RpmInstallPlan) -> R
         removed_at: None,
         last_observed_at: None,
         problem_code: None,
+        update_binding_json: None,
     })
     .await
     .map_err(|error| {
@@ -5281,6 +5298,7 @@ pub async fn apply_deb_install(paths: &DesktopPaths, plan: &DebInstallPlan) -> R
         removed_at: None,
         last_observed_at: None,
         problem_code: None,
+        update_binding_json: None,
     })
     .await
     .map_err(|error| {
@@ -5437,6 +5455,7 @@ async fn apply_native_install(
         removed_at: None,
         last_observed_at: None,
         problem_code: None,
+        update_binding_json: None,
     })
     .await
     .map_err(|error| {
@@ -6917,6 +6936,7 @@ async fn apply_flatpak_install(paths: &DesktopPaths, plan: &FlatpakInstallPlan) 
         removed_at: None,
         last_observed_at: None,
         problem_code: None,
+        update_binding_json: None,
     })
     .await
     .map_err(|error| {
@@ -7682,6 +7702,19 @@ async fn apply_install(paths: &DesktopPaths, applications: &Path, plan: &Install
         "sourceKey": plan.source_key,
     })
     .to_string();
+    let update_binding_json = crate::services::updates::portable_binding_json(
+        PROVIDER,
+        PROFILE,
+        plan.source_key.as_deref(),
+        plan.source_revision,
+        plan.offer_key.as_deref(),
+        plan.offer_native_id.as_deref(),
+        &plan.native_id,
+        &plan.arch,
+        plan.offer_channel.as_deref().unwrap_or(&plan.channel),
+        &plan.source_sha256,
+    )
+    .await;
     create!(Installation {
         public_key: plan.installation_key.clone(),
         ownership_key: ownership.clone(),
@@ -7707,6 +7740,7 @@ async fn apply_install(paths: &DesktopPaths, applications: &Path, plan: &Install
         removed_at: None,
         last_observed_at: None,
         problem_code: None,
+        update_binding_json,
     })
     .await
     .map_err(|error| {
@@ -7774,6 +7808,19 @@ async fn apply_tar_install(paths: &DesktopPaths, applications: &Path, plan: &Tar
         "sourceKey": plan.source_key,
     })
     .to_string();
+    let update_binding_json = crate::services::updates::portable_binding_json(
+        TAR_PROVIDER,
+        PROFILE,
+        plan.source_key.as_deref(),
+        plan.source_revision,
+        plan.offer_key.as_deref(),
+        plan.offer_native_id.as_deref(),
+        &plan.native_id,
+        &plan.arch,
+        plan.offer_channel.as_deref().unwrap_or(&plan.channel),
+        &plan.source_sha256,
+    )
+    .await;
     create!(Installation {
         public_key: plan.installation_key.clone(),
         ownership_key: ownership,
@@ -7799,6 +7846,7 @@ async fn apply_tar_install(paths: &DesktopPaths, applications: &Path, plan: &Tar
         removed_at: None,
         last_observed_at: None,
         problem_code: None,
+        update_binding_json,
     })
     .await
     .map_err(|error| {

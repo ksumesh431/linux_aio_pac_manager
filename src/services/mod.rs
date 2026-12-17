@@ -15,3 +15,4 @@ pub mod search;
 pub mod selection;
 pub mod sources;
 pub mod support;
+pub mod updates;

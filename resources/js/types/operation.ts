@@ -528,6 +528,37 @@ export interface SelectionEvidence {
     candidates: SelectionCandidateEvidence[];
 }
 
+export interface UpdateCheckTarget {
+    installationKey: string;
+    revision: number;
+    name: string;
+    provider: string;
+    profile: string;
+    version: string;
+    sourceLabel: string;
+}
+
+export interface UpdateCheckPlan {
+    targets: UpdateCheckTarget[];
+    targetCount: number;
+    effects: string[];
+    warnings: string[];
+}
+
+export interface UpdateCheckResult {
+    installationKey: string;
+    revision: number;
+    name: string;
+    provider: string;
+    profile: string;
+    currentVersion: string;
+    status: string;
+    reasonCode: string | null;
+    candidateVersion: string | null;
+    sourceLabel: string | null;
+    checkedAt: string;
+}
+
 export interface OperationReview {
     planDigest: string;
     expiresAt: string | null;
@@ -552,6 +583,7 @@ export interface OperationReview {
     catalog: CatalogSyncPlan | null;
     directory: DirectorySyncPlan | null;
     selection: SelectionEvidence | null;
+    updateCheck: UpdateCheckPlan | null;
 }
 
 export interface InstallationAction {
@@ -586,6 +618,8 @@ export interface OperationDetail extends OperationRow {
     catalog: CatalogSyncPlan | null;
     directory: DirectorySyncPlan | null;
     selection: SelectionEvidence | null;
+    updateCheck: UpdateCheckPlan | null;
+    updateResults: UpdateCheckResult[];
     installation: InstallationAction | null;
     events: OperationEventRow[];
 }

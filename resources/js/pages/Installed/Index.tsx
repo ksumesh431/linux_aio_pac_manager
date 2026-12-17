@@ -7,6 +7,8 @@ import type { InstallationRow, Paginator } from '../../types/installation';
 
 interface Props {
     installations: Paginator<InstallationRow>;
+    updateFilter: string;
+    updateCount: number;
 }
 
 interface DragState {
@@ -17,7 +19,71 @@ interface DragState {
     y: number;
 }
 
-function Installed({ installations }: Props) {
+function formatTime(value: string | null) {
+    if (!value) return 'never';
+    return value.replace('T', ' ').replace('Z', '').slice(0, 16);
+}
+
+function reasonLabel(reason: string | null) {
+    if (!reason) return 'not checked';
+    return reason.replaceAll('_', ' ');
+}
+
+function updateSummary(row: InstallationRow) {
+    const update = row.update;
+    if (update.status === 'not_checked') {
+        return {
+            label: 'Not checked',
+            detail: 'Check for updates to compare with the verified source.',
+            tone: 'muted',
+        };
+    }
+    if (update.status === 'available') {
+        const stale = update.freshness !== 'fresh';
+        return {
+            label: stale ? 'Update available (stale)' : 'Update available',
+            detail: `${row.version} → ${update.candidateVersion ?? 'newer version'} · ${
+                update.candidateSourceLabel ?? row.sourceLabel
+            } · checked ${formatTime(update.verifiedAt ?? update.checkedAt)}${stale ? ' · check again' : ''}`,
+            tone: 'update',
+        };
+    }
+    if (update.status === 'current') {
+        const stale = update.freshness !== 'fresh';
+        return {
+            label: stale ? 'Up to date (stale)' : 'No updates found',
+            detail: `Checked ${formatTime(update.verifiedAt ?? update.checkedAt)} · ${
+                stale ? 'check again before trusting this result' : 'the verified source has no newer revision'
+            }`,
+            tone: 'ok',
+        };
+    }
+    if (update.status === 'manual_input') {
+        return {
+            label: 'Manual review only',
+            detail: `${reasonLabel(update.reasonCode)} · automatic update checks are not available for this copy`,
+            tone: 'muted',
+        };
+    }
+    if (update.status === 'blocked') {
+        return {
+            label: 'Update check blocked',
+            detail: `${reasonLabel(update.reasonCode)}${
+                update.lastErrorCode ? ` (${update.lastErrorCode})` : ''
+            } · checked ${formatTime(update.checkedAt)}`,
+            tone: 'warning',
+        };
+    }
+    return {
+        label: 'Update status unknown',
+        detail: `${reasonLabel(update.lastErrorCode ?? update.reasonCode)} · checked ${formatTime(
+            update.checkedAt,
+        )}${update.verifiedAt ? ` · last verified ${formatTime(update.verifiedAt)}` : ''}`,
+        tone: 'warning',
+    };
+}
+
+function Installed({ installations, updateFilter, updateCount }: Props) {
     const rows = installations.data;
     const [drag, setDrag] = useState<DragState | null>(null);
     const dragRef = useRef<{
@@ -38,6 +104,11 @@ function Installed({ installations }: Props) {
         () => Object.fromEntries(rows.map((row) => [row.installationKey, requestKey()])),
         [installations],
     );
+    const updateKeys = useMemo(
+        () => Object.fromEntries(rows.map((row) => [row.installationKey, requestKey()])),
+        [installations],
+    );
+    const batchUpdateKey = useMemo(() => requestKey(), [installations]);
 
     useEffect(() => {
         if (!drag) {
@@ -142,6 +213,66 @@ function Installed({ installations }: Props) {
                     <p className="mt-2 text-sm text-[#706f6c] dark:text-[#a1a09a]">
                         Applications managed by AIO PAC Manager. Drag a row to the Remove target or use its button.
                     </p>
+                    <div className="mt-4 flex flex-wrap items-center gap-2">
+                        <Link
+                            href="/installed"
+                            preserveScroll
+                            aria-current={updateFilter === 'all' ? 'page' : undefined}
+                            className={`rounded-md px-3 py-1.5 text-xs font-medium ${
+                                updateFilter === 'all'
+                                    ? 'bg-[#1b1b18] text-white dark:bg-[#ededec] dark:text-[#111110]'
+                                    : 'border border-[#1b1b18]/15 dark:border-white/20'
+                            }`}
+                        >
+                            All
+                        </Link>
+                        <Link
+                            href="/installed?updates=available"
+                            preserveScroll
+                            aria-current={updateFilter === 'available' ? 'page' : undefined}
+                            className={`rounded-md px-3 py-1.5 text-xs font-medium ${
+                                updateFilter === 'available'
+                                    ? 'bg-[#1b1b18] text-white dark:bg-[#ededec] dark:text-[#111110]'
+                                    : 'border border-[#1b1b18]/15 dark:border-white/20'
+                            }`}
+                        >
+                            Updates ({updateCount})
+                        </Link>
+                        {rows.length > 0 && (
+                            <Form action="/update-checks" method="post" className="ml-auto">
+                                {({ processing }) => (
+                                    <>
+                                        <input type="hidden" name="request_key" value={batchUpdateKey} />
+                                        {rows.map((row, index) => (
+                                            <span key={row.installationKey}>
+                                                <input
+                                                    type="hidden"
+                                                    name={`targets[${index}][installation_key]`}
+                                                    value={row.installationKey}
+                                                />
+                                                <input
+                                                    type="hidden"
+                                                    name={`targets[${index}][revision]`}
+                                                    value={row.revision}
+                                                />
+                                            </span>
+                                        ))}
+                                        <button
+                                            type="submit"
+                                            disabled={processing}
+                                            className="rounded-md border border-[#1b1b18]/15 px-3 py-1.5 text-xs font-medium disabled:opacity-50 dark:border-white/20"
+                                        >
+                                            Check displayed apps ({rows.length})
+                                        </button>
+                                    </>
+                                )}
+                            </Form>
+                        )}
+                    </div>
+                    <p className="mt-2 text-xs text-[#706f6c] dark:text-[#a1a09a]">
+                        Update checks use the network to refresh verified source metadata. They do not download app
+                        payloads or change installed files.
+                    </p>
                 </header>
 
                 {rows.length === 0 ? (
@@ -189,6 +320,24 @@ function Installed({ installations }: Props) {
                                                     Needs attention: {row.problemCode.replaceAll('_', ' ')}
                                                 </p>
                                             )}
+                                            {(() => {
+                                                const summary = updateSummary(row);
+                                                const tone =
+                                                    summary.tone === 'update'
+                                                        ? 'text-[#1d4ed8] dark:text-[#93b4ff]'
+                                                        : summary.tone === 'ok'
+                                                          ? 'text-[#166534] dark:text-[#86efac]'
+                                                          : summary.tone === 'warning'
+                                                            ? 'text-[#7a2e1f] dark:text-[#f0b9a9]'
+                                                            : 'text-[#706f6c] dark:text-[#a1a09a]';
+                                                return (
+                                                    <p className={`mt-1 text-xs ${tone}`}>
+                                                        <span className="font-medium">{summary.label}</span>
+                                                        {' · '}
+                                                        {summary.detail}
+                                                    </p>
+                                                );
+                                            })()}
                                         </div>
                                         <p className="hidden shrink-0 text-xs text-[#706f6c] sm:block dark:text-[#a1a09a]">
                                             {row.locationLabel}
@@ -250,6 +399,38 @@ function Installed({ installations }: Props) {
                                                             className="rounded-md border border-[#1b1b18]/15 px-3 py-1.5 text-xs font-medium disabled:opacity-50 dark:border-white/20"
                                                         >
                                                             {row.state === 'needs_repair' ? 'Check again' : 'Check'}
+                                                        </button>
+                                                    </>
+                                                )}
+                                            </Form>
+                                        )}
+                                        {row.canUpdateCheck && (
+                                            <Form action="/update-checks" method="post">
+                                                {({ processing }) => (
+                                                    <>
+                                                        <input
+                                                            type="hidden"
+                                                            name="request_key"
+                                                            value={updateKeys[row.installationKey]}
+                                                        />
+                                                        <input
+                                                            type="hidden"
+                                                            name="targets[0][installation_key]"
+                                                            value={row.installationKey}
+                                                        />
+                                                        <input
+                                                            type="hidden"
+                                                            name="targets[0][revision]"
+                                                            value={row.revision}
+                                                        />
+                                                        <button
+                                                            type="submit"
+                                                            disabled={processing}
+                                                            className="rounded-md border border-[#1b1b18]/15 px-3 py-1.5 text-xs font-medium disabled:opacity-50 dark:border-white/20"
+                                                        >
+                                                            {row.update.status === 'not_checked'
+                                                                ? 'Check for updates'
+                                                                : 'Check again'}
                                                         </button>
                                                     </>
                                                 )}
@@ -323,7 +504,11 @@ function Installed({ installations }: Props) {
                     <nav aria-label="Pagination" className="mt-6 flex items-center justify-between text-sm">
                         {installations.current_page > 1 ? (
                             <Link
-                                href={`/installed?page=${installations.current_page - 1}`}
+                                href={
+                                    updateFilter === 'available'
+                                        ? `/installed?updates=available&page=${installations.current_page - 1}`
+                                        : `/installed?page=${installations.current_page - 1}`
+                                }
                                 preserveScroll
                                 className="rounded-md px-3 py-2 font-medium text-[#4b4b47] hover:bg-[#1b1b18]/5 dark:text-[#c9c8c2] dark:hover:bg-white/10"
                             >
@@ -337,7 +522,11 @@ function Installed({ installations }: Props) {
                         </span>
                         {installations.current_page < installations.last_page ? (
                             <Link
-                                href={`/installed?page=${installations.current_page + 1}`}
+                                href={
+                                    updateFilter === 'available'
+                                        ? `/installed?updates=available&page=${installations.current_page + 1}`
+                                        : `/installed?page=${installations.current_page + 1}`
+                                }
                                 preserveScroll
                                 className="rounded-md px-3 py-2 font-medium text-[#4b4b47] hover:bg-[#1b1b18]/5 dark:text-[#c9c8c2] dark:hover:bg-white/10"
                             >

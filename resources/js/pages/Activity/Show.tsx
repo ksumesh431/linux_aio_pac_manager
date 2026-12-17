@@ -21,7 +21,9 @@ function statusText(operation: OperationDetail, state: string, phase: string | n
                 ? 'Preparing removal…'
                 : kind === 'check'
                   ? 'Preparing check…'
-                  : 'Preparing package…';
+                  : kind === 'update_check'
+                    ? 'Preparing update check…'
+                    : 'Preparing package…';
         case 'awaiting_review':
             return 'Ready to review';
         case 'awaiting_choice':
@@ -38,6 +40,9 @@ function statusText(operation: OperationDetail, state: string, phase: string | n
             }
             if (kind === 'check') {
                 return 'Checking installed files…';
+            }
+            if (kind === 'update_check') {
+                return 'Checking for updates…';
             }
             if (
                 operation.deb?.mode === 'native' ||
@@ -64,7 +69,9 @@ function statusText(operation: OperationDetail, state: string, phase: string | n
                   ? 'Removed'
                   : kind === 'check'
                     ? 'Check complete'
-                    : stateLabel(state);
+                    : kind === 'update_check'
+                      ? 'Update check complete'
+                      : stateLabel(state);
         case 'failed':
             return 'Failed';
         case 'cancelled':
@@ -189,15 +196,17 @@ function ActivityShow({ operation }: Props) {
                 : 'Install'
             : review?.kind === 'check'
               ? 'Run check'
-              : review?.kind === 'source_change'
-                ? 'Apply source change'
-                : review?.kind === 'directory_sync'
-                  ? 'Refresh directory'
-                  : missingEntry
-                    ? 'Remove missing entry'
-                    : removal
-                      ? 'Remove'
-                      : 'Confirm';
+              : review?.kind === 'update_check'
+                ? 'Check for updates'
+                : review?.kind === 'source_change'
+                  ? 'Apply source change'
+                  : review?.kind === 'directory_sync'
+                    ? 'Refresh directory'
+                    : missingEntry
+                      ? 'Remove missing entry'
+                      : removal
+                        ? 'Remove'
+                        : 'Confirm';
     const reviewEffects =
         review?.install?.effects ??
         review?.tar?.effects ??
@@ -214,6 +223,7 @@ function ActivityShow({ operation }: Props) {
         review?.source?.effects ??
         review?.catalog?.effects ??
         review?.directory?.effects ??
+        review?.updateCheck?.effects ??
         [];
     const reviewWarnings =
         review?.install?.warnings ??
@@ -231,6 +241,7 @@ function ActivityShow({ operation }: Props) {
         review?.source?.warnings ??
         review?.catalog?.warnings ??
         review?.directory?.warnings ??
+        review?.updateCheck?.warnings ??
         [];
 
     useEffect(() => {
@@ -484,6 +495,60 @@ function ActivityShow({ operation }: Props) {
                                 Open library
                             </Link>
                         </div>
+                    </section>
+                )}
+
+                {operation.state === 'succeeded' && operation.kind === 'update_check' && (
+                    <section className="mb-6 rounded-xl border border-[#e3e3e0] bg-white p-5 dark:border-[#2a2a27] dark:bg-[#161615]">
+                        <h2 className="text-base font-medium">Update check complete</h2>
+                        <p className="mt-1 text-sm text-[#706f6c] dark:text-[#a1a09a]">
+                            Installed files and receipts were not changed. Results are also shown on the Installed page.
+                        </p>
+                        {operation.updateResults.length > 0 ? (
+                            <ul className="mt-4 divide-y divide-[#e3e3e0] dark:divide-[#2a2a27]">
+                                {operation.updateResults.map((result) => (
+                                    <li key={result.installationKey} className="py-2 text-sm">
+                                        <span className="font-medium">{result.name}</span>{' '}
+                                        <span className="text-[#706f6c] dark:text-[#a1a09a]">
+                                            {result.status.replaceAll('_', ' ')}
+                                            {result.candidateVersion
+                                                ? ` · ${result.currentVersion} → ${result.candidateVersion}`
+                                                : ''}
+                                            {result.reasonCode ? ` · ${result.reasonCode.replaceAll('_', ' ')}` : ''}
+                                        </span>
+                                    </li>
+                                ))}
+                            </ul>
+                        ) : (
+                            <p className="mt-3 text-sm text-[#706f6c] dark:text-[#a1a09a]">
+                                No update results were recorded.
+                            </p>
+                        )}
+                        <div className="mt-4">
+                            <Link
+                                href="/installed"
+                                className="rounded-md border border-[#1b1b18]/15 px-4 py-2 text-sm font-medium dark:border-white/20"
+                            >
+                                Open library
+                            </Link>
+                        </div>
+                    </section>
+                )}
+
+                {operation.review?.updateCheck && (
+                    <section className="mb-6 rounded-xl border border-[#e3e3e0] bg-white p-5 dark:border-[#2a2a27] dark:bg-[#161615]">
+                        <h2 className="text-base font-medium">Update check details</h2>
+                        <p className="mt-1 text-sm text-[#706f6c] dark:text-[#a1a09a]">
+                            {operation.review.updateCheck.targetCount} target
+                            {operation.review.updateCheck.targetCount === 1 ? '' : 's'} selected.
+                        </p>
+                        <ul className="mt-3 list-inside list-disc text-xs text-[#706f6c] dark:text-[#a1a09a]">
+                            {operation.review.updateCheck.targets.map((target) => (
+                                <li key={target.installationKey}>
+                                    {target.name} · {target.version} · {target.provider} · {target.sourceLabel}
+                                </li>
+                            ))}
+                        </ul>
                     </section>
                 )}
 

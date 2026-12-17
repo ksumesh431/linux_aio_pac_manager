@@ -22,3 +22,4 @@ pub mod popular_repository_additions;
 pub mod recipes;
 pub mod removal_plans;
 pub mod repositories;
+pub mod update_checks;
