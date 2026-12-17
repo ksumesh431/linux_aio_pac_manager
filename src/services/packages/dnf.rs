@@ -404,8 +404,13 @@ fn desktop_entry(
     files: &[String],
     package: &str,
 ) -> (Option<String>, Option<String>, Option<Vec<String>>) {
-    let desktop = files.iter().find(|file| file.ends_with(".desktop")).cloned();
-    let Some(desktop_path) = desktop else {
+    let candidates: Vec<String> = files
+        .iter()
+        .filter(|file| file.ends_with(".desktop"))
+        .take(64)
+        .cloned()
+        .collect();
+    if candidates.is_empty() {
         let executable = files
             .iter()
             .find(|file| *file == &format!("/usr/bin/{package}"))
@@ -414,23 +419,26 @@ fn desktop_entry(
             Some(executable) => (None, Some(package.to_owned()), Some(vec![executable])),
             None => (None, None, None),
         };
-    };
-    if let Ok(text) = read_desktop(path, payload, &desktop_path) {
-        let command = parse_desktop_entry(&text);
-        let name = text
-            .lines()
-            .find_map(|line| line.strip_prefix("Name="))
-            .map(str::trim)
-            .filter(|name| !name.is_empty())
-            .map(str::to_owned);
-        if command.is_some() {
-            return (Some(desktop_path), name, command);
-        }
+    }
+    let texts = read_desktops(path, payload, &candidates).unwrap_or_default();
+    let parsed: Vec<crate::services::packages::desktop::DesktopFile> = texts
+        .iter()
+        .filter_map(|(candidate, text)| crate::services::packages::desktop::parse(candidate, text))
+        .collect();
+    if let Some(chosen) = crate::services::packages::desktop::choose(parsed, package) {
+        return (Some(chosen.path), chosen.name, Some(chosen.command));
     }
     (None, None, None)
 }
 
-fn read_desktop(path: &Path, payload: usize, desktop: &str) -> Result<String, DnfError> {
+fn read_desktops(path: &Path, payload: usize, candidates: &[String]) -> Result<Vec<(String, String)>, DnfError> {
+    let mut targets: BTreeMap<String, String> = candidates
+        .iter()
+        .map(|candidate| (candidate.trim_start_matches('/').to_owned(), candidate.clone()))
+        .collect();
+    if targets.is_empty() {
+        return Ok(Vec::new());
+    }
     let mut file = std::fs::File::open(path).map_err(|_| DnfError::new("unreadable", "the package is unreadable"))?;
     file.seek(SeekFrom::Start(payload as u64))
         .map_err(|_| DnfError::new("unreadable", "the package payload is unreadable"))?;
@@ -458,6 +466,7 @@ fn read_desktop(path: &Path, payload: usize, desktop: &str) -> Result<String, Dn
         .take(256 * 1024 * 1024)
         .read_to_end(&mut archive)
         .map_err(|_| DnfError::new("invalid_payload", "the RPM payload is invalid"))?;
+    let mut collected = Vec::new();
     let mut offset = 0usize;
     for _ in 0..50_000 {
         let magic = archive
@@ -495,16 +504,20 @@ fn read_desktop(path: &Path, payload: usize, desktop: &str) -> Result<String, Dn
         if name == "TRAILER!!!" {
             break;
         }
-        if name.trim_start_matches('/') == desktop.trim_start_matches('/') && mode & 0o170000 == 0o100000 {
+        if mode & 0o170000 == 0o100000
+            && let Some(original) = targets.remove(name.trim_start_matches('/'))
+        {
             let text = archive
                 .get(data_start..data_end)
                 .ok_or_else(|| DnfError::new("invalid_payload", "the desktop file is truncated"))?;
-            return String::from_utf8(text.to_vec())
-                .map_err(|_| DnfError::new("invalid_payload", "the desktop file is not UTF-8"));
+            collected.push((original, String::from_utf8_lossy(text).into_owned()));
+            if targets.is_empty() {
+                break;
+            }
         }
         offset = data_end.div_ceil(4) * 4;
     }
-    Err(DnfError::new("missing_entry", "the desktop file is not in the payload"))
+    Ok(collected)
 }
 
 /// Read the `Exec=` field of a desktop entry.
@@ -1340,6 +1353,7 @@ pub struct RpmApplyRequest<'a> {
     pub local_path: Option<&'a str>,
     pub nevras: &'a [String],
     pub verify_local: bool,
+    pub log_path: Option<&'a Path>,
 }
 
 /// Apply an exact approved NEVRA set and publish the derived image.
@@ -1378,15 +1392,25 @@ pub async fn install_transaction(
             args.push(local.to_owned());
         }
         args.extend(request.nevras.iter().cloned());
-        let output =
-            crate::services::packages::guest::exec_container(&container, with_locale(args), Duration::from_secs(600))
-                .await
-                .map_err(|error| DnfError::new(error.code, error.message))?;
+        let output = crate::services::packages::guest::exec_container_with_log(
+            &container,
+            with_locale(args),
+            Duration::from_secs(600),
+            request.log_path,
+        )
+        .await
+        .map_err(|error| DnfError::new(error.code, error.message))?;
         if output.code != Some(0) {
             return Err(DnfError::new(
                 "install_failed",
                 format!("the approved DNF5 transaction failed: {}", tail(&output.stderr)),
             ));
+        }
+        if let Some(log_path) = request.log_path {
+            crate::services::operation_log::append_path(
+                log_path,
+                "AIO PAC Manager: committing the installed guest image…",
+            );
         }
         crate::services::packages::guest::commit_image_for(
             request.profile,
@@ -1472,11 +1496,14 @@ pub async fn observe_image(image_id: &str, name: &str) -> Result<InstalledRpmObs
         .filter(|line| !line.is_empty())
         .map(str::to_owned)
         .collect();
-    let desktop = files.iter().find(|path| path.ends_with(".desktop")).cloned();
-    let mut desktop_entry = None;
-    let mut entry_command = None;
-    let mut executable_owner = None;
-    if let Some(path) = &desktop {
+    let desktop_candidates: Vec<String> = files
+        .iter()
+        .filter(|path| path.ends_with(".desktop"))
+        .take(64)
+        .cloned()
+        .collect();
+    let mut desktop_files = Vec::new();
+    for path in &desktop_candidates {
         let output = crate::services::packages::guest::run_once(
             image_id,
             vec!["/usr/bin/cat".to_owned(), path.clone()],
@@ -1484,11 +1511,16 @@ pub async fn observe_image(image_id: &str, name: &str) -> Result<InstalledRpmObs
         )
         .await
         .map_err(|error| DnfError::new(error.code, error.message))?;
-        if output.code == Some(0) {
-            desktop_entry = Some(path.clone());
-            entry_command = parse_desktop_entry(&output.stdout);
+        if output.code == Some(0)
+            && let Some(parsed) = crate::services::packages::desktop::parse(path, &output.stdout)
+        {
+            desktop_files.push(parsed);
         }
     }
+    let selected = crate::services::packages::desktop::choose(desktop_files, name);
+    let desktop_entry = selected.as_ref().map(|entry| entry.path.clone());
+    let entry_command = selected.map(|entry| entry.command);
+    let mut executable_owner = None;
     if let Some(command) = entry_command.as_ref().filter(|command| !command.is_empty()) {
         let executable = if command[0].starts_with('/') {
             Some(command[0].clone())

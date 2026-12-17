@@ -1,6 +1,7 @@
 use laravel::prelude::*;
 
 use super::intake::BatchKey;
+use crate::models::Operation;
 use crate::services::intake::IntakeRegistry;
 use crate::services::library::generate_key;
 use crate::services::operations::{self, Intent};
@@ -41,7 +42,23 @@ pub async fn store(
         return Ok(Redirect::back().with("status", "This file is not ready to install."));
     }
 
-    let installation_key = if input.request_key == batch.key {
+    let request_key = if input.request_key == batch.key {
+        if let Some(existing) = Operation::query()
+            .filter(Operation::request_key.eq(&batch.key))
+            .first()
+            .await?
+        {
+            if !matches!(existing.state.as_str(), "succeeded" | "failed" | "cancelled") {
+                return Ok(Redirect::to(format!("/activity/{}", existing.public_key)));
+            }
+            generate_key()
+        } else {
+            batch.key.clone()
+        }
+    } else {
+        input.request_key.clone()
+    };
+    let installation_key = if request_key == batch.key {
         batch.key.clone()
     } else {
         generate_key()
@@ -55,7 +72,7 @@ pub async fn store(
         installation_key: Some(installation_key),
         ..Intent::default()
     };
-    match operations::submit(&input.request_key, operations::KIND_INSTALL, &item.safe_name, intent).await {
+    match operations::submit(&request_key, operations::KIND_INSTALL, &item.safe_name, intent).await {
         Ok(operation) => Ok(Redirect::to(format!("/activity/{}", operation.public_key))),
         Err(error) => super::operations::conflict(error),
     }

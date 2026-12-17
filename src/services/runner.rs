@@ -4,10 +4,11 @@
 //! Callers build one [`CommandSpec`] from a compiled action and pass arguments
 //! separately. Output tails are bounded and a deadline kills the child.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 
 const STDERR_TAIL: usize = 16 * 1024;
@@ -125,6 +126,11 @@ pub enum RunnerError {
 
 /// Run one typed command with a clean environment and bounded output.
 pub async fn run(spec: &CommandSpec) -> Result<RunnerOutput, RunnerError> {
+    Box::pin(run_with_log(spec, None)).await
+}
+
+/// Run a command while appending its raw stdout/stderr to a live log file.
+pub async fn run_with_log(spec: &CommandSpec, log_path: Option<&Path>) -> Result<RunnerOutput, RunnerError> {
     let executable = spec.executable.clone().unwrap_or_else(|| spec.program.executable());
     let mut command = Command::new(executable);
     command
@@ -140,26 +146,68 @@ pub async fn run(spec: &CommandSpec) -> Result<RunnerOutput, RunnerError> {
     for (key, value) in &spec.env {
         command.env(key, value);
     }
-    let child = command.spawn().map_err(|error| RunnerError::Spawn(error.to_string()))?;
-    let output = match tokio::time::timeout(spec.timeout, child.wait_with_output()).await {
-        Ok(Ok(output)) => output,
-        Ok(Err(error)) => return Err(RunnerError::Spawn(error.to_string())),
+    let mut child = command.spawn().map_err(|error| RunnerError::Spawn(error.to_string()))?;
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let log = log_path.map(Path::to_path_buf);
+    let output = tokio::time::timeout(spec.timeout, async {
+        let (stdout, stderr, status) = tokio::join!(
+            read_stream(stdout, log.clone(), STDOUT_LIMIT),
+            read_stream(stderr, log, STDERR_TAIL),
+            child.wait(),
+        );
+        (stdout, stderr, status)
+    })
+    .await;
+    let (stdout, stderr, status) = match output {
+        Ok((stdout, stderr, Ok(status))) => (stdout, stderr, status),
+        Ok((_, _, Err(error))) => return Err(RunnerError::Spawn(error.to_string())),
         Err(_) => return Err(RunnerError::Timeout),
     };
     Ok(RunnerOutput {
-        code: output.status.code(),
-        stdout: tail(&output.stdout, STDOUT_LIMIT),
-        stderr: tail(&output.stderr, STDERR_TAIL),
+        code: status.code(),
+        stdout: String::from_utf8_lossy(&stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&stderr).into_owned(),
     })
 }
 
-fn tail(bytes: &[u8], limit: usize) -> String {
-    let slice = if bytes.len() > limit {
-        &bytes[bytes.len() - limit..]
-    } else {
-        bytes
+async fn read_stream<R: AsyncRead + Unpin>(reader: Option<R>, log: Option<PathBuf>, limit: usize) -> Vec<u8> {
+    let Some(mut reader) = reader else {
+        return Vec::new();
     };
-    String::from_utf8_lossy(slice).into_owned()
+    let mut file = match log {
+        Some(path) => tokio::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .await
+            .ok(),
+        None => None,
+    };
+    let mut buffer = [0_u8; 8192];
+    let mut tail = Vec::new();
+    loop {
+        match reader.read(&mut buffer).await {
+            Ok(0) | Err(_) => break,
+            Ok(count) => {
+                if let Some(file) = &mut file {
+                    let _ = file.write_all(&buffer[..count]).await;
+                    let _ = file.flush().await;
+                }
+                if count >= limit {
+                    tail.clear();
+                    tail.extend_from_slice(&buffer[count - limit..]);
+                } else {
+                    tail.extend_from_slice(&buffer[..count]);
+                    if tail.len() > limit {
+                        let excess = tail.len() - limit;
+                        tail.drain(..excess);
+                    }
+                }
+            }
+        }
+    }
+    tail
 }
 
 #[cfg(test)]

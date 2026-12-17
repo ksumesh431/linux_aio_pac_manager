@@ -5065,6 +5065,7 @@ pub async fn apply_rpm_install(paths: &DesktopPaths, plan: &RpmInstallPlan) -> R
         .filter(|nevra| *nevra != &plan.nevra)
         .cloned()
         .collect();
+    let log_path = crate::services::operation_log::log_path(&paths.data_dir, &plan.operation_key);
     let installed = dnf::install_transaction(&dnf::RpmApplyRequest {
         profile,
         image_id: &plan.runtime_digest,
@@ -5075,6 +5076,7 @@ pub async fn apply_rpm_install(paths: &DesktopPaths, plan: &RpmInstallPlan) -> R
         local_path: Some("/home/ubuntu/aio/payload.rpm"),
         nevras: &nevras,
         verify_local: !official,
+        log_path: log_path.as_deref(),
     })
     .await;
     let image = match installed {
@@ -5084,6 +5086,11 @@ pub async fn apply_rpm_install(paths: &DesktopPaths, plan: &RpmInstallPlan) -> R
             return Err(Failure::Known(error.code.to_owned()));
         }
     };
+    crate::services::operation_log::append_line(
+        &paths.data_dir,
+        &plan.operation_key,
+        "AIO PAC Manager: reading back the installed RPM identity…",
+    );
     let observed = match dnf::observe_image(&image.id, &plan.native_id).await {
         Ok(observed) => observed,
         Err(error) => {
@@ -5101,6 +5108,11 @@ pub async fn apply_rpm_install(paths: &DesktopPaths, plan: &RpmInstallPlan) -> R
         close_reservation(&plan.installation_key).await;
         return Err(Failure::Known("identity_changed".to_owned()));
     }
+    crate::services::operation_log::append_line(
+        &paths.data_dir,
+        &plan.operation_key,
+        "AIO PAC Manager: publishing the desktop entry and installation receipt…",
+    );
     publish_rpm_install(paths, plan, profile, &image.id).await?;
     Ok(())
 }
@@ -7125,18 +7137,116 @@ impl AppImageProvider {
     }
 }
 
+fn log_plan_start(paths: &DesktopPaths, plan: &Plan) {
+    let (key, line) = match plan.kind.as_str() {
+        KIND_INSTALL => {
+            if let Some(deb) = plan.deb.as_ref() {
+                if deb.mode != "guest" {
+                    return;
+                }
+                (
+                    deb.operation_key.clone(),
+                    "AIO PAC Manager: installing in the Ubuntu/Debian guest package manager…".to_owned(),
+                )
+            } else if let Some(rpm) = plan.dnf.as_ref() {
+                if rpm.mode != "guest" {
+                    return;
+                }
+                (
+                    rpm.operation_key.clone(),
+                    format!(
+                        "AIO PAC Manager: installing {} {} in the Fedora guest package manager…",
+                        rpm.native_id, rpm.version
+                    ),
+                )
+            } else if let Some(recipe) = plan.recipe.as_ref() {
+                (
+                    recipe.operation_key.clone(),
+                    format!(
+                        "AIO PAC Manager: building {} {} in the disposable Arch builder…",
+                        recipe.pkgbase, recipe.version
+                    ),
+                )
+            } else if let Some(arch) = plan.pacman.as_ref() {
+                if arch.mode != "guest" {
+                    return;
+                }
+                (
+                    arch.operation_key.clone(),
+                    format!(
+                        "AIO PAC Manager: installing {} {} in the Arch guest package manager…",
+                        arch.native_id, arch.version
+                    ),
+                )
+            } else if let Some(alpine) = plan.apk.as_ref() {
+                (
+                    alpine.operation_key.clone(),
+                    format!(
+                        "AIO PAC Manager: installing {} {} in the Alpine guest package manager…",
+                        alpine.native_id, alpine.version
+                    ),
+                )
+            } else if let Some(void) = plan.xbps.as_ref() {
+                (
+                    void.operation_key.clone(),
+                    format!(
+                        "AIO PAC Manager: installing {} {} in the Void guest package manager…",
+                        void.native_id, void.version
+                    ),
+                )
+            } else if let Some(pkg) = plan.slackware.as_ref() {
+                (
+                    pkg.operation_key.clone(),
+                    format!(
+                        "AIO PAC Manager: installing {} {} in the Slackware guest package manager…",
+                        pkg.native_id, pkg.version
+                    ),
+                )
+            } else {
+                #[cfg(feature = "flatpak")]
+                if plan.flatpak.is_some() {
+                    return;
+                }
+                (
+                    plan.operation_key.clone(),
+                    format!("AIO PAC Manager: installing {}…", plan.marker),
+                )
+            }
+        }
+        KIND_REMOVE => {
+            let Some(remove) = plan.removal.as_ref() else {
+                return;
+            };
+            if remove.provider == crate::services::packages::host::PROVIDER_NATIVE {
+                return;
+            }
+            if remove.provider == crate::services::packages::guest::PROVIDER {
+                (
+                    remove.operation_key.clone(),
+                    "AIO PAC Manager: removing the guest app container and derived image…".to_owned(),
+                )
+            } else {
+                (
+                    remove.operation_key.clone(),
+                    format!("AIO PAC Manager: removing {}…", plan.marker),
+                )
+            }
+        }
+        KIND_CHECK => (
+            plan.operation_key.clone(),
+            format!("AIO PAC Manager: checking {}…", plan.marker),
+        ),
+        _ => return,
+    };
+    crate::services::operation_log::append_line(&paths.data_dir, &key, &line);
+}
+
 impl OperationProvider for AppImageProvider {
     async fn apply(&self, plan: &Plan) -> Result<Observation, Failure> {
+        log_plan_start(&self.paths, plan);
         match plan.kind.as_str() {
             KIND_INSTALL => {
                 if let Some(deb) = plan.deb.as_ref() {
-                    if deb.mode == "guest" {
-                        crate::services::operation_log::append_line(
-                            &self.paths.data_dir,
-                            &deb.operation_key,
-                            "AIO PAC Manager: installing in the Ubuntu/Debian guest package manager…",
-                        );
-                    }
                     apply_deb_install(&self.paths, deb).await?;
                     if deb.mode == "guest" {
                         publish_guest_export(
@@ -7235,11 +7345,6 @@ impl OperationProvider for AppImageProvider {
                     .as_ref()
                     .ok_or_else(|| Failure::Known("invalid_plan".to_owned()))?;
                 if remove.provider == crate::services::packages::guest::PROVIDER {
-                    crate::services::operation_log::append_line(
-                        &self.paths.data_dir,
-                        &remove.operation_key,
-                        "AIO PAC Manager: removing the guest app container and derived image…",
-                    );
                     apply_guest_remove(&self.paths, &self.applications, remove).await?;
                     return Ok(Observation::Absent);
                 }
@@ -8579,6 +8684,11 @@ async fn apply_guest_remove(paths: &DesktopPaths, applications: &Path, plan: &Re
     if updated == 0 {
         return Err(Failure::Known("changed".to_owned()));
     }
+    crate::services::operation_log::append_line(
+        &paths.data_dir,
+        &plan.operation_key,
+        "AIO PAC Manager: stopping and removing the guest app container…",
+    );
     if let Err(error) = guest::remove_app_container(&installation_key).await {
         let code = error.code.to_owned();
         let _ = db::query!(
@@ -8589,6 +8699,11 @@ async fn apply_guest_remove(paths: &DesktopPaths, applications: &Path, plan: &Re
         .await;
         return Err(Failure::Known(error.code.to_owned()));
     }
+    crate::services::operation_log::append_line(
+        &paths.data_dir,
+        &plan.operation_key,
+        "AIO PAC Manager: removing the derived guest image…",
+    );
     if let Err(error) = guest::remove_image(image_id, &installation_key).await {
         let code = error.code.to_owned();
         let _ = db::query!(
@@ -8612,6 +8727,11 @@ async fn apply_guest_remove(paths: &DesktopPaths, applications: &Path, plan: &Re
             return Err(Failure::Known(code));
         }
     };
+    crate::services::operation_log::append_line(
+        &paths.data_dir,
+        &plan.operation_key,
+        "AIO PAC Manager: withdrawing desktop entries and the installation record…",
+    );
     for path in &exports {
         if let Err(error) = fs::remove_file(path)
             && error.kind() != std::io::ErrorKind::NotFound
@@ -8638,6 +8758,11 @@ async fn apply_guest_remove(paths: &DesktopPaths, applications: &Path, plan: &Re
     {
         tracing::warn!(installation = %installation_key, kind = ?error.kind(), "guest manifest cleanup failed");
     }
+    crate::services::operation_log::append_line(
+        &paths.data_dir,
+        &plan.operation_key,
+        "AIO PAC Manager: guest removal complete.",
+    );
     Ok(())
 }
 

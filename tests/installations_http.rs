@@ -1216,3 +1216,93 @@ async fn an_aur_snapshot_reaches_recipe_review_and_builds_after_acknowledgement(
     assert!(!app::services::packages::guest::image_exists(&image_id).await);
     Ok(())
 }
+
+#[laravel::test]
+async fn selecting_the_same_file_again_after_removal_starts_a_new_operation(app: Application) -> laravel::Result<()> {
+    let temp = tempdir().unwrap();
+    let data = temp.path().join("data");
+    let applications = temp.path().join("applications");
+    let fake = TauriFake::new().with_data_dir(&data);
+    let _tauri = app.swap(fake.handle());
+    let source = common::appimage_type2(&temp.path().join("Clock.AppImage"));
+    fake.script_open_files(Some(vec![source.clone()]));
+    let provider = AppImageProvider::new(&data, &applications);
+
+    let first_batch = app.post("/file-selections").await;
+    first_batch.assert_redirect();
+    let first_location = first_batch.header("location").unwrap().to_owned();
+    let batch_key = first_location.trim_start_matches("/intake/").to_owned();
+    let page = app.get(&first_location).await;
+    let intake_key = page
+        .assert_inertia()
+        .prop("batch.items.0.intakeKey")
+        .and_then(|value| value.as_str())
+        .expect("an intake key")
+        .to_owned();
+    let first = app
+        .post(format!("/intake/{batch_key}/installations"))
+        .form([("request_key", batch_key.clone()), ("intake_key", intake_key.clone())])
+        .await;
+    first.assert_redirect();
+    let first_key = first
+        .header("location")
+        .unwrap()
+        .trim_start_matches("/activity/")
+        .to_owned();
+    app::services::operations::run_until_idle(&provider, 8).await.unwrap();
+    let reviewed = find_operation(&first_key).await;
+    app.post(format!("/activity/{first_key}/confirmations"))
+        .form([
+            ("revision", reviewed.revision.to_string()),
+            ("plan_digest", reviewed.plan_digest.unwrap()),
+        ])
+        .await
+        .assert_redirect();
+    app::services::operations::run_until_idle(&provider, 8).await.unwrap();
+    let installation = Installation::query().first().await?.unwrap();
+    app.post("/removal-plans")
+        .form([
+            ("request_key", generate_key()),
+            ("installation_key", installation.public_key.clone()),
+            ("revision", installation.revision.to_string()),
+            ("mode", "remove".to_owned()),
+        ])
+        .await
+        .assert_redirect();
+    app::services::operations::run_until_idle(&provider, 8).await.unwrap();
+    let removal = Operation::query()
+        .filter(Operation::kind.eq("remove"))
+        .order_by(Operation::id.desc())
+        .first()
+        .await?
+        .unwrap();
+    app.post(format!("/activity/{}/confirmations", removal.public_key))
+        .form([
+            ("revision", removal.revision.to_string()),
+            ("plan_digest", removal.plan_digest.clone().unwrap()),
+        ])
+        .await
+        .assert_redirect();
+    app::services::operations::run_until_idle(&provider, 8).await.unwrap();
+    assert_eq!(Installation::query().first().await?.unwrap().state, "removed");
+
+    fake.script_open_files(Some(vec![source]));
+    let second_open = app.post("/file-selections").await;
+    second_open.assert_redirect();
+    assert_eq!(second_open.header("location").unwrap(), first_location);
+    let second = app
+        .post(format!("/intake/{batch_key}/installations"))
+        .form([("request_key", batch_key.clone()), ("intake_key", intake_key)])
+        .await;
+    second.assert_redirect();
+    let second_key = second
+        .header("location")
+        .unwrap()
+        .trim_start_matches("/activity/")
+        .to_owned();
+    assert_ne!(second_key, first_key, "a new operation replaces the finished one");
+    app::services::operations::run_until_idle(&provider, 8).await.unwrap();
+    let second_operation = find_operation(&second_key).await;
+    assert_eq!(second_operation.state, "awaiting_review");
+    Ok(())
+}

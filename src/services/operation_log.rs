@@ -48,16 +48,24 @@ pub fn prepare(data_dir: &Path, operation_key: &str) -> std::io::Result<PathBuf>
     Ok(path)
 }
 
-pub fn append_line(data_dir: &Path, operation_key: &str, line: &str) {
-    let Some(path) = log_path(data_dir, operation_key) else {
-        return;
-    };
+fn append_to_path(path: &Path, line: &str) {
     if let Some(dir) = path.parent() {
         let _ = fs::create_dir_all(dir);
     }
-    if let Ok(mut file) = OpenOptions::new().create(true).append(true).mode(0o600).open(&path) {
+    if let Ok(mut file) = OpenOptions::new().create(true).append(true).mode(0o600).open(path) {
         let _ = writeln!(file, "{line}");
     }
+}
+
+pub fn append_line(data_dir: &Path, operation_key: &str, line: &str) {
+    if let Some(path) = log_path(data_dir, operation_key) {
+        append_to_path(&path, line);
+    }
+}
+
+/// Append a status line to one resolved operation log path.
+pub fn append_path(path: &Path, line: &str) {
+    append_to_path(path, line);
 }
 
 #[must_use]

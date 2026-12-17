@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 
-use crate::models::{Operation, OperationEvent};
+use crate::models::Operation;
 use crate::services::library::{DesktopPaths, generate_key, require_public_key, sha256_hex};
 
 pub const KIND_INSTALL: &str = "install";
@@ -324,39 +324,44 @@ pub async fn submit(request_key: &str, kind: &str, label: &str, intent: Intent) 
         ));
     }
 
-    let operation = create!(Operation {
-        public_key: generate_key(),
-        request_key: request_key.to_owned(),
-        request_digest: request_digest.clone(),
-        kind: kind.to_owned(),
-        state: STATE_QUEUED_PLAN.to_owned(),
-        revision: 1,
-        phase: None,
-        cancel_requested: false,
-        installation_key: None,
-        source_key: None,
-        display_label: label.to_owned(),
-        intent_json,
-        plan_json: None,
-        plan_digest: None,
-        expires_at: None,
-        confirmed_at: None,
-        checkpoint_json: None,
-        progress_permille: None,
-        error_code: None,
-        error_detail_json: None,
-        started_at: None,
-        finished_at: None,
-    })
-    .await?;
+    let operation = db::transaction(async |_| {
+        let operation = create!(Operation {
+            public_key: generate_key(),
+            request_key: request_key.to_owned(),
+            request_digest: request_digest.clone(),
+            kind: kind.to_owned(),
+            state: STATE_QUEUED_PLAN.to_owned(),
+            revision: 1,
+            phase: None,
+            cancel_requested: false,
+            installation_key: None,
+            source_key: None,
+            display_label: label.to_owned(),
+            intent_json,
+            plan_json: None,
+            plan_digest: None,
+            expires_at: None,
+            confirmed_at: None,
+            checkpoint_json: None,
+            progress_permille: None,
+            error_code: None,
+            error_detail_json: None,
+            started_at: None,
+            finished_at: None,
+        })
+        .await?;
 
-    append_event(
-        operation.id,
-        "accepted",
-        STATE_QUEUED_PLAN,
-        None,
-        json!({ "kind": kind }),
-    )
+        append_event(
+            operation.id,
+            "accepted",
+            STATE_QUEUED_PLAN,
+            None,
+            json!({ "kind": kind }),
+        )
+        .await
+        .map_err(|error| laravel::Error::msg(error.to_string()))?;
+        Ok::<Operation, laravel::Error>(operation)
+    })
     .await?;
     wake_executor().await;
     Ok(operation)
@@ -2017,22 +2022,15 @@ async fn append_event(
     phase: Option<&str>,
     data: Value,
 ) -> Result<(), OperationError> {
-    let seq = OperationEvent::query()
-        .filter(OperationEvent::operation_id.eq(operation_id))
-        .count()
-        .await? as i64
-        + 1;
     let data_json = serde_json::to_string(&data)?;
     let phase = phase.map(str::to_owned);
-    create!(OperationEvent {
-        operation_id,
-        seq,
-        event: event.to_owned(),
-        state: state.to_owned(),
-        phase,
-        data_json: Some(data_json),
-        recorded_at: laravel::now(),
-    })
+    let recorded_at = laravel::now();
+    db::query!(
+        "INSERT INTO operation_events (operation_id, seq, event, state, phase, data_json, recorded_at) \
+         SELECT {operation_id}, COALESCE(MAX(seq), 0) + 1, {event}, {state}, {phase}, {data_json}, {recorded_at} \
+         FROM operation_events WHERE operation_id = {operation_id}"
+    )
+    .insert()
     .await?;
     Ok(())
 }

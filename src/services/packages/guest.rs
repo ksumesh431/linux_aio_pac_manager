@@ -329,8 +329,16 @@ async fn podman(
     action: RunnerAction,
     args: impl IntoIterator<Item = String>,
 ) -> Result<runner::RunnerOutput, GuestError> {
+    podman_with_timeout(action, args, Duration::from_secs(60)).await
+}
+
+async fn podman_with_timeout(
+    action: RunnerAction,
+    args: impl IntoIterator<Item = String>,
+    timeout: Duration,
+) -> Result<runner::RunnerOutput, GuestError> {
     let mut spec = CommandSpec::new(action, Program::Podman).args(args);
-    spec.timeout = Duration::from_secs(60);
+    spec.timeout = timeout;
     spec = spec
         .env(
             "PATH",
@@ -546,9 +554,10 @@ pub async fn ensure_runtime_image(profile: &GuestProfile) -> Result<GuestImage, 
         return Ok(image);
     }
     if !image_exists(&profile.base_reference).await {
-        let output = podman(
+        let output = podman_with_timeout(
             RunnerAction::Fetch,
             ["pull".to_owned(), "--quiet".to_owned(), profile.base_reference.clone()],
+            Duration::from_secs(300),
         )
         .await?;
         checked(output, "base_fetch_failed")?;
@@ -569,9 +578,10 @@ pub async fn runtime_image_matches(profile: &GuestProfile, digest: &str) -> bool
 pub async fn prepare_base() -> Result<GuestImage, GuestError> {
     let profile = profile();
     if !image_exists(&profile.base_reference).await {
-        let output = podman(
+        let output = podman_with_timeout(
             RunnerAction::Fetch,
             ["pull".to_owned(), "--quiet".to_owned(), profile.base_reference.clone()],
+            Duration::from_secs(300),
         )
         .await?;
         checked(output, "base_fetch_failed")?;
@@ -818,6 +828,15 @@ pub async fn exec_container(
     args: Vec<String>,
     timeout: Duration,
 ) -> Result<runner::RunnerOutput, GuestError> {
+    exec_container_with_log(name, args, timeout, None).await
+}
+
+pub async fn exec_container_with_log(
+    name: &str,
+    args: Vec<String>,
+    timeout: Duration,
+    log_path: Option<&Path>,
+) -> Result<runner::RunnerOutput, GuestError> {
     if name.is_empty() || name.len() > 128 || name.chars().any(char::is_control) {
         return Err(GuestError::new("invalid_label", "the container name is invalid"));
     }
@@ -838,10 +857,14 @@ pub async fn exec_container(
     if let Ok(value) = std::env::var("XDG_RUNTIME_DIR") {
         spec = spec.env("XDG_RUNTIME_DIR", value);
     }
-    runner::run(&spec).await.map_err(|error| match error {
-        runner::RunnerError::Timeout => GuestError::new("provider_timeout", "the guest command exceeded its deadline"),
-        _ => GuestError::new("provider_unavailable", "the guest command could not run"),
-    })
+    Box::pin(runner::run_with_log(&spec, log_path))
+        .await
+        .map_err(|error| match error {
+            runner::RunnerError::Timeout => {
+                GuestError::new("provider_timeout", "the guest command exceeded its deadline")
+            }
+            _ => GuestError::new("provider_unavailable", "the guest command could not run"),
+        })
 }
 
 pub async fn remove_container(name: &str) -> Result<(), GuestError> {
@@ -852,7 +875,7 @@ pub async fn remove_container(name: &str) -> Result<(), GuestError> {
     // service users; hand them back to the host user so the staging tree can be
     // removed after the container exits. Best effort: stopped or mountless
     // containers simply skip it.
-    let _ = podman(
+    let _ = podman_with_timeout(
         RunnerAction::Install,
         [
             "exec".to_owned(),
@@ -862,11 +885,13 @@ pub async fn remove_container(name: &str) -> Result<(), GuestError> {
             "0:0".to_owned(),
             "/home/ubuntu/aio".to_owned(),
         ],
+        Duration::from_secs(120),
     )
     .await;
-    let output = podman(
+    let output = podman_with_timeout(
         RunnerAction::RemoveOwned,
         ["rm".to_owned(), "--force".to_owned(), name.to_owned()],
+        Duration::from_secs(120),
     )
     .await?;
     if output.code == Some(0) || output.stderr.contains("no such container") {
@@ -920,7 +945,7 @@ pub async fn commit_image_for(
     }
     args.push(container.to_owned());
     args.push(tag.clone());
-    let output = podman(RunnerAction::Install, args).await?;
+    let output = podman_with_timeout(RunnerAction::Install, args, Duration::from_secs(300)).await?;
     let id = checked(output, "image_commit_failed")?;
     verify_image(
         &tag,
@@ -998,7 +1023,12 @@ pub async fn remove_image(image_id: &str, installation_key: &str) -> Result<(), 
         return Err(GuestError::new("in_use", "a guest instance is still running"));
     }
     for name in stopped_instances(installation_key).await? {
-        let output = podman(RunnerAction::RemoveOwned, ["rm".to_owned(), "-f".to_owned(), name]).await?;
+        let output = podman_with_timeout(
+            RunnerAction::RemoveOwned,
+            ["rm".to_owned(), "-f".to_owned(), name],
+            Duration::from_secs(120),
+        )
+        .await?;
         if output.code != Some(0) {
             return Err(GuestError::new(
                 "remove_failed",
@@ -1006,9 +1036,10 @@ pub async fn remove_image(image_id: &str, installation_key: &str) -> Result<(), 
             ));
         }
     }
-    let output = podman(
+    let output = podman_with_timeout(
         RunnerAction::RemoveOwned,
         ["image".to_owned(), "rm".to_owned(), image_id.to_owned()],
+        Duration::from_secs(300),
     )
     .await?;
     if output.code != Some(0) {
@@ -1147,9 +1178,10 @@ pub async fn owned_images(operation_key: &str) -> Result<Vec<GuestImage>, GuestE
 pub async fn remove_owned(operation_key: &str) -> Result<(usize, usize), GuestError> {
     let containers = owned_containers(operation_key).await?;
     for container in &containers {
-        let output = podman(
+        let output = podman_with_timeout(
             RunnerAction::RemoveOwned,
             ["rm".to_owned(), "--force".to_owned(), container.container_id.clone()],
+            Duration::from_secs(120),
         )
         .await?;
         if output.code != Some(0) {
@@ -1161,9 +1193,10 @@ pub async fn remove_owned(operation_key: &str) -> Result<(usize, usize), GuestEr
     }
     let images = owned_images(operation_key).await?;
     for image in &images {
-        let output = podman(
+        let output = podman_with_timeout(
             RunnerAction::RemoveOwned,
             ["image".to_owned(), "rm".to_owned(), image.id.clone()],
+            Duration::from_secs(300),
         )
         .await?;
         if output.code != Some(0) {

@@ -29,7 +29,7 @@ function statusText(operation: OperationDetail, state: string, phase: string | n
         case 'queued_apply':
         case 'applying':
             if (kind === 'remove') {
-                if (operation.review?.removal?.provider === 'native') {
+                if (operation.removal?.provider === 'native') {
                     return phase === 'remove'
                         ? 'Removing with the system package manager…'
                         : 'Waiting for authorization…';
