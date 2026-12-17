@@ -1,5 +1,6 @@
 use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
+use laravel_rust_tauri::Tauri;
 use serde::{Deserialize, Serialize};
 
 use crate::models::{Installation, Operation, OperationEvent};
@@ -262,6 +263,15 @@ pub async fn show(Params(key): Params<OperationKey>) -> laravel::Result<Page> {
     };
 
     Ok(inertia::render("Activity/Show", props! { operation => detail }))
+}
+
+pub async fn log(Params(key): Params<OperationKey>, tauri: Inject<Tauri>) -> laravel::Result<String> {
+    let _ = Operation::query()
+        .filter(Operation::public_key.eq(&key.key))
+        .first_or_fail()
+        .await?;
+    let data_dir = tauri.data_dir()?;
+    Ok(crate::services::operation_log::read_tail(&data_dir, &key.key))
 }
 
 pub async fn status(Params(key): Params<OperationKey>) -> laravel::Result<Json<OperationStatus>> {

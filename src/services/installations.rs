@@ -5343,12 +5343,13 @@ fn prepare_native_payload(
     Ok(payload)
 }
 
-fn authorization_marker(operation_key: &str) -> PathBuf {
-    std::env::temp_dir().join(format!("aio-authorized-{operation_key}"))
+fn authorization_marker(paths: &DesktopPaths, operation_key: &str) -> PathBuf {
+    crate::services::operation_log::marker_path(&paths.data_dir, operation_key)
+        .unwrap_or_else(|| paths.data_dir.join(format!("operation-logs/{operation_key}.auth")))
 }
 
 fn watch_authorization(operation_key: String, marker: PathBuf, phase: &'static str) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
+    laravel::task::spawn(async move {
         loop {
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             if marker.exists() {
@@ -5442,13 +5443,38 @@ async fn apply_native_install(
         close_reservation(installation_key).await;
         return Err(Failure::Known("input_changed".to_owned()));
     }
-    let auth_marker = authorization_marker(operation_key);
+    let log_path = crate::services::operation_log::prepare(&paths.data_dir, operation_key).ok();
+    crate::services::operation_log::append_line(
+        &paths.data_dir,
+        operation_key,
+        &format!(
+            "AIO PAC Manager: installing {native_id} {version} with host {}",
+            manager.id()
+        ),
+    );
+    let auth_marker = authorization_marker(paths, operation_key);
+    if let Some(parent) = auth_marker.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
     let _ = fs::remove_file(&auth_marker);
     let watcher = watch_authorization(operation_key.to_owned(), auth_marker.clone(), "install");
-    let installed = host::install(manager, payload, native_id, version, Some(&auth_marker)).await;
+    let installed = host::install(
+        manager,
+        payload,
+        native_id,
+        version,
+        Some(&auth_marker),
+        log_path.as_deref(),
+    )
+    .await;
     watcher.abort();
     let _ = fs::remove_file(&auth_marker);
     if let Err(error) = installed {
+        crate::services::operation_log::append_line(
+            &paths.data_dir,
+            operation_key,
+            &format!("AIO PAC Manager: host package manager failed ({})", error.code),
+        );
         close_reservation(installation_key).await;
         return Err(Failure::Known(error.code.to_owned()));
     }
@@ -7104,6 +7130,13 @@ impl OperationProvider for AppImageProvider {
         match plan.kind.as_str() {
             KIND_INSTALL => {
                 if let Some(deb) = plan.deb.as_ref() {
+                    if deb.mode == "guest" {
+                        crate::services::operation_log::append_line(
+                            &self.paths.data_dir,
+                            &deb.operation_key,
+                            "AIO PAC Manager: installing in the Ubuntu/Debian guest package manager…",
+                        );
+                    }
                     apply_deb_install(&self.paths, deb).await?;
                     if deb.mode == "guest" {
                         publish_guest_export(
@@ -7202,6 +7235,11 @@ impl OperationProvider for AppImageProvider {
                     .as_ref()
                     .ok_or_else(|| Failure::Known("invalid_plan".to_owned()))?;
                 if remove.provider == crate::services::packages::guest::PROVIDER {
+                    crate::services::operation_log::append_line(
+                        &self.paths.data_dir,
+                        &remove.operation_key,
+                        "AIO PAC Manager: removing the guest app container and derived image…",
+                    );
                     apply_guest_remove(&self.paths, &self.applications, remove).await?;
                     return Ok(Observation::Absent);
                 }
@@ -8208,13 +8246,27 @@ async fn apply_native_remove(paths: &DesktopPaths, plan: &RemovePlan) -> Result<
     if updated == 0 {
         return Err(Failure::Known("changed".to_owned()));
     }
-    let auth_marker = authorization_marker(&plan.operation_key);
+    let log_path = crate::services::operation_log::prepare(&paths.data_dir, &plan.operation_key).ok();
+    crate::services::operation_log::append_line(
+        &paths.data_dir,
+        &plan.operation_key,
+        &format!("AIO PAC Manager: removing {package} with host {}", host_manager.id()),
+    );
+    let auth_marker = authorization_marker(paths, &plan.operation_key);
+    if let Some(parent) = auth_marker.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
     let _ = fs::remove_file(&auth_marker);
     let watcher = watch_authorization(plan.operation_key.clone(), auth_marker.clone(), "remove");
-    let removed = host::remove(&host_manager, package, Some(&auth_marker)).await;
+    let removed = host::remove(&host_manager, package, Some(&auth_marker), log_path.as_deref()).await;
     watcher.abort();
     let _ = fs::remove_file(&auth_marker);
     if let Err(error) = removed {
+        crate::services::operation_log::append_line(
+            &paths.data_dir,
+            &plan.operation_key,
+            &format!("AIO PAC Manager: host package manager failed ({})", error.code),
+        );
         restore_installed(&installation_key).await;
         return Err(Failure::Known(error.code.to_owned()));
     }

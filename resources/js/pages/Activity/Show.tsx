@@ -89,6 +89,8 @@ function ActivityShow({ operation }: Props) {
     const { review } = operation;
     const [liveState, setLiveState] = useState(operation.state);
     const [livePhase, setLivePhase] = useState<string | null>(operation.phase);
+    const [logText, setLogText] = useState('');
+    const logRef = useRef<HTMLPreElement | null>(null);
     const finished = ['succeeded', 'failed', 'cancelled'].includes(liveState);
     const waiting = activeStates.includes(liveState);
     const removal = review?.kind === 'remove';
@@ -99,6 +101,30 @@ function ActivityShow({ operation }: Props) {
         setLivePhase(operation.phase);
     }, [operation.state, operation.phase]);
     useEffect(() => {
+        let cancelled = false;
+        const load = async () => {
+            try {
+                const response = await fetch(`/activity/${operation.operationKey}/log`, {
+                    headers: { Accept: 'text/plain' },
+                    cache: 'no-store',
+                });
+                if (response.ok) {
+                    const text = await response.text();
+                    if (!cancelled) setLogText((previous) => (previous === text ? previous : text));
+                }
+            } catch {
+                // The log is best-effort; status polling still works.
+            }
+        };
+        void load();
+        return () => {
+            cancelled = true;
+        };
+    }, [operation.operationKey, operation.state]);
+    useEffect(() => {
+        if (logRef.current) logRef.current.scrollTop = logRef.current.scrollHeight;
+    }, [logText]);
+    useEffect(() => {
         if (!activeStates.includes(operation.state)) return;
         let cancelled = false;
         let timer: number | undefined;
@@ -106,10 +132,20 @@ function ActivityShow({ operation }: Props) {
             if (cancelled) return;
             if (document.visibilityState === 'visible') {
                 try {
-                    const response = await fetch(`/activity/${operation.operationKey}/status`, {
-                        headers: { Accept: 'application/json' },
-                        cache: 'no-store',
-                    });
+                    const [response, logResponse] = await Promise.all([
+                        fetch(`/activity/${operation.operationKey}/status`, {
+                            headers: { Accept: 'application/json' },
+                            cache: 'no-store',
+                        }),
+                        fetch(`/activity/${operation.operationKey}/log`, {
+                            headers: { Accept: 'text/plain' },
+                            cache: 'no-store',
+                        }),
+                    ]);
+                    if (logResponse.ok) {
+                        const text = await logResponse.text();
+                        if (!cancelled) setLogText((previous) => (previous === text ? previous : text));
+                    }
                     if (response.ok) {
                         const status = (await response.json()) as { state: string; phase: string | null };
                         if (!cancelled) {
@@ -261,6 +297,26 @@ function ActivityShow({ operation }: Props) {
                         {operation.failure.code}
                         {operation.failure.detail ? `: ${operation.failure.detail}` : ''}
                     </div>
+                )}
+
+                {(waiting || logText.length > 0) && (
+                    <section className="mb-6 overflow-hidden rounded-xl border border-[#e3e3e0] dark:border-[#2a2a27]">
+                        <h2 className="border-b border-[#e3e3e0] bg-white px-5 py-3 text-sm font-medium dark:border-[#2a2a27] dark:bg-[#161615]">
+                            Command output
+                        </h2>
+                        {logText ? (
+                            <pre
+                                ref={logRef}
+                                className="max-h-72 overflow-auto whitespace-pre-wrap break-words bg-[#f6f5f2] p-4 font-mono text-xs leading-relaxed text-[#4b4b47] dark:bg-[#111110] dark:text-[#c9c8c2]"
+                            >
+                                {logText}
+                            </pre>
+                        ) : (
+                            <p className="px-5 py-4 text-sm text-[#706f6c] dark:text-[#a1a09a]">
+                                Waiting for command output…
+                            </p>
+                        )}
+                    </section>
                 )}
 
                 {operation.state === 'succeeded' && operation.installation && operation.installation.canOpen && (

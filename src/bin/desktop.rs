@@ -139,6 +139,7 @@ fn main() {
                     if recovered.is_ok() {
                         let _ = app::services::operations::prune_stale_staging(&data_dir).await;
                     }
+                    app::services::operation_log::prune(&data_dir, 100);
                     state.finish(recovered.is_ok());
                     recovered?;
                     let applications = app::services::installations::applications_dir()

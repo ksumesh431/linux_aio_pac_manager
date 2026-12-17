@@ -633,7 +633,7 @@ impl Desktop {
             RunEvent::Exit => {
                 if let Some(laravel_state) = app_handle.try_state::<LaravelApp>() {
                     let laravel_app = laravel_state.0.clone();
-                    let _ = tauri::async_runtime::block_on(async {
+                    tauri::async_runtime::block_on(async {
                         let _ = tokio::time::timeout(
                             Duration::from_secs(1),
                             laravel_app.scope(async || {

@@ -204,24 +204,56 @@ async fn run(program: &str, args: &[String], timeout: Duration) -> Result<(i32, 
     Ok((output.status.code().unwrap_or(-1), output.stdout, output.stderr))
 }
 
+fn read_tail_bytes(path: &Path) -> Vec<u8> {
+    let Ok(bytes) = std::fs::read(path) else {
+        return Vec::new();
+    };
+    let start = bytes.len().saturating_sub(64 * 1024);
+    bytes[start..].to_vec()
+}
+
 async fn run_to_files(
     program: &str,
     args: &[String],
     timeout: Duration,
+    log_path: Option<&Path>,
 ) -> Result<(i32, Vec<u8>, Vec<u8>), NativeError> {
-    let stamp = crate::services::library::generate_key();
-    let stdout_path = std::env::temp_dir().join(format!("aio-host-{stamp}.out"));
-    let stderr_path = std::env::temp_dir().join(format!("aio-host-{stamp}.err"));
-    let open = |path: &std::path::Path| {
-        OpenOptions::new()
-            .write(true)
-            .create_new(true)
+    let temp_paths = if log_path.is_none() {
+        let stamp = crate::services::library::generate_key();
+        Some((
+            std::env::temp_dir().join(format!("aio-host-{stamp}.out")),
+            std::env::temp_dir().join(format!("aio-host-{stamp}.err")),
+        ))
+    } else {
+        None
+    };
+    let (stdout_path, stderr_path, shared) = match log_path {
+        Some(path) => (path.to_path_buf(), path.to_path_buf(), true),
+        None => {
+            let (out, err) = temp_paths.as_ref().unwrap();
+            (out.clone(), err.clone(), false)
+        }
+    };
+    let open = |path: &Path| {
+        let mut options = OpenOptions::new();
+        if shared {
+            options.create(true).append(true);
+        } else {
+            options.write(true).create_new(true);
+        }
+        options
             .mode(0o600)
             .open(path)
             .map_err(|error| NativeError::new("storage_failed", error.to_string()))
     };
     let stdout_file = open(&stdout_path)?;
-    let stderr_file = open(&stderr_path)?;
+    let stderr_file = if shared {
+        stdout_file
+            .try_clone()
+            .map_err(|error| NativeError::new("storage_failed", error.to_string()))?
+    } else {
+        open(&stderr_path)?
+    };
     let mut cmd = command(program, args);
     cmd.stdout(Stdio::from(stdout_file)).stderr(Stdio::from(stderr_file));
     let mut child = cmd
@@ -230,24 +262,34 @@ async fn run_to_files(
     let status = match tokio::time::timeout(timeout, child.wait()).await {
         Ok(Ok(status)) => status,
         Ok(Err(error)) => {
-            let _ = std::fs::remove_file(&stdout_path);
-            let _ = std::fs::remove_file(&stderr_path);
+            if !shared {
+                let _ = std::fs::remove_file(&stdout_path);
+                let _ = std::fs::remove_file(&stderr_path);
+            }
             return Err(NativeError::new("host_unavailable", error.to_string()));
         }
         Err(_) => {
             let _ = child.kill().await;
-            let _ = std::fs::remove_file(&stdout_path);
-            let _ = std::fs::remove_file(&stderr_path);
+            if !shared {
+                let _ = std::fs::remove_file(&stdout_path);
+                let _ = std::fs::remove_file(&stderr_path);
+            }
             return Err(NativeError::new(
                 "host_timeout",
                 "the host package manager did not finish in time",
             ));
         }
     };
-    let stdout = std::fs::read(&stdout_path).unwrap_or_default();
-    let stderr = std::fs::read(&stderr_path).unwrap_or_default();
-    let _ = std::fs::remove_file(&stdout_path);
-    let _ = std::fs::remove_file(&stderr_path);
+    let stdout = read_tail_bytes(&stdout_path);
+    let stderr = if shared {
+        Vec::new()
+    } else {
+        read_tail_bytes(&stderr_path)
+    };
+    if !shared {
+        let _ = std::fs::remove_file(&stdout_path);
+        let _ = std::fs::remove_file(&stderr_path);
+    }
     Ok((status.code().unwrap_or(-1), stdout, stderr))
 }
 
@@ -282,6 +324,7 @@ async fn run_privileged(
     args: &[String],
     timeout: Duration,
     authorized_marker: Option<&Path>,
+    log_path: Option<&Path>,
 ) -> Result<(), NativeError> {
     let mut envs = vec![
         "LC_ALL=C".to_owned(),
@@ -317,7 +360,7 @@ async fn run_privileged(
     }
     let mut last = None;
     for (wrapper, full) in candidates {
-        let (code, stdout, stderr) = run_to_files(&wrapper, &full, timeout).await?;
+        let (code, stdout, stderr) = run_to_files(&wrapper, &full, timeout, log_path).await?;
         if code == 0 {
             return Ok(());
         }
@@ -804,6 +847,7 @@ pub async fn install(
     package: &str,
     version: &str,
     authorized_marker: Option<&Path>,
+    log_path: Option<&Path>,
 ) -> Result<(), NativeError> {
     let payload_text = payload.display().to_string();
     match manager {
@@ -818,6 +862,7 @@ pub async fn install(
                 ],
                 Duration::from_secs(600),
                 authorized_marker,
+                log_path,
             )
             .await?;
         }
@@ -833,6 +878,7 @@ pub async fn install(
                 ],
                 Duration::from_secs(600),
                 authorized_marker,
+                log_path,
             )
             .await?;
         }
@@ -842,6 +888,7 @@ pub async fn install(
                 &["-U".to_owned(), "--noconfirm".to_owned(), payload_text],
                 Duration::from_secs(600),
                 authorized_marker,
+                log_path,
             )
             .await?;
         }
@@ -858,7 +905,12 @@ pub async fn install(
     Ok(())
 }
 
-pub async fn remove(manager: &HostManager, package: &str, authorized_marker: Option<&Path>) -> Result<(), NativeError> {
+pub async fn remove(
+    manager: &HostManager,
+    package: &str,
+    authorized_marker: Option<&Path>,
+    log_path: Option<&Path>,
+) -> Result<(), NativeError> {
     let args = match manager {
         HostManager::Apt { .. } => vec!["-y".to_owned(), "remove".to_owned(), package.to_owned()],
         HostManager::Dnf5 { .. } => vec!["-y".to_owned(), "remove".to_owned(), package.to_owned()],
@@ -869,7 +921,7 @@ pub async fn remove(manager: &HostManager, package: &str, authorized_marker: Opt
         HostManager::Dnf5 { .. } => "/usr/bin/dnf5",
         HostManager::Pacman => "/usr/bin/pacman",
     };
-    run_privileged(program, &args, Duration::from_secs(600), authorized_marker).await?;
+    run_privileged(program, &args, Duration::from_secs(600), authorized_marker, log_path).await?;
     if query(manager, package).await?.is_some() {
         return Err(NativeError::new(
             "remove_failed",
