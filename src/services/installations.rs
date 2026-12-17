@@ -5343,6 +5343,27 @@ fn prepare_native_payload(
     Ok(payload)
 }
 
+fn authorization_marker(operation_key: &str) -> PathBuf {
+    std::env::temp_dir().join(format!("aio-authorized-{operation_key}"))
+}
+
+fn watch_authorization(operation_key: String, marker: PathBuf, phase: &'static str) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            if marker.exists() {
+                let _ = db::query!(
+                    "UPDATE operations SET phase = {phase}, updated_at = CURRENT_TIMESTAMP \
+                     WHERE public_key = {operation_key} AND state = 'applying'"
+                )
+                .update()
+                .await;
+                break;
+            }
+        }
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn apply_native_install(
     paths: &DesktopPaths,
@@ -5421,7 +5442,13 @@ async fn apply_native_install(
         close_reservation(installation_key).await;
         return Err(Failure::Known("input_changed".to_owned()));
     }
-    if let Err(error) = host::install(manager, payload, native_id, version).await {
+    let auth_marker = authorization_marker(operation_key);
+    let _ = fs::remove_file(&auth_marker);
+    let watcher = watch_authorization(operation_key.to_owned(), auth_marker.clone(), "install");
+    let installed = host::install(manager, payload, native_id, version, Some(&auth_marker)).await;
+    watcher.abort();
+    let _ = fs::remove_file(&auth_marker);
+    if let Err(error) = installed {
         close_reservation(installation_key).await;
         return Err(Failure::Known(error.code.to_owned()));
     }
@@ -8181,7 +8208,13 @@ async fn apply_native_remove(paths: &DesktopPaths, plan: &RemovePlan) -> Result<
     if updated == 0 {
         return Err(Failure::Known("changed".to_owned()));
     }
-    if let Err(error) = host::remove(&host_manager, package).await {
+    let auth_marker = authorization_marker(&plan.operation_key);
+    let _ = fs::remove_file(&auth_marker);
+    let watcher = watch_authorization(plan.operation_key.clone(), auth_marker.clone(), "remove");
+    let removed = host::remove(&host_manager, package, Some(&auth_marker)).await;
+    watcher.abort();
+    let _ = fs::remove_file(&auth_marker);
+    if let Err(error) = removed {
         restore_installed(&installation_key).await;
         return Err(Failure::Known(error.code.to_owned()));
     }

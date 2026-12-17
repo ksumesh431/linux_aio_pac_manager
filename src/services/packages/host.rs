@@ -251,7 +251,38 @@ async fn run_to_files(
     Ok((status.code().unwrap_or(-1), stdout, stderr))
 }
 
-async fn run_privileged(program: &str, args: &[String], timeout: Duration) -> Result<(), NativeError> {
+fn privileged_arguments(
+    program: &str,
+    envs: &[String],
+    args: &[String],
+    authorized_marker: Option<&Path>,
+) -> Vec<String> {
+    let mut command = vec!["/usr/bin/env".to_owned()];
+    command.extend(envs.iter().cloned());
+    command.push(program.to_owned());
+    command.extend(args.iter().cloned());
+    match authorized_marker {
+        Some(marker) => {
+            let mut wrapped = vec![
+                "/bin/sh".to_owned(),
+                "-c".to_owned(),
+                "touch -- \"$1\" || exit 1; shift; exec \"$@\"".to_owned(),
+                "aio-auth".to_owned(),
+                marker.display().to_string(),
+            ];
+            wrapped.extend(command);
+            wrapped
+        }
+        None => command,
+    }
+}
+
+async fn run_privileged(
+    program: &str,
+    args: &[String],
+    timeout: Duration,
+    authorized_marker: Option<&Path>,
+) -> Result<(), NativeError> {
     let mut envs = vec![
         "LC_ALL=C".to_owned(),
         "LANG=C".to_owned(),
@@ -268,17 +299,14 @@ async fn run_privileged(program: &str, args: &[String], timeout: Duration) -> Re
     let sudo = Path::new("/usr/bin/sudo");
     let mut candidates: Vec<(String, Vec<String>)> = Vec::new();
     if pkexec.is_file() {
-        let mut full = vec!["/usr/bin/env".to_owned()];
-        full.extend(envs.iter().cloned());
-        full.push(program.to_owned());
-        full.extend(args.iter().cloned());
-        candidates.push(("/usr/bin/pkexec".to_owned(), full));
+        candidates.push((
+            "/usr/bin/pkexec".to_owned(),
+            privileged_arguments(program, &envs, args, authorized_marker),
+        ));
     }
     if sudo.is_file() {
-        let mut full = vec!["-n".to_owned(), "/usr/bin/env".to_owned()];
-        full.extend(envs.iter().cloned());
-        full.push(program.to_owned());
-        full.extend(args.iter().cloned());
+        let mut full = vec!["-n".to_owned()];
+        full.extend(privileged_arguments(program, &envs, args, authorized_marker));
         candidates.push(("/usr/bin/sudo".to_owned(), full));
     }
     if candidates.is_empty() {
@@ -770,7 +798,13 @@ pub async fn resolve(
     Ok(plan)
 }
 
-pub async fn install(manager: &HostManager, payload: &Path, package: &str, version: &str) -> Result<(), NativeError> {
+pub async fn install(
+    manager: &HostManager,
+    payload: &Path,
+    package: &str,
+    version: &str,
+    authorized_marker: Option<&Path>,
+) -> Result<(), NativeError> {
     let payload_text = payload.display().to_string();
     match manager {
         HostManager::Apt { .. } => {
@@ -783,6 +817,7 @@ pub async fn install(manager: &HostManager, payload: &Path, package: &str, versi
                     payload_text,
                 ],
                 Duration::from_secs(600),
+                authorized_marker,
             )
             .await?;
         }
@@ -797,6 +832,7 @@ pub async fn install(manager: &HostManager, payload: &Path, package: &str, versi
                     payload_text,
                 ],
                 Duration::from_secs(600),
+                authorized_marker,
             )
             .await?;
         }
@@ -805,6 +841,7 @@ pub async fn install(manager: &HostManager, payload: &Path, package: &str, versi
                 "/usr/bin/pacman",
                 &["-U".to_owned(), "--noconfirm".to_owned(), payload_text],
                 Duration::from_secs(600),
+                authorized_marker,
             )
             .await?;
         }
@@ -821,7 +858,7 @@ pub async fn install(manager: &HostManager, payload: &Path, package: &str, versi
     Ok(())
 }
 
-pub async fn remove(manager: &HostManager, package: &str) -> Result<(), NativeError> {
+pub async fn remove(manager: &HostManager, package: &str, authorized_marker: Option<&Path>) -> Result<(), NativeError> {
     let args = match manager {
         HostManager::Apt { .. } => vec!["-y".to_owned(), "remove".to_owned(), package.to_owned()],
         HostManager::Dnf5 { .. } => vec!["-y".to_owned(), "remove".to_owned(), package.to_owned()],
@@ -832,7 +869,7 @@ pub async fn remove(manager: &HostManager, package: &str) -> Result<(), NativeEr
         HostManager::Dnf5 { .. } => "/usr/bin/dnf5",
         HostManager::Pacman => "/usr/bin/pacman",
     };
-    run_privileged(program, &args, Duration::from_secs(600)).await?;
+    run_privileged(program, &args, Duration::from_secs(600), authorized_marker).await?;
     if query(manager, package).await?.is_some() {
         return Err(NativeError::new(
             "remove_failed",
@@ -877,6 +914,26 @@ mod tests {
         assert_eq!(plan.resolved, vec!["desk-clock=2.4.0-1ubuntu1", "zenity=4.0.1-1build3"]);
         assert_eq!(plan.download_bytes, 1_234_000);
         assert_eq!(plan.installed_bytes, 4_096_000);
+    }
+
+    #[test]
+    fn privileged_marker_wrapper_quotes_arguments_safely() {
+        let args = privileged_arguments(
+            "/usr/bin/apt-get",
+            &["LC_ALL=C".to_owned()],
+            &["-y".to_owned(), "install".to_owned()],
+            Some(Path::new("/tmp/aio-auth-test")),
+        );
+        assert_eq!(args[0], "/bin/sh");
+        assert_eq!(args[1], "-c");
+        assert!(args[2].contains("touch"));
+        assert_eq!(args[3], "aio-auth");
+        assert_eq!(args[4], "/tmp/aio-auth-test");
+        assert_eq!(args[5], "/usr/bin/env");
+        assert_eq!(args[6], "LC_ALL=C");
+        assert_eq!(args[7], "/usr/bin/apt-get");
+        assert_eq!(args[8], "-y");
+        assert_eq!(args[9], "install");
     }
 
     #[test]

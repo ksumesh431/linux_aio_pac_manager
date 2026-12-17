@@ -42,6 +42,9 @@ pub fn routes(route: &mut Router) {
     route
         .post("/install-plans", install_plans::store)
         .middleware(desktop_only);
+    route
+        .get("/activity/{key}/status", operations::status)
+        .middleware(desktop_only);
     route.get("/activity/{key}", operations::show).middleware(desktop_only);
     route.get("/intake/error", intake::error).middleware(desktop_only);
     route

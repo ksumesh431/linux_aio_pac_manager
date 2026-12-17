@@ -35,6 +35,18 @@ pub struct OperationRow {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct OperationStatus {
+    pub state: String,
+    pub phase: Option<String>,
+    pub revision: i64,
+    pub progress_permille: Option<i64>,
+    pub failure: Option<FailureView>,
+    pub can_cancel: bool,
+    pub can_reconcile: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct OperationEventRow {
     pub seq: i64,
     pub event: String,
@@ -250,6 +262,23 @@ pub async fn show(Params(key): Params<OperationKey>) -> laravel::Result<Page> {
     };
 
     Ok(inertia::render("Activity/Show", props! { operation => detail }))
+}
+
+pub async fn status(Params(key): Params<OperationKey>) -> laravel::Result<Json<OperationStatus>> {
+    let operation = Operation::query()
+        .filter(Operation::public_key.eq(&key.key))
+        .first_or_fail()
+        .await?;
+    let row = OperationRow::from(operation);
+    Ok(Json(OperationStatus {
+        state: row.state,
+        phase: row.phase,
+        revision: row.revision,
+        progress_permille: row.progress_permille,
+        failure: row.failure,
+        can_cancel: row.can_cancel,
+        can_reconcile: row.can_reconcile,
+    }))
 }
 
 pub(crate) fn conflict(error: operations::OperationError) -> laravel::Result<Redirect> {

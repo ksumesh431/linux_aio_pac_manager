@@ -1,5 +1,5 @@
 import { Form, Head, Link, router } from '@inertiajs/react';
-import { type ReactNode, useEffect, useRef } from 'react';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
 
 import ManagerLayout from '../../layouts/ManagerLayout';
 import type { OperationDetail } from '../../types/operation';
@@ -12,9 +12,9 @@ function stateLabel(state: string) {
     return state.replaceAll('_', ' ');
 }
 
-function statusText(operation: OperationDetail) {
+function statusText(operation: OperationDetail, state: string, phase: string | null) {
     const kind = operation.kind;
-    switch (operation.state) {
+    switch (state) {
         case 'queued_plan':
         case 'planning':
             return kind === 'remove'
@@ -29,18 +29,26 @@ function statusText(operation: OperationDetail) {
         case 'queued_apply':
         case 'applying':
             if (kind === 'remove') {
-                return operation.review?.removal?.provider === 'native'
-                    ? 'Waiting for authorization and removing with the system package manager…'
-                    : 'Removing…';
+                if (operation.review?.removal?.provider === 'native') {
+                    return phase === 'remove'
+                        ? 'Removing with the system package manager…'
+                        : 'Waiting for authorization…';
+                }
+                return 'Removing…';
             }
             if (kind === 'check') {
                 return 'Checking installed files…';
             }
-            return operation.deb?.mode === 'native' ||
+            if (
+                operation.deb?.mode === 'native' ||
                 operation.dnf?.mode === 'native' ||
                 operation.pacman?.mode === 'native'
-                ? 'Waiting for authorization and installing with the system package manager…'
-                : 'Installing…';
+            ) {
+                return phase === 'install'
+                    ? 'Installing with the system package manager…'
+                    : 'Waiting for authorization…';
+            }
+            return 'Installing…';
         case 'verifying':
             return kind === 'remove' ? 'Verifying removal…' : 'Verifying installation…';
         case 'publishing':
@@ -56,39 +64,75 @@ function statusText(operation: OperationDetail) {
                   ? 'Removed'
                   : kind === 'check'
                     ? 'Check complete'
-                    : stateLabel(operation.state);
+                    : stateLabel(state);
         case 'failed':
             return 'Failed';
         case 'cancelled':
             return 'Cancelled';
         default:
-            return stateLabel(operation.state);
+            return stateLabel(state);
     }
 }
 
+const activeStates = [
+    'queued_plan',
+    'planning',
+    'queued_apply',
+    'applying',
+    'verifying',
+    'publishing',
+    'queued_reconcile',
+    'reconciling',
+];
+
 function ActivityShow({ operation }: Props) {
     const { review } = operation;
-    const finished = ['succeeded', 'failed', 'cancelled'].includes(operation.state);
+    const [liveState, setLiveState] = useState(operation.state);
+    const [livePhase, setLivePhase] = useState<string | null>(operation.phase);
+    const finished = ['succeeded', 'failed', 'cancelled'].includes(liveState);
+    const waiting = activeStates.includes(liveState);
     const removal = review?.kind === 'remove';
     const missingEntry = review?.removal?.mode === 'missing_entry';
     const keepRef = useRef<HTMLButtonElement | null>(null);
-    const terminal = [
-        'succeeded',
-        'failed',
-        'cancelled',
-        'needs_repair',
-        'awaiting_review',
-        'awaiting_choice',
-    ].includes(operation.state);
     useEffect(() => {
-        if (terminal) return;
-        const timer = window.setInterval(() => {
+        setLiveState(operation.state);
+        setLivePhase(operation.phase);
+    }, [operation.state, operation.phase]);
+    useEffect(() => {
+        if (!activeStates.includes(operation.state)) return;
+        let cancelled = false;
+        let timer: number | undefined;
+        const tick = async () => {
+            if (cancelled) return;
             if (document.visibilityState === 'visible') {
-                router.reload({ only: ['operation'] });
+                try {
+                    const response = await fetch(`/activity/${operation.operationKey}/status`, {
+                        headers: { Accept: 'application/json' },
+                        cache: 'no-store',
+                    });
+                    if (response.ok) {
+                        const status = (await response.json()) as { state: string; phase: string | null };
+                        if (!cancelled) {
+                            setLiveState(status.state);
+                            setLivePhase(status.phase ?? null);
+                            if (!activeStates.includes(status.state)) {
+                                router.reload({ only: ['operation'] });
+                                return;
+                            }
+                        }
+                    }
+                } catch {
+                    // A transient status read failure is retried on the next tick.
+                }
             }
-        }, 400);
-        return () => window.clearInterval(timer);
-    }, [terminal, operation.operationKey]);
+            if (!cancelled) timer = window.setTimeout(tick, 750);
+        };
+        timer = window.setTimeout(tick, 300);
+        return () => {
+            cancelled = true;
+            if (timer !== undefined) window.clearTimeout(timer);
+        };
+    }, [operation.operationKey, operation.state]);
     useEffect(() => {
         if (operation.kind === 'install' && operation.state === 'succeeded') {
             document.title = `Installed · ${operation.label}`;
@@ -188,8 +232,8 @@ function ActivityShow({ operation }: Props) {
                 <header className="mt-5 mb-8">
                     <h1 className="text-2xl font-semibold tracking-tight">{operation.label}</h1>
                     <p role="status" className="mt-2 text-sm text-[#706f6c] dark:text-[#a1a09a]">
-                        {operation.kind} · {statusText(operation)}
-                        {!terminal && (
+                        {operation.kind} · {statusText(operation, liveState, livePhase)}
+                        {waiting && (
                             <span
                                 aria-hidden="true"
                                 className="ml-2 inline-block h-3 w-3 animate-spin rounded-full border-2 border-[#1b1b18]/20 border-t-[#1b1b18] align-middle dark:border-white/20 dark:border-t-white"
