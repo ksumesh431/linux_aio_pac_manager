@@ -76,6 +76,10 @@ can read the user's files and use the session like native apps. Rootless image s
 by the downloaded base plus each installed guest layer; remove unused guest copies from the
 Installed screen to reclaim them.
 
+## Installing local packages
+
+Local package files open a single preparing page, plan automatically, and show one review with one **Install** button. Clicking it starts the approved transaction immediately (for matching native packages the normal system authorization dialog appears), the same page updates live through planning/installing/verification, and shows the installed state with **Open** when done; no separate Activity visit or second confirmation click is required. Native `.deb`/`.rpm`/`pacman` installs avoid duplicate copies and full payload rescans, and large-file intake is single-flight with abandoned staging cleaned on startup.
+
 ## Upgrade, restore and rollback
 
 This is the first installable release (`0.1.0`), so there is no earlier published package to
