@@ -333,3 +333,41 @@ async fn a_stale_confirmation_is_rejected(app: Application) -> laravel::Result<(
     assert!(matches!(second, Err(OperationError::Conflict(_))));
     Ok(())
 }
+
+#[laravel::test]
+async fn a_pending_check_plan_is_superseded_by_removal(_app: Application) -> laravel::Result<()> {
+    let installation = generate_key();
+    let key = installation.clone();
+    let check = Operation::factory()
+        .state(move |operation, _| {
+            operation
+                .kind("check".to_owned())
+                .state("awaiting_review".to_owned())
+                .installation_key(Some(key.clone()))
+        })
+        .create()
+        .await?;
+    assert!(
+        operations::supersede_pending_plan(&installation, "remove")
+            .await?
+            .is_none()
+    );
+    assert_eq!(find(&check.public_key).await.state, operations::STATE_CANCELLED);
+
+    let installation = generate_key();
+    let key = installation.clone();
+    let remove = Operation::factory()
+        .state(move |operation, _| {
+            operation
+                .kind("remove".to_owned())
+                .state("awaiting_review".to_owned())
+                .installation_key(Some(key.clone()))
+        })
+        .create()
+        .await?;
+    let existing = operations::supersede_pending_plan(&installation, "remove")
+        .await?
+        .expect("the same-kind pending plan is reused");
+    assert_eq!(existing.public_key, remove.public_key);
+    Ok(())
+}

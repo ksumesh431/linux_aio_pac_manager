@@ -40,7 +40,9 @@ pub async fn store(Valid(input): Valid<RemovalPlanInput>) -> laravel::Result<Red
     } else if installation.state != "needs_repair" || installation.problem_code.as_deref() != Some("missing_entry") {
         return Ok(Redirect::back().with("status", "The missing copy has not been verified."));
     }
-    if let Some(existing) = operations::unresolved_for_installation(&installation.public_key).await? {
+    if let Some(existing) =
+        operations::supersede_pending_plan(&installation.public_key, operations::KIND_REMOVE).await?
+    {
         return Ok(Redirect::to(format!("/activity/{}", existing.public_key)));
     }
 

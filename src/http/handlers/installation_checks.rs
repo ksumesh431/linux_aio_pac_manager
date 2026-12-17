@@ -31,7 +31,8 @@ pub async fn store(Params(key): Params<OperationKey>, Valid(input): Valid<CheckI
     if installation.revision != input.revision {
         return Ok(Redirect::back().with("status", "The installation changed; reload it."));
     }
-    if let Some(existing) = operations::unresolved_for_installation(&installation.public_key).await? {
+    if let Some(existing) = operations::supersede_pending_plan(&installation.public_key, operations::KIND_CHECK).await?
+    {
         return Ok(Redirect::to(format!("/activity/{}", existing.public_key)));
     }
 

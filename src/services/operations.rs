@@ -2164,6 +2164,28 @@ pub async fn unresolved_for_installation(installation_key: &str) -> Result<Optio
         .await?)
 }
 
+/// Cancel an unapplied pending plan for this installation so a new action can
+/// replace it; an operation already applying or uncertain is returned instead.
+pub async fn supersede_pending_plan(
+    installation_key: &str,
+    desired_kind: &str,
+) -> Result<Option<Operation>, OperationError> {
+    let Some(existing) = unresolved_for_installation(installation_key).await? else {
+        return Ok(None);
+    };
+    if existing.kind == desired_kind {
+        return Ok(Some(existing));
+    }
+    if matches!(
+        existing.state.as_str(),
+        STATE_QUEUED_PLAN | STATE_PLANNING | STATE_AWAITING_CHOICE | STATE_AWAITING_REVIEW
+    ) {
+        let _ = cancel(&existing.public_key, existing.revision, None).await;
+        return Ok(None);
+    }
+    Ok(Some(existing))
+}
+
 pub async fn visible_counts() -> Result<(u64, u64), OperationError> {
     let active = Operation::query()
         .filter(
