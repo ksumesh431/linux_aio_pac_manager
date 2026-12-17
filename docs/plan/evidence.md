@@ -1503,3 +1503,19 @@ Frozen artifacts: `~/.cache/aio-s23/73dd1d8/` (`.deb` 14,487,604 B `57b1c7b2…`
 **Verification.** `cargo test --locked` **227 passed, 0 failed, 70 ignored**; clippy (default and `--features flatpak`), `cargo fmt --all --check`, `npm run types:check`, `npm run check` and `npm run build` pass. Added HTTP regression coverage that a pending Check is superseded by removal and that selecting the same file after removal starts a fresh operation.
 
 **Artifacts.** `~/.cache/aio-s23/f7874c7/`: `.deb` `539dabc5…`; Fedora RPM `e8bde806…`; Arch `6cf70cf3…`; stripped binary 55,836,016 B `a783ced8…`; `sha256sum -c SHA256SUMS` passes; local rehearsal signatures verified. The final `.deb` was installed over the host package; `/usr/share/doc/aio-pac-manager/build-info.json` reports revision `f7874c76…` and stripped SHA-256 `a783ced8…`. S23 remains **blocked / release NO-GO**.
+
+### S23-18 · VS Code tarball install button and Electron entrypoint selection — candidate `6a2e215`
+
+2026-12-17 · source `6a2e215` · S23/D40 · status **fix built, packaged and real-UI verified; release remains NO-GO pending full reruns, owner pilot and go/no-go**.
+
+**Owner report.** Selecting the official VS Code Linux tarball (`code-stable-x64-1797317908.tar.gz`) opened the Preview page without an Install button.
+
+**Root cause.** The archive inspector rejected any entry carrying setuid/setgid/sticky mode bits (`unsafe_mode`); the official VS Code tarball contains `chrome-sandbox` mode `4755`, so `provider_available` became false and Preview showed no installer action. Even after bypassing that check, the archive's executable ELF list included `chrome-sandbox`, `chrome_crashpad_handler` and several executable-bit `.so` libraries, which would have produced a multi-choice prompt instead of selecting `code`.
+
+**Changes.** Archive inspection now ignores special mode bits safely: extracted modes are still normalized to `0700`/`0500`/`0600` and never preserve setuid/setgid/sticky (regression test asserts extraction yields non-special modes). Entrypoint selection excludes shared libraries (`.so`, `.so.*`) and Chromium/Electron helper executables (`chrome-sandbox`, `chrome_crashpad_handler`), so a wrapped Electron tarball with one real application binary selects it automatically. Fallback display names strip archive extensions (`.tar.gz`, `.tgz`, `.tar.xz`, `.txz`, `.tar.zst`, `.tar.bz2`, `.tar`). Security test expectations were updated for the intentional special-bit normalization; traversal, links, duplicates, collisions, fifo, truncation and expansion limits still reject before extraction.
+
+**Real UI verification.** With the installed `6a2e215` build in an isolated root, selecting `/home/kp/Downloads/code-stable-x64-1797317908.tar.gz` (347.5 MiB, 4034 entries) reached Preview in **13.8 s** showing **Portable archive · Ready to review**, **tar.gzip archive with 4034 entries is ready to install.**, and the **Install…** button. The single review plan took **10.2 s** and showed `Entry | code` with no choice prompt. Install completed in **22.8 s**; the payload contained `code` mode `0500`, `chrome-sandbox` mode `0500` (special bits stripped), and one desktop export. Clicking **Open** launched the VS Code payload (`payload/code` plus zygote helpers) successfully. Removal succeeded and returned Installed to “Nothing installed yet”.
+
+**Verification.** `cargo test --locked` **229 passed, 0 failed, 70 ignored**; clippy (default and `--features flatpak`), `cargo fmt --all --check`, `npm run types:check`, `npm run check` and `npm run build` pass.
+
+**Artifacts.** `~/.cache/aio-s23/6a2e215/`: `.deb` `bc252d89…`; Fedora RPM `e98d3b85…`; Arch `52b44e66…`; stripped binary 55,844,976 B `2c0efaed…`; `sha256sum -c SHA256SUMS` passes; local rehearsal signatures verified. Final `.deb` installed; build-info reports revision `6a2e2155…` and stripped SHA-256 `2c0efaed…`. S23 remains **blocked / release NO-GO**.
