@@ -1906,6 +1906,39 @@ M1, M3 and M4 ran a binary built inside the Ubuntu 24.04 VM, in logged-in and un
 - **Tools:** mode `accept` of `~/.cache/aio-lab/vm-s27a/payload/hosts.py`, `~/.cache/aio-lab/guests/entry.py`, `~/.cache/aio-lab/vm-s27/keyboard-s27d-accept.py`.
 - **Next:** [S27.b](guides/S27.b.md).
 
+### S27-11 · `v0.1.1` candidate: upgrades work; two older guest defects block the release
+
+**Date:** 2026-12-27 · **Candidate:** `b919f2d` (local, not pushed, not tagged) · **Card:** S27.b, **stopped at step 4** as the guide requires.
+
+**Done.** `main` was pushed at `815ae11`; hosted CI run 80 passed on it. Versions, release text and metainfo are at 0.1.1. Full check on `b919f2d`: 263 passed, 0 failed, 71 ignored; formatting, both clippy runs and the frontend checks pass. Step 1 is **not done**: the GitHub `release` environment has a tag policy but no Required reviewers.
+
+**Packages tested.** The binary was built on Ubuntu 24.04. These are test candidates, not release files.
+
+| File | SHA-256 |
+|---|---|
+| `aio-pac-manager_0.1.1-1_amd64.deb` | `4b6535f188e8eae824090908b9ce80de06f6c6fad5b1c1159bf42f0016c8777d` |
+| `aio-pac-manager-0.1.1-1.fc43.x86_64.rpm` | `4777d15bc71318465e313ccf8e42fa019346cf4a05190f5541856214a903df2c` |
+| `aio-pac-manager-0.1.1-1-x86_64.pkg.tar.zst` | `36ab92ff9993ab015238cc9fd6b97cc0211ae4cad5fdfc8439baa2b178a6e901` |
+
+**Upgrade test.** Published, signature-checked `v0.1.0` packages, then the 0.1.1 package over the same data, in disposable VMs. On all four systems: new backup folder, same apps and history, all listed, database change applied and intact, and a new host package installs, opens and is removed.
+
+| Row | Ubuntu 24.04 | Ubuntu 26.04 | Fedora 43 | Arch |
+|---|---|---|---|---|
+| Stuck host package recovers; duplicate row goes | pass | pass | not possible: `v0.1.0` cannot install one | pass |
+| AppImage and tar open and are removed | pass | pass | pass | pass |
+| Stuck Flathub app recovers, opens, is removed | not run | pass | not run | not run |
+| Guest app kept, opens, is removed | **fail** (Arch package), defect 2 | installed on `v0.1.0` (Fedora package); upgrade not run | **fail** (Ubuntu package), defect 1 | pass (Ubuntu package) |
+
+**Defect 1: no guest app can be installed on Fedora.** `no_compatible_target` / `update_failed`, on `v0.1.0` and `b919f2d`. SELinux denies the installer container access to the mounted app folders. `guest.rs` passes `label=disable` when opening an app, but not in `create_installer_with` or `create_builder`. *Trial, no product change:* a `podman` wrapper that adds the option to `create` made the whole row pass (install on `v0.1.0`, upgrade, open, remove).
+
+**Defect 2: Arch guest packages install only on the development machine.** `runtime_changed`, on `v0.1.0` and `b919f2d`. Planning accepts the public base image (`ensure_runtime_image`), but `apply_pacman_install` compares only with the digest of a locally built test image. The deb and RPM paths use `runtime_image_matches` and work. No fix tried. *From reading the code only:* Alpine and Void have the same comparison, and with Slackware they also need the local test image at planning, so they probably fail for every user too. Earlier passes ran on the development machine, which has those images.
+
+**Test problems, not product defects.** The first runs installed the wrong package file, and one rerun used the old driver; those rows were discarded. Without a desktop session, a portal service on the 24.04 VM delays the first window by about 20 s; a private session bus avoids it.
+
+**Not run:** step 5 (E27, E27.a, E27.d on this build, packaged lifecycle, launch and idle budgets); a clean install as a separate row; the cells marked above; Orca; the administrator password prompt; keyboard use on M2.
+
+**Next exact step.** The owner decides how to handle the two defects. After a fix, build a new candidate and repeat steps 4 and 5 in full, then finish "Tested matrix" in `packaging/README.release.md.in`. Driver: `~/.cache/aio-lab/upgrade/upgrade.py`.
+
 ### Handoff archive · 2026-12-27
 
 **Historical. Not current.** This is the full text of `AGENT_CONTEXT.md` before it was shortened. Only its headings and link paths were adapted to this file. For the current state read [AGENT_CONTEXT.md](../../AGENT_CONTEXT.md).
