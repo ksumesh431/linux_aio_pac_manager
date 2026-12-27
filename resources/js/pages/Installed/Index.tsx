@@ -217,6 +217,7 @@ function Installed({ installations, updateFilter, updateCount }: Props) {
                         <Link
                             href="/installed"
                             preserveScroll
+                            preserveState
                             aria-current={updateFilter === 'all' ? 'page' : undefined}
                             className={`rounded-md px-3 py-1.5 text-xs font-medium ${
                                 updateFilter === 'all'
@@ -229,6 +230,7 @@ function Installed({ installations, updateFilter, updateCount }: Props) {
                         <Link
                             href="/installed?updates=available"
                             preserveScroll
+                            preserveState
                             aria-current={updateFilter === 'available' ? 'page' : undefined}
                             className={`rounded-md px-3 py-1.5 text-xs font-medium ${
                                 updateFilter === 'available'
