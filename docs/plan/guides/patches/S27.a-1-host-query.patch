@@ -1,0 +1,368 @@
+diff --git a/src/services/installations.rs b/src/services/installations.rs
+index dcd22ca..e406285 100644
+--- a/src/services/installations.rs
++++ b/src/services/installations.rs
+@@ -8576,9 +8576,7 @@ async fn plan_native_check(installation: &Installation) -> Result<CheckPlan, Pla
+             Ok(Some(observed))
+                 if observed.version == *version
+                     && observed.arch == *arch
+-                    && executable
+-                        .first()
+-                        .is_some_and(|path| std::path::Path::new(path).exists()) =>
++                    && executable.first().is_some_and(|path| host::host_path(path).exists()) =>
+             {
+                 ("exact", None, Vec::new())
+             }
+diff --git a/src/services/launch.rs b/src/services/launch.rs
+index 9e2e2c9..19f0d25 100644
+--- a/src/services/launch.rs
++++ b/src/services/launch.rs
+@@ -155,7 +155,7 @@ fn launch_with_arguments(
+             }
+             other => LaunchError::new("lock_failed", other.to_string()),
+         })?;
+-        let mut command = Command::new(program);
++        let mut command = Command::new(crate::services::packages::host::host_path(program));
+         command
+             .args(&executable[1..])
+             .args(arguments)
+@@ -436,7 +436,7 @@ fn verify_native_record(
+             ));
+         }
+     }
+-    if executable.is_empty() || !Path::new(&executable[0]).exists() {
++    if executable.is_empty() || !host::host_path(&executable[0]).exists() {
+         return Err(LaunchError::new("missing_entry", "the recorded executable is missing"));
+     }
+     Ok(disk_receipt)
+diff --git a/src/services/packages/host.rs b/src/services/packages/host.rs
+index a087e90..38b4904 100644
+--- a/src/services/packages/host.rs
++++ b/src/services/packages/host.rs
+@@ -5,7 +5,7 @@
+ 
+ use std::fs::OpenOptions;
+ use std::os::unix::fs::OpenOptionsExt;
+-use std::path::Path;
++use std::path::{Path, PathBuf};
+ use std::process::Stdio;
+ use std::time::Duration;
+ 
+@@ -158,15 +158,23 @@ pub fn parse_os_release(content: &str) -> Option<HostManager> {
+ }
+ 
+ #[must_use]
++/// Where a host path really is. Debug builds can redirect it to a test folder.
++pub fn host_path(path: &str) -> PathBuf {
++    #[cfg(debug_assertions)]
++    if let Some(root) = std::env::var_os("AIO_HOST_ROOT") {
++        return PathBuf::from(root).join(path.trim_start_matches('/'));
++    }
++    PathBuf::from(path)
++}
++
+ pub fn detect() -> Option<HostManager> {
+-    let content = std::fs::read_to_string("/etc/os-release").ok()?;
++    let content = std::fs::read_to_string(host_path("/etc/os-release")).ok()?;
+     let manager = parse_os_release(&content)?;
++    let present = |path: &str| host_path(path).is_file();
+     let available = match manager {
+-        HostManager::Apt { .. } => {
+-            Path::new("/usr/bin/apt-get").is_file() && Path::new("/usr/bin/dpkg-query").is_file()
+-        }
+-        HostManager::Dnf5 { .. } => Path::new("/usr/bin/dnf5").is_file() && Path::new("/usr/bin/rpm").is_file(),
+-        HostManager::Pacman => Path::new("/usr/bin/pacman").is_file(),
++        HostManager::Apt { .. } => present("/usr/bin/apt-get") && present("/usr/bin/dpkg-query"),
++        HostManager::Dnf5 { .. } => present("/usr/bin/dnf5") && present("/usr/bin/rpm"),
++        HostManager::Pacman => present("/usr/bin/pacman"),
+     };
+     available.then_some(manager)
+ }
+@@ -182,7 +190,7 @@ fn output_tail(stdout: &[u8], stderr: &[u8]) -> String {
+ }
+ 
+ fn command(program: &str, args: &[String]) -> Command {
+-    let mut command = Command::new(program);
++    let mut command = Command::new(host_path(program));
+     command
+         .args(args)
+         .env("LC_ALL", "C")
+@@ -326,6 +334,18 @@ async fn run_privileged(
+     authorized_marker: Option<&Path>,
+     log_path: Option<&Path>,
+ ) -> Result<(), NativeError> {
++    // Tests run the fake tool directly, so they never ask for a password.
++    #[cfg(debug_assertions)]
++    if std::env::var_os("AIO_HOST_ROOT").is_some() {
++        if let Some(marker) = authorized_marker {
++            let _ = std::fs::write(marker, b"");
++        }
++        let (code, stdout, stderr) = run_to_files(program, args, timeout, log_path).await?;
++        if code == 0 {
++            return Ok(());
++        }
++        return Err(NativeError::new("host_install_failed", output_tail(&stdout, &stderr)));
++    }
+     let mut envs = vec![
+         "LC_ALL=C".to_owned(),
+         "LANG=C".to_owned(),
+@@ -467,131 +487,90 @@ fn parse_rpm_query(line: &str) -> Option<(String, String)> {
+     Some((full, arch.to_owned()))
+ }
+ 
+-pub async fn query(manager: &HostManager, package: &str) -> Result<Option<NativePackage>, NativeError> {
+-    let (program, args) = match manager {
++fn query_command(manager: &HostManager, package: &str) -> (&'static str, Vec<String>) {
++    let (program, args): (&'static str, &[&str]) = match manager {
+         HostManager::Apt { .. } => (
+             "/usr/bin/dpkg-query",
+-            vec![
+-                "-W".to_owned(),
+-                "-f=${Status}\\t${Version}\\t${Architecture}\\n".to_owned(),
+-                package.to_owned(),
+-            ],
++            &["-W", "-f=${Status}\t${Version}\t${Architecture}\n"],
+         ),
+         HostManager::Dnf5 { .. } => (
+             "/usr/bin/rpm",
+-            vec![
+-                "-q".to_owned(),
+-                "--qf".to_owned(),
+-                "%{EPOCHNUM}\\t%{VERSION}-%{RELEASE}\\t%{ARCH}\\n".to_owned(),
+-                package.to_owned(),
+-            ],
++            &["-q", "--qf", "%{EPOCHNUM}\t%{VERSION}-%{RELEASE}\t%{ARCH}\n"],
+         ),
+-        HostManager::Pacman => ("/usr/bin/pacman", vec!["-Q".to_owned(), package.to_owned()]),
++        HostManager::Pacman => ("/usr/bin/pacman", &["-Qi"]),
+     };
+-    let (code, stdout, _) = run(program, &args, Duration::from_secs(20)).await?;
++    let args = args.iter().copied().chain([package]).map(str::to_owned).collect();
++    (program, args)
++}
++
++/// Read one package query. `Ok(None)` means the tool said the package is not installed.
++/// Any other failure is an error, so an unreadable database never looks like a removed app.
++fn parse_query(
++    manager: &HostManager,
++    code: i32,
++    stdout: &[u8],
++    stderr: &[u8],
++) -> Result<Option<NativePackage>, NativeError> {
++    let stdout = String::from_utf8_lossy(stdout);
+     if code != 0 {
+-        return Ok(None);
++        let absent = match manager {
++            HostManager::Apt { .. } => code == 1,
++            HostManager::Dnf5 { .. } => stdout.contains("is not installed"),
++            HostManager::Pacman => String::from_utf8_lossy(stderr).contains("was not found"),
++        };
++        if absent {
++            return Ok(None);
++        }
++        return Err(NativeError::new(
++            "host_query_failed",
++            "the host package database could not be read",
++        ));
+     }
+-    let text = String::from_utf8_lossy(&stdout);
+-    let line = text.lines().find(|line| !line.trim().is_empty()).unwrap_or_default();
+-    match manager {
++    let line = stdout.lines().find(|line| !line.trim().is_empty()).unwrap_or_default();
++    Ok(match manager {
+         HostManager::Apt { .. } => {
+             let mut parts = line.split('\t');
+             let status = parts.next().unwrap_or_default();
+             let version = parts.next().unwrap_or_default().trim().to_owned();
+             let arch = parts.next().unwrap_or_default().trim().to_owned();
+-            if !status.contains("install ok installed") || version.is_empty() {
+-                return Ok(None);
+-            }
+-            Ok(Some(NativePackage { version, arch }))
+-        }
+-        HostManager::Dnf5 { .. } => {
+-            let Some((version, arch)) = parse_rpm_query(line) else {
+-                return Ok(None);
+-            };
+-            Ok(Some(NativePackage { version, arch }))
++            (status.contains("install ok installed") && !version.is_empty()).then_some(NativePackage { version, arch })
+         }
++        HostManager::Dnf5 { .. } => parse_rpm_query(line).map(|(version, arch)| NativePackage { version, arch }),
+         HostManager::Pacman => {
+-            let mut parts = line.split_whitespace();
+-            let name = parts.next().unwrap_or_default();
+-            let version = parts.next().unwrap_or_default().trim().to_owned();
+-            if name != package || version.is_empty() {
+-                return Ok(None);
+-            }
+-            Ok(Some(NativePackage {
+-                version,
+-                arch: manager.arch().to_owned(),
+-            }))
++            let field = |name: &str| {
++                stdout.lines().find_map(|line| {
++                    let (key, value) = line.split_once(':')?;
++                    (key.trim() == name).then(|| value.trim().to_owned())
++                })
++            };
++            field("Version")
++                .zip(field("Architecture"))
++                .map(|(version, arch)| NativePackage { version, arch })
+         }
+-    }
++    })
++}
++
++pub async fn query(manager: &HostManager, package: &str) -> Result<Option<NativePackage>, NativeError> {
++    let (program, args) = query_command(manager, package);
++    let (code, stdout, stderr) = run(program, &args, Duration::from_secs(20)).await?;
++    parse_query(manager, code, &stdout, &stderr)
+ }
+ 
+ pub fn query_sync(manager: &HostManager, package: &str) -> Result<Option<NativePackage>, NativeError> {
+-    let (program, args) = match manager {
+-        HostManager::Apt { .. } => (
+-            "/usr/bin/dpkg-query",
+-            vec![
+-                "-W".to_owned(),
+-                "-f=${Status}\t${Version}\t${Architecture}\n".to_owned(),
+-                package.to_owned(),
+-            ],
+-        ),
+-        HostManager::Dnf5 { .. } => (
+-            "/usr/bin/rpm",
+-            vec![
+-                "-q".to_owned(),
+-                "--qf".to_owned(),
+-                "%{EPOCHNUM}\t%{VERSION}-%{RELEASE}\t%{ARCH}\n".to_owned(),
+-                package.to_owned(),
+-            ],
+-        ),
+-        HostManager::Pacman => ("/usr/bin/pacman", vec!["-Q".to_owned(), package.to_owned()]),
+-    };
+-    let output = std::process::Command::new(program)
++    let (program, args) = query_command(manager, package);
++    let output = std::process::Command::new(host_path(program))
+         .args(&args)
+         .env("LC_ALL", "C")
+         .env("LANG", "C")
+         .stdin(Stdio::null())
+-        .stdout(Stdio::piped())
+-        .stderr(Stdio::null())
+         .output()
+         .map_err(|error| NativeError::new("host_unavailable", error.to_string()))?;
+-    if !output.status.success() {
+-        return Ok(None);
+-    }
+-    let stdout = output.stdout;
+-    let text = String::from_utf8_lossy(&stdout);
+-    let line = text.lines().find(|line| !line.trim().is_empty()).unwrap_or_default();
+-    match manager {
+-        HostManager::Apt { .. } => {
+-            let mut parts = line.split('\t');
+-            let status = parts.next().unwrap_or_default();
+-            let version = parts.next().unwrap_or_default().trim().to_owned();
+-            let arch = parts.next().unwrap_or_default().trim().to_owned();
+-            if !status.contains("install ok installed") || version.is_empty() {
+-                return Ok(None);
+-            }
+-            Ok(Some(NativePackage { version, arch }))
+-        }
+-        HostManager::Dnf5 { .. } => {
+-            let Some((version, arch)) = parse_rpm_query(line) else {
+-                return Ok(None);
+-            };
+-            Ok(Some(NativePackage { version, arch }))
+-        }
+-        HostManager::Pacman => {
+-            let mut parts = line.split_whitespace();
+-            let name = parts.next().unwrap_or_default();
+-            let version = parts.next().unwrap_or_default().trim().to_owned();
+-            if name != package || version.is_empty() {
+-                return Ok(None);
+-            }
+-            Ok(Some(NativePackage {
+-                version,
+-                arch: manager.arch().to_owned(),
+-            }))
+-        }
+-    }
++    parse_query(
++        manager,
++        output.status.code().unwrap_or(-1),
++        &output.stdout,
++        &output.stderr,
++    )
+ }
+ 
+ /// Resolve the primary installed desktop entry and command after a native install.
+@@ -630,7 +609,7 @@ pub async fn discover_entry(manager: &HostManager, package: &str) -> Result<Nati
+     for path in &files {
+         if path.ends_with(".desktop")
+             && path.contains("/applications/")
+-            && let Ok(text) = std::fs::read_to_string(path)
++            && let Ok(text) = std::fs::read_to_string(host_path(path))
+             && let Some(parsed) = crate::services::packages::desktop::parse(path, &text)
+         {
+             desktops.push(parsed);
+@@ -662,7 +641,7 @@ pub async fn discover_entry(manager: &HostManager, package: &str) -> Result<Nati
+     }
+     for path in &files {
+         if (path.starts_with("/usr/bin/") || path.starts_with("/usr/games/"))
+-            && std::fs::metadata(path).is_ok_and(|metadata| {
++            && std::fs::metadata(host_path(path)).is_ok_and(|metadata| {
+                 use std::os::unix::fs::PermissionsExt;
+                 metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
+             })
+@@ -832,7 +811,7 @@ pub async fn resolve(
+         }
+         Some(installed) => {
+             plan.warnings.push(format!(
+-                "This replaces the host package {package} {version} with the local version {}.",
++                "This replaces {package} {} on this computer with {version} from your file.",
+                 installed.version
+             ));
+         }
+@@ -1005,6 +984,42 @@ fn rpm_query_normalizes_missing_epochs() {
+         assert_eq!(parse_rpm_query("0\t\tx86_64"), None);
+     }
+ 
++    #[test]
++    fn package_queries_tell_missing_from_unreadable() {
++        let apt = HostManager::Apt {
++            codename: "noble".to_owned(),
++        };
++        let dnf = HostManager::Dnf5 {
++            release: "43".to_owned(),
++        };
++        let package = |version: &str, arch: &str| {
++            Some(NativePackage {
++                version: version.to_owned(),
++                arch: arch.to_owned(),
++            })
++        };
++        assert_eq!(
++            parse_query(&apt, 0, b"install ok installed\t2:1.0-1\tall\n", b"").unwrap(),
++            package("2:1.0-1", "all")
++        );
++        assert_eq!(parse_query(&apt, 1, b"", b"no packages found").unwrap(), None);
++        assert_eq!(parse_query(&apt, 2, b"", b"").unwrap_err().code, "host_query_failed");
++        assert_eq!(
++            parse_query(&dnf, 1, b"package desk-clock is not installed\n", b"").unwrap(),
++            None
++        );
++        assert_eq!(parse_query(&dnf, 1, b"", b"").unwrap_err().code, "host_query_failed");
++        let info = b"Name            : desk-clock\nVersion         : 1:1.0-1\nArchitecture    : any\n";
++        assert_eq!(
++            parse_query(&HostManager::Pacman, 0, info, b"").unwrap(),
++            package("1:1.0-1", "any")
++        );
++        assert_eq!(
++            parse_query(&HostManager::Pacman, 1, b"", b"error: package 'x' was not found").unwrap(),
++            None
++        );
++    }
++
+     #[test]
+     fn apt_simulation_detects_already_installed() {
+         let output =

@@ -6,7 +6,14 @@ This is a full-stack Laravel for Rust application with an Inertia + React + Type
 
 - Read [AGENT_CONTEXT.md](AGENT_CONTEXT.md) first, then [project_requirements.md](project_requirements.md) and the active card in the [delivery plan](docs/plan/README.md). Use that card's section links to limit context.
 - Work on **one card at a time**. Before advancing, record its required checks, real desktop results where applicable, and evidence in [the ledger](docs/plan/evidence.md). A failed, missing or simulated-only required result blocks advancement.
-- Update `AGENT_CONTEXT.md` as decisions, scope, progress, checks or blockers change and before each handoff, including unfinished work. Keep it short; put durable design changes in the relevant plan section and append their rationale to the decision record. Distinguish proposed, implemented and verified behavior.
+- Update `AGENT_CONTEXT.md` as decisions, scope, progress, checks or blockers change and before each handoff, including unfinished work. Keep it under 12 KB: current state, next action, active decisions and commands. Move finished detail to the ledger in the same session; put durable design changes in the relevant plan section and append their rationale to the decision record. Distinguish proposed, implemented and verified behavior.
+- **When a decision changes how apps are installed, stored, launched, updated or removed,** search the plan for every later card, contract and scenario that relies on the old behavior. Fix each one or mark it **Revise before use**, and list them in the decision. See [change control](docs/plan/14-delivery.md#change-control).
+- **No dead ends.** Every installed app must always have a working next step, whatever changed it. Test each format you touch by updating, changing and removing it outside the manager. See [the rule](docs/plan/04-operations.md#every-state-has-a-way-out).
+- **Phase 2 accessibility gate:** keyboard-only use and visible focus for every changed screen. Record Orca and anything else not run as **not tested**, never as passed.
+- Keep test tools, fixtures and VM files under `${AIO_LAB_ROOT:-$HOME/.cache/aio-lab}`, never `/tmp`. Add new ones to `tests/e2e/setup-lab.sh` once S27 has created it.
+- **Follow the card's [implementation guide](docs/plan/guides/README.md) step by step.** Stop at the first result that differs from **Expected**. A card without a ready guide is not for low-effort work; write its guide first.
+- Never edit or replace a file in `resources/guest-profiles/` that a release used. Add a new profile and keep the old one, or installed guest apps can no longer be opened.
+- After S27.c, keep each provider's install, update, check and remove code in its own file under `src/services/installations/`.
 
 ## Project Layout
 

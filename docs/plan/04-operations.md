@@ -97,7 +97,7 @@ The diagram shows the main paths. The following transition table is normative, i
 | `reconciling` | `succeeded`, `failed`, `needs_repair` | Prove the result, prove no effect, or keep it unresolved. Only complete missing, provably owned projections of a previously confirmed change. Any different destructive action requires a new reviewed plan. |
 | `failed`, `cancelled`, `succeeded` | none | A new retry is a new request linked to its predecessor, never a reset of history. |
 
-**Phase 2 deltas apply on their owning cards:** [S27–S28](work/06-updates.md#s27) add `update_check` / `update` and [update recovery](16-updates.md#interruption-and-recovery); S32 adds `advisory_sync` as a metadata refresh. Only [S33's journaled policy](16-updates.md#automatic-updates) permits automatic authorization for a narrowly eligible `update`; all install/remove confirmations retain their original rules. [CLI review handoff](18-cli.md#execution-and-locks) preserves an untouched unconfirmed plan between invocations, without replaying confirmed effects.
+**Phase 2 deltas apply on their owning cards:** [S27](work/06-updates.md#s27) adds `update_check`, [S28.a](work/06-updates.md#s28a) adds `update` and [update recovery](16-updates.md#interruption-and-recovery); S32 adds `advisory_sync` as a metadata refresh. Only [S33's journaled policy](16-updates.md#automatic-updates) permits automatic authorization for a narrowly eligible `update`; all install/remove confirmations retain their original rules. [CLI review handoff](18-cli.md#execution-and-locks) preserves an untouched unconfirmed plan between invocations, without replaying confirmed effects.
 
 ## Scheduling and contention
 
@@ -150,7 +150,25 @@ S06 adds **Check again** on an already installed row. It submits a new `check` o
 - Exact match and intact projections: update observation time and health, then succeed with no provider change.
 - Exact payload and matching receipt, but a provably missing manager-owned launcher or export: offer a scoped **Repair entry** review. On confirmation recheck the problem, regenerate only the missing file, refuse overwrite, verify its digest and publish the new observation. Never reinstall the package.
 - Verified absence: mark the installation `needs_repair` with the absence reason. Allow a new `missing_entry` removal plan, comparing revision and proving absence again at commit. Remove only verified manager metadata. Retain user-created files.
+- **S27.a, not implemented:** the same user Flatpak ref and origin, or the same host package, at a different commit or version is `updated`, not drift. Record it under the [outside-update contract](16-updates.md#updates-made-outside-the-manager). Verified absence of the ref or package gets the same `missing_entry` cleanup as a missing portable copy.
 - Different or unknown state: show drift/unavailable reason and record it. No ownership transfer. The user can resolve the external problem and repeat observation. A changed export cannot be classified as missing.
+
+### Every state has a way out
+
+**[D45](02-architecture.md#decision-record) · S27.a and S27.d, not implemented.** After any Check, the row offers at least one next step that works from that exact state. A button that is refused every time does not count.
+
+| What Check finds | Next step that must work |
+|---|---|
+| Same Flatpak ref and origin, or same host package, at another version | Open and Remove, under the [outside-update contract](16-updates.md#updates-made-outside-the-manager). |
+| Files, Flatpak ref, host package or guest image gone | Record-only cleanup. It removes the manager's record and leftovers and calls no package manager. |
+| Same name but another origin, package manager or architecture | Record-only cleanup. The app itself stays installed. |
+| Portable files changed or added | Remove, after a review that lists the changed and added files and needs its own acknowledgement. Added files are kept and their folder is shown. Opening it again is [Q17](01-requirements.md#decision-checkpoints). |
+| Only the menu entry was edited | Open and Remove. The edited entry is never overwritten or deleted without its own confirmation. |
+| Guest image present, but its package or entry differs | Remove the exact image and container this installation owns, by ID and labels. |
+| Stored receipt damaged | Record-only cleanup that moves the files to `user-data/<key>/kept-files` and names that folder. |
+| Installed host package has no app to open | Listed with the reason; Remove. |
+| An install or removal was interrupted | The operation's own check ends it as installed or removed. An install that did nothing frees its slot. |
+| Flatpak, Podman or the package manager cannot be read | Check again, naming the missing tool. Nothing is treated as gone and nothing is cleaned up. |
 
 ## Cancellation and retry
 

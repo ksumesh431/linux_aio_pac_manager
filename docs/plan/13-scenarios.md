@@ -15,6 +15,7 @@ Run this for each format when introduced, substituting that provider's independe
 5. **Use.** Close the manager. Start from the desktop menu. Confirm the correct GUI/version/backend and interact with the window. Use file dialog or documented portal path to read a fixture, save a document and exit. Reopen manager, Open the app, and Show in folder. Confirm the same copy and origin, then close the fixture app.
 6. **Remove.** Cancel one removal and verify ability to launch. Then remove via button or drag target. Confirm this copy's provider absence with an independent query, absence of owned exports/live directory, removed history and preserved original, user data, other app and host database. Reopen and verify it stays removed. Retry the old removal request: no additional effect.
 7. **Negative run.** Reset and try a damaged file, wrong architecture, missing prerequisite and externally changed post-install artifact. Assert specific safe failure, no substitute, no accidental deletion and actionable recovery. Pair with [X03](#x03) for interruption points.
+8. **Changed outside the manager.** On fresh installs, update, downgrade, change and remove the app with its own tools or by hand. Portable: let the app write into its own folder, replace its main file, edit its menu entry and delete the folder. Guest: remove the container, then the image. After each change use the real buttons and the menu entry. The state and reason are right, and a next step from [the rule](04-operations.md#every-state-has-a-way-out) works. Nothing the manager does not own is touched.
 
 For S25/S26 record the [Q11-approved system inventory](15-snap.md#scope-gate) separately. Preview and cancel still leave it untouched. After confirmation compare each daemon change against the approved set. Prove data retention by restoring the verified snapshot in the lab. All unrelated system objects and distro package databases must match their baselines.
 
@@ -180,17 +181,70 @@ Use F11 in the applicable native environment. Run each adapter's supported signe
 
 **Availability · R28.** Use F11 and an unchanged S23 receipt. Install signed portable A `1.9.0`, place signed `1.10.0` in a complete newer generation, and include a higher unrelated or other-format namesake, beta, wrong architecture and changed signer. Check one row then the displayed rows: only the matching stream may report B; no package artifact download, code execution, timer, launch or provider mutation. Validate source refresh coalescing and exact key/revision binding. Verify same-origin equal digest reports current; compare an older-only generation, same version/new bytes, missing legacy binding and unknown version. Reject a forged candidate request, stale row, disabled source/retarget and browser preview. Disconnect/restart: show timestamped stale or unknown, never false current. Roll back the catalog sync in a lab and compare receipts and exported files byte-for-byte.
 
+## E27.a
+
+**Host packages and Flatpaks changed outside the manager · R35.** Install a user Flatpak and a host package through the manager; keep an unmanaged app, a system Flatpak and another branch as sentinels. Record the `v0.1.0` behavior first.
+
+1. Update both with their own tools. Open and Remove must work. Check shows the change as made outside the manager, records one new receipt generation and keeps the installation key and install date. Repeat Check: no further change.
+2. Move each app to an older version outside the manager: the same result, never worded as an update.
+3. Change the version again between removal review and confirmation: the operation fails with `changed`, the app stays, and a new removal works.
+4. Uninstall both outside the manager. Check reports them missing, and record-only cleanup removes the rows without calling a package manager. Reinstall before confirming: cleanup must refuse, and Check brings the app back.
+5. Point the Flatpak ref at another origin, and try another branch and a system copy. None is accepted; the reason is visible and record-only cleanup leaves the app installed.
+6. Make the provider unreadable: the row keeps its last state and is never called missing.
+7. Start from a real `v0.1.0` data folder with a stuck `needs_repair` row and two rows for one host package. The stuck row recovers through Check, checking or installing the package leaves one active row, and the host database is unchanged.
+8. Install a newer local file over a managed host package on APT and pacman: one active row at the new version, and the warning names both versions correctly. Install an Arch `any` package.
+9. Stop the process between the receipt file and the SQL row: the next Check finishes once.
+10. Stop an install before the host change and a removal before and after it. The operation's check ends each as installed or removed, and the package can be installed again.
+11. Install a host package that has no app to open. It is listed with the reason and can be removed.
+
+## E27.d
+
+**AppImage, archive and guest apps · R35.** Run step 8 of the [common provider journey](#common-provider-journey) for AppImage, tar and the Ubuntu, Fedora and Arch guests.
+
+1. Change one original file, add one and delete one. Check gives the reason. The removal review lists changed and added files and needs its checkbox. After removal the added file is in `user-data/<key>/kept-files` and the menu entry is gone.
+2. Change another file between review and confirmation: the removal fails with `changed`.
+3. Edit only the menu entry. Open, Check and Remove work, and the edited entry is kept.
+4. Use a real tar app that writes into its own folder, and apply the owner's Q17 answer when there is one.
+5. Delete a guest image, then make Podman unavailable. Only the first is reported as missing. Restore the image: Check returns the app to installed.
+6. Remove a guest app whose recorded profile is not in this release.
+7. Stop a portable and a guest removal at each stage. The operation's check ends each as installed or removed.
+8. Damage a stored receipt. Check reports it, and removing the record keeps the app's files.
+
+## E27.b
+
+**Release `v0.1.1` · R24/R35.** On the exact candidate, upgrade the published `v0.1.0` package on each supported host with real installed apps, a stuck row and a duplicate pair. Verify the backup, 0 lost apps, recovery through Check, and clean install. Run one install → open → remove per officially supported format, E27, E27.a, E27.d and the launch/idle budgets. Confirm **Required reviewers** stopped the signing job until approval. Download the published files and verify every hash and signature. The notes state the update-check limits and every cell not re-run.
+
+## E27.c
+
+**Split by provider · R22.** Before the change, save the full test list with results, both clippy runs and the stripped binary size. After it, the same tests pass with the same names and counts, no test changed except import paths, and there is no new migration, route, message or error code. Compare binary size and launch time. Run the packaged lifecycle once. `git log --follow` or `git blame -C` still finds the history of a moved function.
+
 ## E28
+
+Split into [E28.a](#e28a) and [E28.b](#e28b).
+
+## E28.a
+
+**Shared update operation · R28/R29.** With a test-only provider, plan, review, confirm and complete one update. Verify the same installation key, one new receipt generation, one operation and one effect after a double confirm. Reject a stale revision, wrong digest, expired plan and any real provider with `provider_not_wired`. While `updating`, launch, check, remove and a second update are refused with a reason. Stop before and after each recovery-table step, lose the provider result, and change the installed copy between review and commit; after two restarts only the old state, the new state or `needs_repair` is allowed, with no second provider call. Old receipts still load. The shipped UI shows no Update action.
+
+## E28.b
 
 **Portable manual update · R28/R29.** Run [common update journey](#common-update-journey) for signed AppImage and tar and for a provable local replacement. Verify `1.9.0 → 1.10.0`, executable inventory/hash, older valid receipt, stable menu key and digest-derived slot change. Try a signed `tar` payload that is actually Slackware, mismatched slot bytes, unverifiable dropped AppImage identity, an unsigned stand-in for signed B, changed local file, extra document in old payload, modified export and low disk. Then race an install of the next digest, the same update twice, removal, and fast-path launch. Force process stop around reservation, each publication rename/export, SQL pointer and retirement; prove both old/new slot protection and only authorized owned cleanup. No uninstall/reinstall or user data reset.
 
 ## E29
 
-**Flatpak manual update · R28/R29.** With real signed F03/F11, advance the exact app ref to a forward commit with the same display version. Query user/system ref+commit, branch, origin, permissions, shared runtime and exported entry independently. Keep an unrelated user ref, system same-ref, beta branch, remote and shared runtime unchanged. Try an unsigned or stale head, replay/unknown ancestry, changed resolved commit, unexpected related update/removal or existing shared runtime change; require block/review with no unrelated effect. Use a competing native client and a stopped commit; record proved attribution or `needs_repair` without a second call. Check live running app, new permission review and stripped build/unbound bundle reasons. Complete common update journey.
+**Flatpak manual update · R28/R29.** With real signed F03/F11, advance the exact app ref to a forward commit with the same display version. Query user/system ref+commit, branch, origin, permissions, shared runtime and exported entry independently. Keep an unrelated user ref, system same-ref, beta branch, remote and shared runtime unchanged. Try an unsigned or stale head, replay/unknown ancestry, changed resolved commit, unexpected related update/removal or existing shared runtime change; require block/review with no unrelated effect. Use a competing native client and a stopped commit; record proved attribution or `needs_repair` without a second call. Check live running app, new permission review and stripped build/unbound bundle reasons. Repeat with a real Flathub app and with a ref that was first updated outside the manager and recorded by Check. Complete common update journey.
+
+## E29.a
+
+**Host packages · R28/R29/R35.** On disposable Debian-family, Fedora and Arch hosts, install a host package through the manager. It shows **Managed by your system**, and a check starts no network or authorized host command. Select a newer local file: the review lists the whole transaction, and after authorization the same installation key has the new version, one new receipt generation, one row and a working launcher. Try an equal, older, wrong-name and wrong-architecture file. Try a file whose transaction removes, downgrades or replaces another package, and an Arch file that needs newer repository packages: each is blocked before authorization. Refuse the password, hold the package manager's lock, lose the result, kill the manager during the transaction and update the package outside between review and apply. Compare the full host package list before and after; only reviewed packages differ. A Flatpak and a guest copy with the same name stay unchanged.
+
+## E29.b
+
+**Release `v0.2.0` · R24/R28/R29/R35.** Run the E27.b release checks for this candidate, upgrading from both `v0.1.0` and `v0.1.1`, including an unfinished operation. For each officially supported format run install → open → update or show the documented reason → remove. Keep Flatpak, portable, host and guest copies of one app installed together, update one, and prove the others are unchanged. The published support table matches what was observed.
 
 ## E30
 
-**Debian guest update · R28/R29.** Complete common update journey with a signed APT candidate and selected local `.deb` on a non-DEB host. Native comparison must order `1:1.0-1 > 9.0-9`, `1.0~rc1-1 < 1.0-1`; independently use `dpkg-query`, package-owned executable, image ID/labels and dependencies. Add a permitted private dependency in the new image; reject removal/base change/unsatisfied dependency. Interrupt a real image commit and then publication, proving retained home and cleanup of only proved old/new resources. Same-name host and other-profile guests are unchanged.
+**Debian guest update · R28/R29.** Complete common update journey with a signed APT candidate and selected local `.deb` on a non-DEB host. Native comparison must order `1:1.0-1 > 9.0-9`, `1.0~rc1-1 < 1.0-1`; independently use `dpkg-query`, package-owned executable, image ID/labels and dependencies. Add a permitted private dependency in the new image; reject removal/base change/unsatisfied dependency. Interrupt a real image commit and then publication, proving retained home and cleanup of only proved old/new resources. Same-name host and other-profile guests are unchanged. [S30](work/06-updates.md#s30) step 1 revises this case for persistent containers and the mounted host home before it is run.
 
 ## E30.a
 
@@ -206,13 +260,19 @@ Use F11 in the applicable native environment. Run each adapter's supported signe
 
 ## E30.d
 
+**Deferred with S30.d; outside the Phase 2 scope.**
+
 **Alpine update · R28/R29.** Advance native `-r9` to `-r10` or another independently ordered pair in the same musl branch. Verify signed index/control/data pins, native `apk` database, entry and GTK/Qt version. Use a valid local apk and Android ZIP, a changed key/index, incompatible dependencies and different branch; rejected variants leave old image and host alone. Complete common update journey on a glibc host.
 
 ## E30.e
 
+**Deferred with S30.e; outside the Phase 2 scope.**
+
 **Void update · R28/R29.** Advance `_9` to `_10` in the same glibc ABI. Independently verify repodata hash, native key/`.sig2`, `xbps-query` output and entry. Plan a checked local `_10` while `_11` exists remotely; require `_10` then and prove `_11` only through a separate eligible pinned plan. Try moved repodata, different valid signer, musl ABI and unexpected dependency change; stop before apply. Complete common update journey.
 
 ## E30.f
+
+**Deferred with S30.f; outside the Phase 2 scope.**
 
 **Slackware update · R28/R29.** Advance `1.2.0-x86_64-9_slack15.0` to `1.2.0-x86_64-10_slack15.0` in the same verified tree/series. Exercise `.tgz` and `.txz` and the separate portable alias, verify native log/entry and a hook present only inside the confirmed guest. Try changed tag/tree/signature, incomparable build number, missing prerequisite, collision and a portable lookalike. No host code or solver. Complete common update journey, compare both portable and foreign-guest sentinels.
 
@@ -230,11 +290,11 @@ Use F11 in the applicable native environment. Run each adapter's supported signe
 
 ## E34
 
-**CLI reads · R32.** Run the actual binary with no `DISPLAY`/desktop service, arbitrary CWD and isolated F13 data. `--help`/`--version` and invalid input do not create app state; reading an uninitialized or unsupported schema yields a stable handled error. Compare search and exact-source pins, installed keys/location, update/advisory findings, recipes, Popular and activity/wait to the same persisted desktop state. Hold GUI writer lock and query; no second process opens a writer. Check deadline and input-needed state of `wait`. Validate JSON/exit (including parse errors), redaction and pagination with an independent parser; no stdout log, network request, socket listener or WebView. Launch an existing entry via its original `--launch <key>` in a native session.
+**CLI reads · R32.** Run the actual binary with no `DISPLAY`/desktop service, arbitrary CWD and isolated F13 data. `--help`/`--version` and invalid input do not create app state; reading an uninitialized or unsupported schema yields a stable handled error. Compare search and exact-source pins, installed keys/location, saved update results, recipes, Popular and activity/wait to the same persisted desktop state. Hold GUI writer lock and query; no second process opens a writer. Check deadline and input-needed state of `wait`. Validate JSON/exit (including parse errors), redaction and pagination with an independent parser; no stdout log, network request, socket listener or WebView. Launch an existing entry via its original `--launch <key>` in a native session.
 
 ## E34.a
 
-**CLI journal and package lifecycle · R33.** `init` in a clean isolated root, then upgrade a real old DB with verified backup. Inspect mixed valid/invalid paths without any effect to the originals, then plan from local file, offer and recipe surfaces. Across separate invocations get a choice/review, assert its provider and exact stamp, choose if needed and confirm. Duplicate same request/stamp causes one provider effect; changed intent for same key, edited plan, wrong acknowledgement, expired/staged-different input fail. For one real portable and one nonportable copy, independently inspect receipts and native state, launch, check and review/remove while preserving data. Test SIGINT on a safe stage, competing CLI/GUI writers, interrupted effect with later CLI/GUI reconciliation and invalid commands that cannot fall into GUI/preview routes. Keep logs/JSON, process/lock records and before/after inventory.
+**CLI journal and package lifecycle · R33.** `init` in a clean isolated root, then upgrade a real old DB with verified backup. Inspect mixed valid/invalid paths without any effect to the originals, then plan from local file, offer and recipe surfaces. Across separate invocations get a choice/review, assert its provider and exact stamp, choose if needed and confirm. Duplicate same request/stamp causes one provider effect; changed intent for same key, edited plan, wrong acknowledgement, expired/staged-different input fail. For one real portable and one nonportable copy, independently inspect receipts and native state, launch, check and review/remove while preserving data. Test SIGINT on a safe stage, competing CLI/GUI writers, interrupted effect with later CLI/GUI reconciliation and invalid commands that cannot fall into GUI/preview routes. Keep logs/JSON, process/lock records and before/after inventory. Run the E35 cases with a CLI writer holding the lock.
 
 ## E34.b
 
@@ -242,11 +302,11 @@ Use F11 in the applicable native environment. Run each adapter's supported signe
 
 ## E35
 
-**File-manager Open With · R34.** Install the real candidate on M1–M4. In Nautilus/Dolphin select the installed handler for each supported type in the [registration table](19-open-with.md#registration-on-linux) (including generic archives via the chooser). Run cold then warm. Assert one window/writer, exactly one accepted preview per input, correct byte-based classification, preserved review/edits in warm cases and no network, app launch, source or package mutation. Record actual MIME/portal/session, menu entry `Exec`, preview and startup cost. Try valid+invalid/missing/duplicate batch, spaces/Unicode/percent, relative/URI/symlink/device, expired grant, over-limit/low disk, unavailable provider, second cold launch, CLI-owned lock, wrong-peer relay, lost acknowledgement and focus denial. An independently accepted batch holds the real descriptor across portal path expiry. Verify safe errors, original hashes and no accidental extra process/preview. Upgrade/remove handler, compare unrelated MIME/defaults and exercise old private launch entry. If Snap is already shipped, test same-batch `.snap` + `.assert` both orders and an orphan assertion without mutation.
+**File-manager Open With · R34.** Install the real candidate on M1–M4. In Nautilus/Dolphin select the installed handler for each supported type in the [registration table](19-open-with.md#registration-on-linux) (including generic archives via the chooser). Run cold then warm. Assert one window/writer, exactly one accepted preview per input, correct byte-based classification, preserved review/edits in warm cases and no network, app launch, source or package mutation. Record actual MIME/portal/session, menu entry `Exec`, preview and startup cost. Try valid+invalid/missing/duplicate batch, spaces/Unicode/percent, relative/URI/symlink/device, expired grant, over-limit/low disk, unavailable provider, second cold launch, CLI-owned lock, wrong-peer relay, lost acknowledgement and focus denial. The CLI-owned lock case runs at S34.a, when a CLI writer first exists. An independently accepted batch holds the real descriptor across portal path expiry. Verify safe errors, original hashes and no accidental extra process/preview. Upgrade/remove handler, compare unrelated MIME/defaults and exercise old private launch entry. If Snap is already shipped, test same-batch `.snap` + `.assert` both orders and an orphan assertion without mutation.
 
 ## E36
 
-**Phase 2 candidate · R28–R34 and previous release scope.** Run E22 packaging/upgrade and affected E23 journeys on the frozen signed Phase 2 artifact in a clean user and in N−1 historical state, with all affected E27–E35 variants and X01–X08. Include same-name Flatpak/portable/guest update isolation, all advertised manual and automatic streams, no opt-in migration, real advisory publisher/coverage, a headless script that plans/inspects/confirms and reopens GUI, real Open With registrations and prior-provider/feature-off regression. Demonstrate DB and locator restore/roll-forward after an update and report unmatched external state without overwriting it. Check actual desktop/provider cells and same-session S23 resource deltas. If Snap shipped, repeat its affected release checks, provider-managed status and no-daemon regression. Release only with recorded hash, build/version provenance, owners, exact supported compatibility table and go/no-go.
+**Phase 2 candidate · R28–R35 and previous release scope.** Run E22 packaging/upgrade and affected E23 journeys on the frozen signed Phase 2 artifact in a clean user and in N−1 historical state, with all affected E27–E35 variants except the deferred E30.d–E30.f, and X01–X08. Include same-name Flatpak/portable/guest update isolation, all advertised manual and automatic streams, no opt-in migration, real advisory publisher/coverage, a headless script that plans/inspects/confirms and reopens GUI, real Open With registrations and prior-provider/feature-off regression. Demonstrate DB and locator restore/roll-forward after an update and report unmatched external state without overwriting it. Check actual desktop/provider cells and same-session S23 resource deltas. If Snap shipped, repeat its affected release checks, provider-managed status and no-daemon regression. Release only with recorded hash, build/version provenance, owners, exact supported compatibility table and go/no-go.
 
 ## X01
 
@@ -270,7 +330,8 @@ Use F11 in the applicable native environment. Run each adapter's supported signe
 | Directory rename / export / SQL publication | No partially launchable app. Publish missing owned projection only with matching provider and receipt. |
 | Removal withdrawal / provider removal / cleanup | Restore unchanged entry if effect never took place, finish exact proven cleanup, or preserve both sides for repair. |
 | Source mutation / generation swap | Old complete generation or verified new one, never partial; check external remote and source revision. |
-| S28–S33 update reservation, private candidate/native effect, each publication step and cleanup | Follow [update recovery](16-updates.md#interruption-and-recovery). At most one committed receipt generation, exact stable key/home, proved old or new or held-for-repair state. No silent automatic or CLI replay. |
+| S27.a receipt refresh after an outside update | Old or new receipt, never a mix the app cannot explain. The next Check finishes it once, without calling the package manager. |
+| S28.a–S33 update reservation, private candidate/native effect, each publication step and cleanup | Follow [update recovery](16-updates.md#interruption-and-recovery). At most one committed receipt generation, exact stable key/home, proved old or new or held-for-repair state. No silent automatic or CLI replay. |
 | S34.a/S35 review handoff, owned file handles and activation receipt | Recover complete staged bytes with untouched review or ask to reselect. A held/lost descriptor or relay acknowledgement cannot start provider apply or create a second writer. |
 | Out of space, busy database, second UI or worker panic | No corrupt success, lost acknowledgement of uncertain work or unrelated mutation. Recover on next launch. |
 
@@ -288,7 +349,7 @@ Use F11 in the applicable native environment. Run each adapter's supported signe
 
 ## X07
 
-**Accessibility.** Without a pointer, open picker, review/cancel, install, launch, remove, change sources, search and recover an error as those features land. Check visible focus, safe destructive focus, Escape, keyboard return, Orca announcements, contrast, font scaling, high-contrast and reduced-motion preferences, IME and RTL text, minimum window and 200% zoom. Compare empty/error/loading/long-label screenshots. Ensure every drag action has an equivalent control.
+**Accessibility.** Without a pointer, open picker, review/cancel, install, launch, remove, change sources, search and recover an error as those features land. Check visible focus, safe destructive focus, Escape, keyboard return, Orca announcements, contrast, font scaling, high-contrast and reduced-motion preferences, IME and RTL text, minimum window and 200% zoom. Compare empty/error/loading/long-label screenshots. Ensure every drag action has an equivalent control. For S27–S36 the [reduced Phase 2 gate](12-testing.md#gate-applicability) applies.
 
 ## X08
 

@@ -1,6 +1,6 @@
 # AIO PAC Manager · implementation plan
 
-**Status: proposed design based on [project_requirements.md](../../project_requirements.md), with the [Phase 2 additions](#phase-2) planned on 2026-12-15.** This is a build sequence and acceptance contract. Check [AGENT_CONTEXT.md](../../AGENT_CONTEXT.md) for what actually exists and [evidence.md](evidence.md) for what passed.
+**Status: proposed design based on [project_requirements.md](../../project_requirements.md), with the [Phase 2 additions](#phase-2) planned on 2026-12-15 and reordered on 2026-12-27.** This is a build sequence and acceptance contract. Check [AGENT_CONTEXT.md](../../AGENT_CONTEXT.md) for what actually exists and [evidence.md](evidence.md) for what passed.
 
 The product is a lightweight, per-user Linux application. Drop a package on **Applications** or find it by name, see what will be installed and where, then launch or remove it from the same library. A Fedora, Ubuntu or Arch program can run on another distribution without mixing those distributions' package databases. Opening a catalog or inspecting a file never installs it.
 
@@ -36,6 +36,7 @@ awk -v id=E00 '/^## / {show=($2==id)} show' docs/plan/13-scenarios.md
 | How does only the intended installed copy update? | [16 · availability, manual replacement, provider rules and opt-in automation](16-updates.md) |
 | Where do CVEs, EOL, deprecation and known-bad notices come from? | [17 · advisory provenance, exact matching and update policy](17-advisories.md) |
 | How do users automate from a terminal? | [18 · CLI commands, shared lifecycle, JSON and exit codes](18-cli.md) |
+| How exactly is the next card built, step by step? | [Implementation guides](guides/README.md) |
 | What happens when a package is opened from a file manager? | [19 · Open With registration, native activation and errors](19-open-with.md) |
 
 ## Delivery order
@@ -84,28 +85,37 @@ Read S00–S23 in table order. Lettered cards have their own gates and preserve 
 
 At S23 handoff record one next track in the ledger and root context. Proposed default: if Q11 is open or Snap is deferred, start **S27** after verified S23 and keep S24–S26 dormant. If the owner schedules Snap first, do **S24 → S25 → S26**, then **S27**; S24 retains Q11 and its feasibility gate. An active blocked card stays active until fixed or the owner explicitly changes the plan and records the blocker and disposition. Keep only one track active. If Snap ships before Phase 2, preserve its proved system scope and report its update status as provider-managed; if Snap ships later, rerun relevant Phase 2 compatibility checks before shipping it.
 
-Phase 2 cards use [R28–R34](01-requirements.md#phase-2-traceability). The same `awk` commands above work for a lettered card such as `S30.e` / `E30.e`.
+**Owner decisions 2026-12-27 ([D41–D46](02-architecture.md#decision-record)):** follow the table below from top to bottom; card numbers are no longer in numeric order. S27 is closed first, then apps updated outside the manager are fixed and released as `v0.1.1`. `installations.rs` is split before new update code is added. Flatpak is the first real updater, then portable, then host packages, released as `v0.2.0`. Open With and the basic CLI come before guest updates, advisories and automatic updates. The Alpine, Void and Slackware update cards (S30.d–S30.f) are deferred until after S36 and are outside the Phase 2 release scope.
+
+Phase 2 cards use [R28–R35](01-requirements.md#phase-2-traceability). The same `awk` commands above work for a lettered card such as `S30.e` / `E30.e`.
 
 | Card | Demonstrable result | Acceptance |
 |---|---|---|
 | [S27](work/06-updates.md#s27) | Read-only update availability on exact installed copies | [E27](13-scenarios.md#e27) |
-| [S28](work/06-updates.md#s28) | Reviewed AppImage and tar updates with stable identity and recovery | [E28](13-scenarios.md#e28) |
+| [S27.a](work/06-updates.md#s27a) | Host packages and Flatpaks changed outside the manager always have a working next step | [E27.a](13-scenarios.md#e27a) |
+| [S27.d](work/06-updates.md#s27d) | The same for AppImage, archive and guest apps, and for damaged records | [E27.d](13-scenarios.md#e27d) |
+| [S27.b](work/06-updates.md#s27b) | Maintenance release `v0.1.1` | [E27.b](13-scenarios.md#e27b) |
+| [S27.c](work/06-updates.md#s27c) | `installations.rs` split by provider with no behavior change | [E27.c](13-scenarios.md#e27c) |
+| [S28.a](work/06-updates.md#s28a) | Shared update operation, review and recovery, with no provider enabled | [E28.a](13-scenarios.md#e28a) |
 | [S29](work/06-updates.md#s29) | Exact user Flatpak ref/commit update with unrelated copies preserved | [E29](13-scenarios.md#e29) |
-| [S30](work/06-updates.md#s30) | Private guest image replacement and Debian updates | [E30](13-scenarios.md#e30) |
+| [S28.b](work/06-updates.md#s28b) | Reviewed AppImage and tar updates with stable identity and recovery | [E28.b](13-scenarios.md#e28b) |
+| [S29.a](work/06-updates.md#s29a) | Host packages shown as system-managed; a newer local file updates the same entry | [E29.a](13-scenarios.md#e29a) |
+| [S29.b](work/06-updates.md#s29b) | Release `v0.2.0` with Flatpak, portable and host package updates | [E29.b](13-scenarios.md#e29b) |
+| [S35](work/07-terminal-intake.md#s35) | File-manager Open With into the shared package preview | [E35](13-scenarios.md#e35) |
+| [S34](work/07-terminal-intake.md#s34) | Headless read-only CLI and versioned machine output | [E34](13-scenarios.md#e34) |
+| [S34.a](work/07-terminal-intake.md#s34a) | CLI plans, confirmation, package lifecycle and recovery | [E34.a](13-scenarios.md#e34a) |
+| [S30](work/06-updates.md#s30) | Guest update design revised for persistent containers, then Debian updates | [E30](13-scenarios.md#e30) |
 | [S30.a](work/06-updates.md#s30a) | Ubuntu APT updates isolated from Debian | [E30.a](13-scenarios.md#e30a) |
 | [S30.b](work/06-updates.md#s30b) | Fedora DNF5/RPM updates for the pinned NEVRA | [E30.b](13-scenarios.md#e30b) |
 | [S30.c](work/06-updates.md#s30c) | Coherent signed Arch/pacman binary updates | [E30.c](13-scenarios.md#e30c) |
-| [S30.d](work/06-updates.md#s30d) | Alpine `apk` updates in a matching musl profile | [E30.d](13-scenarios.md#e30d) |
-| [S30.e](work/06-updates.md#s30e) | Void XBPS updates with exact native revision and signed artifacts | [E30.e](13-scenarios.md#e30e) |
-| [S30.f](work/06-updates.md#s30f) | Slackware pkgtools updates with exact release/tree/build tuple | [E30.f](13-scenarios.md#e30f) |
 | [S31](work/06-updates.md#s31) | Reviewed AUR updates with fresh graph and split-output proof | [E31](13-scenarios.md#e31) |
 | [S32](work/06-updates.md#s32) | Attributable CVE, EOL, deprecation and known-bad metadata | [E32](13-scenarios.md#e32) |
 | [S33](work/06-updates.md#s33) | Saved, opt-in automatic policy for each eligible installed copy | [E33](13-scenarios.md#e33) |
-| [S34](work/07-terminal-intake.md#s34) | Headless read-only CLI and versioned machine output | [E34](13-scenarios.md#e34) |
-| [S34.a](work/07-terminal-intake.md#s34a) | CLI plans, confirmation, package lifecycle and recovery | [E34.a](13-scenarios.md#e34a) |
 | [S34.b](work/07-terminal-intake.md#s34b) | CLI source/update/advisory parity and one-shot maintenance | [E34.b](13-scenarios.md#e34b) |
-| [S35](work/07-terminal-intake.md#s35) | File-manager Open With into the shared package preview | [E35](13-scenarios.md#e35) |
 | [S36](work/07-terminal-intake.md#s36) | Signed Phase 2 candidate, compatibility matrix and upgrade proof | [E36](13-scenarios.md#e36) |
+| [S30.d](work/06-updates.md#s30d) | **Deferred, outside Phase 2 scope:** Alpine `apk` updates in a matching musl profile | [E30.d](13-scenarios.md#e30d) |
+| [S30.e](work/06-updates.md#s30e) | **Deferred, outside Phase 2 scope:** Void XBPS updates with exact native revision and signed artifacts | [E30.e](13-scenarios.md#e30e) |
+| [S30.f](work/06-updates.md#s30f) | **Deferred, outside Phase 2 scope:** Slackware pkgtools updates with exact release/tree/build tuple | [E30.f](13-scenarios.md#e30f) |
 | [S18](work/04-completion.md#s18) | **Deferred final card:** fresh, signed, editable one-click popular repositories | [E18](13-scenarios.md#e18) |
 
 ## Coding-agent prompt
@@ -114,7 +124,9 @@ Copy this with the active ID. The same prompt works after a session interruption
 
 ```text
 Implement only S__ in docs/plan. Read AGENTS.md, AGENT_CONTEXT.md,
-project_requirements.md, the matching card, its linked sections and E__.
+project_requirements.md, the matching card, its guide in docs/plan/guides,
+its linked sections and E__. If the card has a guide, follow it step by step.
+If the guide table says "Guide needed", stop: write the guide first.
 Check previous gate evidence and actual files before making changes. Use the
 installed version's docs and project skills. State the first unchecked step.
 Keep the existing stack. Follow the exact invariants, names, failure cases and
@@ -132,3 +144,4 @@ checks, and the next single action. Do not implement the following card.
 2. The checked-out source, lockfiles, installed framework documentation and measured provider behavior decide what APIs actually exist. Examples here are data contracts or pseudocode, not paste-ready framework calls.
 3. Preserve the three invariants even in a prototype: a browser cannot manage the machine; a preview cannot install; removal can affect only a verified, manager-owned installation. A failed invariant blocks the card.
 4. New scope gets a requirement ID, a design delta, a work card and observable test evidence. The active card stays small. Use [delivery controls](14-delivery.md#change-control) for conflicts and changes.
+5. A decision that changes how apps are installed, stored, launched, updated or removed is not finished until every later card that relied on the old behavior is fixed or marked **Revise before use**.

@@ -16,6 +16,8 @@
 | Runtime | One explicit launch | Short-lived non-root application container from the installed image, private persistent app home and negotiated display integration. Stop/remove the container after exit. No idle fleet of containers. |
 | AUR builder | One reviewed build graph | Disposable Arch builder, separate from resolver, installer and GUI runtime. Only verified output packages cross into installer. |
 
+**Changed by [D40](02-architecture.md#decision-record).** The **Runtime** row describes the original design. Guest apps now run in one persistent container per app that keeps running after the app closes and mounts the host `$HOME`. [S30](work/06-updates.md#s30) revises the guest update design for this before any guest update is built.
+
 This trades per-app filesystem changes for clean removal and simpler conflict recovery. Quantify base, per-app delta and duplicate dependencies. Prove actual sharing/cleanup before relying on storage estimates. Do not treat a container with broad host integration as a security boundary; [Distrobox documents this trade-off](https://distrobox.it/).
 
 ## Profile bring-up
