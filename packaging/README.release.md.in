@@ -82,9 +82,8 @@ Local package files open a single preparing page, plan automatically, and show o
 
 ## Upgrade, restore and rollback
 
-This is the first installable release (`0.1.0`), so there is no earlier published package to
-downgrade from; the frozen starter database and the `0.1.0` pre-packaging schema fixture are
-exercised by the upgrade rehearsal. Forward migrations are transactional and a verified
+You can install this version over `0.1.0`. Your apps, settings and history stay. This version adds
+one database change; a verified backup is written first. Forward migrations are transactional and a verified
 pre-migration backup is written first. Restoring the latest verified backup requires all
 manager writers stopped, retains a displaced copy of the current database, reconciles
 manager-owned manifests without deleting unmatched copies, and refuses tampered or newer
@@ -100,8 +99,11 @@ schema backups. An incompatible newer database is refused rather than rewritten.
 - The absolute 220 MiB idle aim and fresh-session memory series were measured on an earlier
   S23 corrective candidate and are not a universal guarantee; see the release ledger for the
   per-candidate measurements, deferred guest-adapter 50-cycle soaks, and X05 cells. Snap
-  (S24–S26) and in-app update workflows (S27–S29) are not included in this release.
-- This first release is verified on the documented Linux reference environments and package
+  (S24–S26) and installing app updates from inside the manager (S28–S29) are not included in this
+  release.
+- The update check covers only portable apps that came from a signed index. Flatpak and host
+  packages are updated by your system; press **Check** afterwards to record the new version.
+- This release is verified on the documented Linux reference environments and package
   variants listed in the tested matrix below; it does not claim universal portability to
   untested hosts.
 - Production artifacts are built and signed in CI by GitHub Actions in the protected `release`

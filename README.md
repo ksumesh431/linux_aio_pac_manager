@@ -15,9 +15,9 @@ It is **not** a replacement package manager. Matching-family packages install na
 
 ## Status
 
-**v0.1.0** — the first installable release. The S23 certification work, release notes, known limitations and evidence are recorded in the repository; production packages are built, signed and published by the protected GitHub Actions release workflow.
+**v0.1.1** — apps that another tool updated, changed or removed can be opened, checked and removed again, and local packages install on Fedora 43. The S23 certification work, release notes, known limitations and evidence are recorded in the repository; production packages are built, signed and published by the protected GitHub Actions release workflow.
 
-Not included yet: Snap (S24–S26), in-app update workflows (S27–S29), and the signed Popular directory (S18, deferred after S36). Accessibility/Orca is owner-accepted and not claimed as passed. See [AGENT_CONTEXT.md](AGENT_CONTEXT.md) and the [evidence ledger](docs/plan/evidence.md) for exact verified scope and open cells.
+Not included yet: Snap (S24–S26), installing app updates from inside the manager (S28–S29), and the signed Popular directory (S18, deferred after S36). Accessibility/Orca is owner-accepted and not claimed as passed. See [AGENT_CONTEXT.md](AGENT_CONTEXT.md) and the [evidence ledger](docs/plan/evidence.md) for exact verified scope and open cells.
 
 ## How it's built
 
