@@ -46,6 +46,8 @@ fn copy_tree(source: &std::path::Path, target: &std::path::Path) {
 const RUNTIME: &str = "runtime/org.example.Platform/x86_64/master";
 const GTK_REFERENCE: &str = "app/org.example.GtkClock/x86_64/master";
 const GTK_RUNTIME: &str = "runtime/org.example.GtkPlatform/x86_64/master";
+const PHRASES: &str = "app/org.example.Phrases/x86_64/master";
+const PHRASES_LOCALE: &str = "runtime/org.example.Phrases.Locale/x86_64/master";
 const BETA_REFERENCE: &str = "app/org.example.Clock/x86_64/beta";
 
 fn intent() -> Intent {
@@ -84,6 +86,25 @@ fn flatpak_key_files_are_bounded_and_typed() {
     .unwrap();
     assert_eq!(reference.branch, "beta");
     assert_eq!(reference.gpg_key.as_deref(), Some("ZmFrZQ=="));
+}
+
+#[ignore = "lab fixture: needs the signed Flatpak repository and isolated XDG roots"]
+#[laravel::test]
+async fn removing_an_app_also_removes_its_translations(_app: Application) -> laravel::Result<()> {
+    let _guard = LAB.lock().await;
+    let flatpak_user = |args: &[&str]| run("flatpak", &[&["--user"], args].concat());
+    flatpak_user(&["install", "--noninteractive", "--or-update", "fixture", PHRASES]);
+    flatpak_user(&["install", "--noninteractive", "--or-update", "fixture", REFERENCE]);
+    assert!(flatpak::observe_any(PHRASES_LOCALE).unwrap().is_some());
+
+    flatpak::remove(PHRASES).unwrap();
+
+    assert!(flatpak::observe(PHRASES).unwrap().is_none());
+    assert!(flatpak::observe_any(PHRASES_LOCALE).unwrap().is_none());
+    assert!(flatpak::observe_any(RUNTIME).unwrap().is_some(), "the runtime stays");
+    assert!(flatpak::observe(REFERENCE).unwrap().is_some(), "other apps stay");
+    flatpak::remove(REFERENCE).unwrap();
+    Ok(())
 }
 
 #[ignore = "lab fixture: needs the signed /tmp/aio-s10 user remote and isolated XDG roots"]

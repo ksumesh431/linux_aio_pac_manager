@@ -155,7 +155,7 @@ index 31707f6..39a4f2e 100644
          observed_pin: Some(pin),
 +        required_acknowledgements: Vec::new(),
          effects: vec![
-             "Remove exactly this user Flatpak app ref".to_owned(),
+             "Remove exactly this user Flatpak app and its own extensions, such as translations".to_owned(),
              "Keep the shared runtime, other branches and user data".to_owned(),
 @@ -6648,7 +6580,7 @@ async fn apply_flatpak_remove(paths: &DesktopPaths, plan: &RemovePlan) -> Result
      let crate::services::library::Locator::Flatpak { reference, .. } = &receipt.locator else {

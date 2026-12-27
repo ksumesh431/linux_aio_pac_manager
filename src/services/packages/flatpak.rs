@@ -515,7 +515,21 @@ pub fn running(reference: &str) -> Result<bool, FlatpakError> {
     }))
 }
 
-/// Remove only the exact user app ref; runtimes and other refs are untouched.
+/// Whether removing `app` may also remove `reference`: the app itself, or an
+/// extension that belongs to it, such as `<app id>.Locale` with its translations.
+fn removed_with(app: &FlatpakRef, reference: &str) -> bool {
+    FlatpakRef::parse(reference).is_ok_and(|other| {
+        other == *app
+            || (other.runtime
+                && other.arch == app.arch
+                && other
+                    .name
+                    .strip_prefix(&app.name)
+                    .is_some_and(|rest| rest.starts_with('.')))
+    })
+}
+
+/// Remove the exact user app ref and its own extensions; runtimes and other refs are untouched.
 pub fn remove(reference: &str) -> Result<(), FlatpakError> {
     let wanted = FlatpakRef::parse(reference)?;
     if wanted.runtime {
@@ -538,13 +552,15 @@ pub fn remove(reference: &str) -> Result<(), FlatpakError> {
     transaction
         .add_uninstall(&wanted.format())
         .map_err(|error| FlatpakError::new("transaction_failed", error.to_string()))?;
-    let approved = wanted.format();
+    let approved = wanted.clone();
     let rejected = Rc::new(RefCell::new(false));
     let sink = rejected.clone();
     transaction.connect_ready(move |transaction| {
         let unexpected = transaction.operations().iter().any(|operation| {
             operation.operation_type() != libflatpak::TransactionOperationType::Uninstall
-                || operation.get_ref().as_deref() != Some(approved.as_str())
+                || !operation
+                    .get_ref()
+                    .is_some_and(|reference| removed_with(&approved, &reference))
         });
         if let Ok(mut rejected) = sink.try_borrow_mut() {
             *rejected = unexpected;
@@ -555,7 +571,7 @@ pub fn remove(reference: &str) -> Result<(), FlatpakError> {
     if *rejected.borrow() {
         return Err(FlatpakError::new(
             "unexpected_operation",
-            "the removal transaction included an operation outside the exact app ref",
+            "the removal transaction included something other than this app and its own extensions",
         ));
     }
     outcome.map_err(|error| FlatpakError::new("transaction_failed", error.to_string()))?;
@@ -711,6 +727,23 @@ pub fn parse_flatpakrepo(bytes: &[u8]) -> Result<FlatpakRepoFile, FlatpakError> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn removal_covers_only_the_app_and_its_own_extensions() {
+        let app = FlatpakRef::parse("app/org.example.Clock/x86_64/master").unwrap();
+        for (reference, expected) in [
+            ("app/org.example.Clock/x86_64/master", true),
+            ("runtime/org.example.Clock.Locale/x86_64/master", true),
+            ("runtime/org.example.Clock.Plugin.Moon/x86_64/2", true),
+            ("app/org.example.Clock/x86_64/beta", false),
+            ("app/org.example.Clock.Extra/x86_64/master", false),
+            ("runtime/org.example.ClockTools.Locale/x86_64/master", false),
+            ("runtime/org.example.Clock.Locale/aarch64/master", false),
+            ("runtime/org.example.Platform/x86_64/master", false),
+        ] {
+            assert_eq!(removed_with(&app, reference), expected, "{reference}");
+        }
+    }
 
     #[test]
     fn refs_and_ref_files_are_bounded() {

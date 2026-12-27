@@ -24,6 +24,8 @@ It contains:
 - `org.example.Platform/x86_64/master` runtime with a static launch probe.
 - `org.example.Clock/x86_64/master` and `beta` app branches, a
   `clock.flatpak` bundle and `clock.flatpakref`.
+- `org.example.Phrases/x86_64/master` with its own `org.example.Phrases.Locale`
+  extension, like most Flathub apps.
 - Signed summary and refs; isolated `GNUPGHOME` and a `fixture` user remote.
 - `fixture.flatpakrepo` points at the same repository with the public key.
 

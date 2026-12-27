@@ -6626,7 +6626,7 @@ async fn plan_flatpak_removal(
         exports: Vec::new(),
         observed_pin: Some(pin),
         effects: vec![
-            "Remove exactly this user Flatpak app ref".to_owned(),
+            "Remove exactly this user Flatpak app and its own extensions, such as translations".to_owned(),
             "Keep the shared runtime, other branches and user data".to_owned(),
             "Leave system Flatpak installations untouched".to_owned(),
         ],

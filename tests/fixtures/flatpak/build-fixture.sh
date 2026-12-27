@@ -37,6 +37,23 @@ app() { # branch, version text
     export_ref "$build" "$1"
 }
 
+# An app with its own translations. Flathub apps are built like this.
+phrases() {
+    local build="$dir/build/phrases" locale="$dir/build/phrases-locale"
+    mkdir -p "$build/files/bin" "$build/files/share/runtime/locale" "$locale/files/en"
+    printf '[Application]\nname=org.example.Phrases\nruntime=org.example.Platform/%s/master\nsdk=org.example.Platform/%s/master\ncommand=phrases\n' \
+        "$arch" "$arch" > "$build/metadata"
+    install -m 0755 "$probe" "$build/files/bin/phrases"
+    flatpak build-finish "$build" --command=phrases \
+        --extension=org.example.Phrases.Locale=directory=share/runtime/locale \
+        --extension=org.example.Phrases.Locale=autodelete=true
+    export_ref "$build" master
+    printf '[Runtime]\nname=org.example.Phrases.Locale\n\n[ExtensionOf]\nref=app/org.example.Phrases/%s/master\n' \
+        "$arch" > "$locale/metadata"
+    echo hello > "$locale/files/en/text"
+    export_ref "$locale" master --runtime
+}
+
 if [ "$mode" = "--bump" ]; then
     app master "$(date +%s%N)"
     flatpak build-update-repo --gpg-sign="$(key_id)" --gpg-homedir="$GNUPGHOME" "$dir/repo"
@@ -58,6 +75,7 @@ install -m 0755 "$probe" "$runtime/usr/bin/probe"
 export_ref "$runtime" master --runtime --files=usr
 app master 1
 app beta 1
+phrases
 flatpak build-update-repo --gpg-sign="$(key_id)" --gpg-homedir="$GNUPGHOME" "$dir/repo"
 
 flatpak build-bundle --gpg-keys="$dir/public.gpg" --repo-url="file://$dir/repo" \
