@@ -26,6 +26,10 @@ fn gpg_home() -> String {
     std::env::var("AIO_S10_GNUPGHOME").unwrap_or_else(|_| "/tmp/aio-s10/fixture/gnupg".to_owned())
 }
 
+fn key_id() -> String {
+    std::env::var("AIO_S10_KEY_ID").unwrap_or_else(|_| "DC7109D4F9279F735774EFF96FF5F3F8718C931D".to_owned())
+}
+
 fn run(command: &str, args: &[&str]) {
     let status = std::process::Command::new(command).args(args).status().unwrap();
     assert!(status.success(), "{command} {args:?} failed");
@@ -742,7 +746,7 @@ async fn a_bad_signature_and_a_changed_commit_never_publish_a_managed_copy(_app:
         &[
             "build-sign",
             "--arch=x86_64",
-            "--gpg-sign=DC7109D4F9279F735774EFF96FF5F3F8718C931D",
+            &format!("--gpg-sign={}", key_id()),
             &format!("--gpg-homedir={}", gpg_home()),
             &new_repo.to_string_lossy(),
             "org.example.Clock",
@@ -753,7 +757,7 @@ async fn a_bad_signature_and_a_changed_commit_never_publish_a_managed_copy(_app:
         "flatpak",
         &[
             "build-update-repo",
-            "--gpg-sign=DC7109D4F9279F735774EFF96FF5F3F8718C931D",
+            &format!("--gpg-sign={}", key_id()),
             &format!("--gpg-homedir={}", gpg_home()),
             &new_repo.to_string_lossy(),
         ],
@@ -1222,5 +1226,91 @@ async fn cached_flatpak_offers_remain_visible_when_the_remote_is_offline(_app: A
         offline.offers.iter().any(|offer| offer.reference == REFERENCE),
         "the last cached offers were not retained"
     );
+    Ok(())
+}
+
+async fn confirmed(provider: &AppImageProvider, kind: &str, intent: Intent) -> app::models::Operation {
+    let operation = operations::submit(&generate_key(), kind, "Clock", intent)
+        .await
+        .unwrap();
+    operations::run_until_idle(provider, 8).await.unwrap();
+    let planned = find(&operation.public_key).await;
+    if planned.state != operations::STATE_AWAITING_REVIEW {
+        return planned;
+    }
+    let digest = planned.plan_digest.clone().unwrap();
+    operations::confirm(&planned.public_key, planned.revision, &digest, &[])
+        .await
+        .unwrap();
+    operations::run_until_idle(provider, 8).await.unwrap();
+    find(&operation.public_key).await
+}
+
+fn change(mode: &str, installation: &Installation) -> Intent {
+    Intent {
+        marker: mode.to_owned(),
+        installation_key: Some(installation.public_key.clone()),
+        expected_revision: Some(installation.revision),
+        mode: Some(mode.to_owned()),
+        ..Intent::default()
+    }
+}
+
+#[ignore = "lab fixture: needs tests/fixtures/flatpak/build-fixture.sh"]
+#[laravel::test]
+async fn an_outside_flatpak_update_is_accepted_and_an_outside_removal_is_forgotten(
+    _app: Application,
+) -> laravel::Result<()> {
+    let _guard = LAB.lock().await;
+    let temp = tempdir().unwrap();
+    let provider = AppImageProvider::new(temp.path().join("data"), temp.path().join("applications"));
+    if flatpak::observe(REFERENCE).unwrap().is_some() {
+        flatpak::remove(REFERENCE).unwrap();
+    }
+    let installed = confirmed(&provider, KIND_INSTALL, intent()).await;
+    assert_eq!(
+        installed.state,
+        operations::STATE_SUCCEEDED,
+        "{:?}",
+        installed.error_code
+    );
+    let before = Installation::query().first().await?.unwrap();
+    let old_commit = flatpak::observe(REFERENCE).unwrap().unwrap().commit;
+
+    // Another tool publishes and installs a new commit of the same ref.
+    let repo = fixture_repo();
+    let lab = repo.parent().unwrap().to_str().unwrap();
+    run("tests/fixtures/flatpak/build-fixture.sh", &[lab, "--bump"]);
+    run(
+        "flatpak",
+        &["--user", "update", "--noninteractive", "org.example.Clock"],
+    );
+    let new_commit = flatpak::observe(REFERENCE).unwrap().unwrap().commit;
+    assert_ne!(old_commit, new_commit);
+
+    let checked = confirmed(&provider, KIND_CHECK, change("check", &before)).await;
+    assert_eq!(checked.state, operations::STATE_SUCCEEDED, "{:?}", checked.error_code);
+    let after = Installation::query().first().await?.unwrap();
+    assert_eq!((after.state.as_str(), &after.problem_code), ("installed", &None));
+    assert!(after.locator_json.clone().unwrap().contains(&new_commit));
+    let (_, receipt) = app::services::library::read_receipt_in(&provider.paths.app_dir(&after.public_key)).unwrap();
+    assert_eq!(receipt.generation, 2);
+
+    run(
+        "flatpak",
+        &["--user", "uninstall", "--noninteractive", "org.example.Clock//master"],
+    );
+    confirmed(&provider, KIND_CHECK, change("check", &after)).await;
+    let missing = Installation::query().first().await?.unwrap();
+    assert_eq!(missing.problem_code.as_deref(), Some("missing_ref"));
+    assert_eq!(missing.removal_mode(), Some("forget"));
+    let forgotten = confirmed(&provider, KIND_REMOVE, change("forget", &missing)).await;
+    assert_eq!(
+        forgotten.state,
+        operations::STATE_SUCCEEDED,
+        "{:?}",
+        forgotten.error_code
+    );
+    assert_eq!(Installation::query().first().await?.unwrap().state, "removed");
     Ok(())
 }

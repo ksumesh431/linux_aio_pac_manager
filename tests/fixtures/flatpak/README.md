@@ -4,7 +4,22 @@ These fixtures are disposable and live under `/tmp/aio-s10`. They are never
 committed. Recreate them with a signed OpenPGP key and `flatpak build-init` /
 `build-finish` / `build-export` / `build-sign` / `build-update-repo`.
 
-## Base fixture (`/tmp/aio-s10/fixture`)
+## Base fixture
+
+`tests/fixtures/flatpak/build-fixture.sh DIR` builds this fixture and writes
+`DIR/env.sh`. Add `--bump` to publish a newer commit of the app. To run the lab
+tests that need only this fixture:
+
+```sh
+lab="${AIO_LAB_ROOT:-$HOME/.cache/aio-lab}/flatpak"
+tests/fixtures/flatpak/build-fixture.sh "$lab"
+( . "$lab/env.sh"; cargo test --locked --features flatpak --test flatpak -- --ignored --test-threads=1 )
+```
+
+`a_real_gtk_bundle_opens_one_window_and_one_native_menu_entry` also needs the
+GTK fixture below, which is still built by hand.
+
+It contains:
 
 - `org.example.Platform/x86_64/master` runtime with a static launch probe.
 - `org.example.Clock/x86_64/master` and `beta` app branches, a
