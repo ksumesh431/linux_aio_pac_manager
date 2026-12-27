@@ -117,6 +117,18 @@ fn user_installation() -> Result<libflatpak::Installation, FlatpakError> {
         .map_err(|error| FlatpakError::new("provider_unavailable", error.to_string()))
 }
 
+/// libflatpak lists nothing when it may not read its folders, which would look
+/// like a removed app. A folder that does not exist is fine.
+fn require_readable(folder: &std::path::Path) -> Result<(), FlatpakError> {
+    match std::fs::read_dir(folder) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(FlatpakError::new(
+            "provider_unavailable",
+            format!("the Flatpak folder cannot be read: {error}"),
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// All refs currently installed in the user installation.
 pub fn installed_refs() -> Result<Vec<FlatpakInstallation>, FlatpakError> {
     let installation = user_installation()?;
@@ -163,6 +175,15 @@ pub fn observe_any(reference: &str) -> Result<Option<FlatpakInstallation>, Flatp
 
 pub fn observe(reference: &str) -> Result<Option<FlatpakInstallation>, FlatpakError> {
     let wanted = FlatpakRef::parse(reference)?;
+    if let Some(root) = user_installation()?.path().and_then(|folder| folder.path()) {
+        let mut folder = root.join("app");
+        require_readable(&root)?;
+        require_readable(&folder)?;
+        for part in [&wanted.name, &wanted.arch, &wanted.branch] {
+            folder.push(part);
+            require_readable(&folder)?;
+        }
+    }
     Ok(installed_apps()?
         .into_iter()
         .find(|installed| installed.reference == wanted.format()))

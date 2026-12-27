@@ -90,6 +90,41 @@ fn flatpak_key_files_are_bounded_and_typed() {
 
 #[ignore = "lab fixture: needs the signed Flatpak repository and isolated XDG roots"]
 #[laravel::test]
+async fn unreadable_flatpak_folders_never_look_like_a_removed_app(_app: Application) -> laravel::Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+    let _guard = LAB.lock().await;
+    run(
+        "flatpak",
+        &[
+            "--user",
+            "install",
+            "--noninteractive",
+            "--or-update",
+            "fixture",
+            REFERENCE,
+        ],
+    );
+    let root = std::path::PathBuf::from(std::env::var("XDG_DATA_HOME").unwrap()).join("flatpak");
+    for folder in ["", "app", "app/org.example.Clock"] {
+        let folder = root.join(folder);
+        let before = std::fs::metadata(&folder).unwrap().permissions();
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let found = flatpak::observe(REFERENCE);
+        std::fs::set_permissions(&folder, before).unwrap();
+        assert_eq!(
+            found.err().map(|error| error.code),
+            Some("provider_unavailable"),
+            "{}",
+            folder.display()
+        );
+    }
+    flatpak::remove(REFERENCE).unwrap();
+    assert!(flatpak::observe(REFERENCE).unwrap().is_none());
+    Ok(())
+}
+
+#[ignore = "lab fixture: needs the signed Flatpak repository and isolated XDG roots"]
+#[laravel::test]
 async fn removing_an_app_also_removes_its_translations(_app: Application) -> laravel::Result<()> {
     let _guard = LAB.lock().await;
     let flatpak_user = |args: &[&str]| run("flatpak", &[&["--user"], args].concat());
