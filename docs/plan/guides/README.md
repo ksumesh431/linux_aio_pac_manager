@@ -9,7 +9,7 @@ A **card** says what must be true. A **guide** says exactly how to get there: wh
 | Card | Guide | State |
 |---|---|---|
 | S27 | [S27.md](S27.md) | **Done** ([S27-06](../evidence.md#s27-06--focus-defect-fixed-s27-done)). |
-| S27.a | [S27.a.md](S27.a.md) | Ready. Tested code in four patches. |
+| S27.a | [S27.a.md](S27.a.md) | Applied. Step 5 is blocked, see [S27-07](../evidence.md#s27-07--s27a-applied-real-systems-found-two-older-defects). |
 | S27.d | [S27.d.md](S27.d.md) | Ready, except the Q17 part, which waits for the owner. |
 | S27.b | [S27.b.md](S27.b.md) | Ready. Needs the owner for GitHub and go/no-go. |
 | S27.c | [S27.c.md](S27.c.md) | Ready. Tested script. |

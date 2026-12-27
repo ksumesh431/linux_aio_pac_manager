@@ -1777,6 +1777,46 @@ M1, M3 and M4 ran a binary built inside the Ubuntu 24.04 VM, in logged-in and un
 - **Not tested:** Orca, keyboard use on M2, and hosted CI for `65b6795`, which is not pushed. Hosted CI passed on `0a532cf` (run 79). The launch and list budgets were not remeasured; the last results are in S27-01.
 - **Next:** [S27.a](guides/S27.a.md), from "Before you start".
 
+### S27-07 · S27.a applied; real systems found two older defects
+
+**2026-12-27 · `c5c6728` · S27.a active, blocked on two defects found in step 5.** Steps 1–4 are committed as `feac8fd`, `8957702`, `dc783e2` and `c5c6728`. Every test total matched the guide.
+
+| Step | Result |
+|---|---|
+| 1, 2, 3 | 239, 241 and 253 passed, 0 failed; format and default clippy clean. `native_host`: 12 passed, 1 ignored. Frontend checks pass. `OUTSIDE_CHANGES_PASS`; the four pictures were looked at. |
+| 4 | 13 passed; only the expected GTK test failed. The first run also failed the offline test, because `/tmp` is a separate filesystem and the test moves the repository there. The guide now sets `TMPDIR`. |
+| 6 | Release binary built on Ubuntu 24.04: `AIO_HOST_ROOT` found 0 times. |
+
+**Step 5, release build in the app window.** Small test packages were built for each system and changed with the real `apt-get`, `dnf5` and `pacman`.
+
+| Check | Ubuntu 26.04 | Arch | Fedora 43 |
+|---|---|---|---|
+| Build under test | `c5c6728` | `c5c6728` | `c5c6728` **plus the trial fix below** |
+| Open after an outside update; the record is not written | pass | pass | pass |
+| Check names both versions; same key and install date; repeating it changes nothing | pass | pass | pass |
+| Change after the removal review: `changed`, app stays | pass | pass | pass |
+| Older version from outside | pass | pass | pass |
+| Remove | pass | pass | pass |
+| Uninstalled outside: clear reason, **Remove record…** | pass | pass | pass |
+| Reinstalled before confirming: refused (`present_again`); Check brings it back | pass | pass | pass |
+| Newer local file | one row, new version | one row, new version | plan refused, app unchanged (S29.a) |
+| Architecture-independent package | pass | pass | pass |
+| Package without an app | listed, removable | refused at inspection with a reason | refused at inspection with a reason |
+| Unmanaged package left alone | pass | pass | pass |
+| Signed `v0.1.0` release, stuck row, then the new build | recovered | recovered | not possible: `v0.1.0` cannot install there |
+
+**Flathub on M2** (`org.gnome.Calculator`, isolated folder): Open, Check, older and newer commits, outside removal, refused record removal and recovery pass. **Remove fails**, see defect 2.
+
+**Defect 1 · No native install on Fedora 43.** The planning command `dnf5 … install --store=…` runs without root, and dnf5 5.2.17 answers "requires superuser privileges", so the plan ends in `resolve_failed`. Reproduced on an untouched Fedora VM and with the published `v0.1.0`. **Trial fix, not applied here:** add `--downloadonly` to that command in `resolve` in `src/services/packages/host.rs`. With it, every Fedora row above passed.
+
+**Defect 2 · Flathub apps with a translation package cannot be removed.** `remove` in `src/services/packages/flatpak.rs` accepts only the app's own ref. Flatpak also removes the app's own `.Locale` extension, so removal fails with `unexpected_operation`. It happens right after a normal install, with no outside change. The code is unchanged since `0a532cf`. **Proposed fix, not written or tested:** also accept the uninstall of runtime refs that are extensions of this app (`<app id>.…`), and still refuse everything else. The signed test repository needs an app with a `.Locale` extension.
+
+- **Check while the app is open** fails with `in_use` and the row stays usable. This is the designed behavior.
+- **Limits:** the VM runs used a virtual X display (Xvfb with openbox) and a rule that grants authorization without a password. The password prompt was not tested.
+- **Not run:** the full check, the Flatpak cases of E27.a item 5 beyond the signed-repository tests, stopping the real process during a change (E27.a items 9 and 10 have only the fake-tool tests), keyboard use of the changed pages, and Orca. Nothing is pushed.
+- **Tools:** `~/.cache/aio-lab/vm-s27a` (VM overlays, packages, `hosts.py`) and `~/.cache/aio-lab/flathub` (`flathub.py`, `plain.py`, about 2 GB of runtimes). The overlays depend on `~/.cache/aio-s23/vms`.
+- **Next:** the owner decides where the two fixes go. Then rerun the Fedora and Flathub rows, the keyboard check and the full check.
+
 ### Handoff archive · 2026-12-27
 
 **Historical. Not current.** This is the full text of `AGENT_CONTEXT.md` before it was shortened. Only its headings and link paths were adapted to this file. For the current state read [AGENT_CONTEXT.md](../../AGENT_CONTEXT.md).
