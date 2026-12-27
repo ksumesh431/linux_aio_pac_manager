@@ -1819,26 +1819,37 @@ M1, M3 and M4 ran a binary built inside the Ubuntu 24.04 VM, in logged-in and un
 
 ### S27-08 · Both defects fixed; S27.a done
 
-**2026-12-27 · `f7c8773`, `9471828` · S27.a done.** The owner approved fixing both defects from [S27-07](#s27-07--s27a-applied-real-systems-found-two-older-defects) in this card. Each new test failed with the real error first.
+**2026-12-27 · `f7c8773`, `9471828`, `5deee9c` · S27.a done.** The owner approved fixing both defects from [S27-07](#s27-07--s27a-applied-real-systems-found-two-older-defects) in this card. Each new test failed with the real error first.
 
 | Fix | Change | Test |
 |---|---|---|
 | Fedora install | `--downloadonly` on the `dnf5` planning command in `packages/host.rs` | `a_fedora_package_is_planned_without_root` |
 | Flatpak removal | `packages/flatpak.rs` also accepts removing runtime refs named `<app id>.…` for the same architecture; anything else is still refused. The review now says so. | `removal_covers_only_the_app_and_its_own_extensions`; `removing_an_app_also_removes_its_translations` with a new signed fixture app |
 
+**Third defect, found while running E27.a item 6.** libflatpak returns an empty list when it cannot read its folders, so Check recorded an installed Flatpak as missing. `observe` now reports `provider_unavailable` and the row keeps its state. Fixed in `5deee9c`; test: `unreadable_flatpak_folders_never_look_like_a_removed_app`.
+
+| E27.a item, app window with real package tools | Result |
+|---|---|
+| 5 · Flatpak from another origin, only another branch, only a system copy | none accepted, reason shown, record-only cleanup leaves the app installed. The system copy was a separate folder set with `FLATPAK_SYSTEM_DIR`. |
+| 6 · Package database or Flatpak folder unreadable (Ubuntu, M2) | row keeps its state, never called missing; works again once readable |
+| 7 · Two records of one package made by the real `v0.1.0` (Ubuntu) | Check leaves one active record; the package database is unchanged |
+| 9 · App killed between the receipt file and the SQL row (Ubuntu) | the operation's check finishes it; a second Check changes nothing |
+| 10 · App and `apt-get` killed before an install and before a removal; app killed after a removal (Ubuntu) | end as not installed, installed and removed; the package installs again |
+
 | Check on the fixed code | Result |
 |---|---|
 | Fedora 43, release build: every row of S27-07 | pass; the newer local file is still refused with the app unchanged (S29.a) |
 | Flathub on M2, `org.gnome.Calculator`: every row, including Remove | pass; its `.Locale` is gone and the shared runtime stays |
-| Signed Flatpak repository tests | 14 passed; only the GTK test failed, because its fixture is not built |
+| Signed Flatpak repository tests | 15 passed; only the GTK test failed, because its fixture is not built |
 | Keyboard on Installed, check review, check result, missing app, record review and removed pages | 28 of 28 each on M1, M3 and M4 |
 | Format, both clippy runs, frontend checks and build | pass |
 | `cargo test --locked` | 254 passed, 0 failed, 71 ignored |
-| `cargo test --locked --features flatpak --test flatpak` | 1 passed, 15 ignored (need the lab fixture) |
+| `cargo test --locked --features flatpak --test flatpak` | 1 passed, 16 ignored (need the lab fixture) |
 | Release build, `AIO_HOST_ROOT` | found 0 times |
 
-- **Not rerun:** Ubuntu and Arch. Their rows passed on `c5c6728`; the later changes touch only the DNF5 and Flatpak code.
-- **Not tested:** the administrator password prompt (the VMs grant it automatically), Orca, keyboard use on M2, stopping the real process during a change (E27.a items 9 and 10 have only fake-tool tests), launch and list budgets, and hosted CI, because nothing is pushed.
+- **Builds:** the Fedora, Ubuntu and keyboard runs used `9471828`; the Flatpak rows used the third fix, which touches only Flatpak code.
+- **Not rerun:** the main Ubuntu and Arch rows. They passed on `c5c6728`; the later changes touch only the DNF5 and Flatpak code.
+- **Not tested:** the administrator password prompt (the VMs grant it automatically), Orca, keyboard use on M2, items 9 and 10 on Fedora and Arch, launch and list budgets, and hosted CI, because nothing is pushed.
 - **`v0.1.0` on Fedora 43** cannot install native packages. `v0.1.1` (S27.b) is the first release with the fix.
 - **Plan changes:** removal rules in `04-operations.md` and `07-intake.md`; the S27.d patch context; expected totals of S27.d and S27.c are one higher.
 - **Next:** [S27.d](guides/S27.d.md).

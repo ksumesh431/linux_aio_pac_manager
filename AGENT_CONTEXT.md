@@ -40,7 +40,7 @@ Nothing needs to be explained again. Read this page, then the [guide](docs/plan/
 | Order after that | S28.a → S29 → S28.b → S29.a → S29.b (`v0.2.0`) → S35 → S34 → S34.a → S30–S30.c → S31 → S32 → S33 → S34.b → S36 |
 | Deferred | S30.d–S30.f until after S36; Snap S24–S26 (Q11 open); S18 Popular last, with the owner as publisher. |
 
-**Last checks:** full check on `9471828`: 254 tests passed, 0 failed, 71 ignored ([S27-08](docs/plan/evidence.md#s27-08--both-defects-fixed-s27a-done)). Hosted CI last passed on `0a532cf`. Launch p95 on `2e4ff1d`: 0.971 s cold, 0.956 s warm.
+**Last checks:** full check on `5deee9c`: 254 tests passed, 0 failed, 71 ignored ([S27-08](docs/plan/evidence.md#s27-08--both-defects-fixed-s27a-done)). Hosted CI last passed on `0a532cf`. Launch p95 on `2e4ff1d`: 0.971 s cold, 0.956 s warm.
 
 ## Known defects
 
