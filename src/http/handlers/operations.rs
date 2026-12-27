@@ -98,6 +98,7 @@ pub struct InstallationAction {
     pub can_remove: bool,
     pub can_check: bool,
     pub can_remove_missing: bool,
+    pub removal_mode: Option<&'static str>,
 }
 
 #[derive(Debug, Serialize)]
@@ -241,10 +242,10 @@ pub async fn show(Params(key): Params<OperationKey>) -> laravel::Result<Page> {
             .map(|installation| InstallationAction {
                 can_open: installation.state == "installed",
                 can_reveal: installation.state == "installed",
-                can_remove: installation.state == "installed",
+                can_remove: installation.removal_mode() == Some("remove"),
                 can_check: matches!(installation.state.as_str(), "installed" | "needs_repair"),
-                can_remove_missing: installation.state == "needs_repair"
-                    && installation.problem_code.as_deref() == Some("missing_entry"),
+                can_remove_missing: matches!(installation.removal_mode(), Some("missing_entry" | "forget")),
+                removal_mode: installation.removal_mode(),
                 problem_code: installation.problem_code,
                 installation_key: installation.public_key,
                 revision: installation.revision,

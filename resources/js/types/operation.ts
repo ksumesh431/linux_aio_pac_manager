@@ -597,6 +597,7 @@ export interface InstallationAction {
     canRemove: boolean;
     canCheck: boolean;
     canRemoveMissing: boolean;
+    removalMode: 'remove' | 'missing_entry' | 'forget' | null;
 }
 
 export interface OperationDetail extends OperationRow {

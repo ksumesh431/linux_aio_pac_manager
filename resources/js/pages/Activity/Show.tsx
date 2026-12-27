@@ -458,7 +458,11 @@ function ActivityShow({ operation }: Props) {
                         <p className="mt-1 text-sm text-[#706f6c] dark:text-[#a1a09a]">
                             {operation.installation.problemCode
                                 ? `Needs attention: ${operation.installation.problemCode.replaceAll('_', ' ')}.`
-                                : 'The installed copy matches its receipt.'}
+                                : operation.check?.status === 'updated'
+                                  ? 'The version that is installed now was recorded.'
+                                  : operation.check?.status === 'unavailable'
+                                    ? 'The package manager for this app did not answer. Nothing was changed.'
+                                    : 'The installed copy matches its receipt.'}
                         </p>
                         <div className="mt-4 flex flex-wrap gap-2">
                             {operation.installation.canRemoveMissing && (
@@ -476,13 +480,17 @@ function ActivityShow({ operation }: Props) {
                                                 name="revision"
                                                 value={operation.installation?.revision}
                                             />
-                                            <input type="hidden" name="mode" value="missing_entry" />
+                                            <input
+                                                type="hidden"
+                                                name="mode"
+                                                value={operation.installation?.removalMode ?? ''}
+                                            />
                                             <button
                                                 type="submit"
                                                 disabled={processing}
                                                 className="rounded-md border border-[#e3b4a8] px-4 py-2 text-sm font-medium text-[#7a2e1f] disabled:opacity-50 dark:border-[#5a2f27] dark:text-[#f0b9a9]"
                                             >
-                                                Remove missing entry…
+                                                Remove record…
                                             </button>
                                         </>
                                     )}

@@ -31,6 +31,7 @@ pub struct InstallationRow {
     pub can_check: bool,
     pub can_update_check: bool,
     pub can_remove_missing: bool,
+    pub removal_mode: Option<&'static str>,
     pub update: UpdateView,
 }
 
@@ -122,6 +123,7 @@ pub async fn index(Query(query): Query<InstalledQuery>) -> laravel::Result<Page>
 
 impl InstallationRow {
     fn from_installation(installation: Installation, update: UpdateView) -> Self {
+        let removal_mode = installation.removal_mode();
         let Installation {
             public_key,
             revision,
@@ -150,7 +152,6 @@ impl InstallationRow {
 
         let installed = state == "installed";
         let needs_repair = state == "needs_repair";
-        let missing_entry = needs_repair && problem_code.as_deref() == Some("missing_entry");
         Self {
             location_label: format!("apps/{public_key}/"),
             provider_location: format!("{provider} · {profile}"),
@@ -168,10 +169,11 @@ impl InstallationRow {
             problem_code,
             can_open: installed,
             can_reveal: installed,
-            can_remove: installed,
+            can_remove: removal_mode == Some("remove"),
             can_check: installed || needs_repair,
             can_update_check: installed,
-            can_remove_missing: missing_entry,
+            can_remove_missing: matches!(removal_mode, Some("missing_entry" | "forget")),
+            removal_mode,
             update,
         }
     }

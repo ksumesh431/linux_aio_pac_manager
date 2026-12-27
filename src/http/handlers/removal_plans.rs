@@ -17,7 +17,7 @@ pub struct RemovalPlanInput {
 }
 
 pub async fn store(Valid(input): Valid<RemovalPlanInput>) -> laravel::Result<Redirect> {
-    if !matches!(input.mode.as_str(), "remove" | "missing_entry") {
+    if !matches!(input.mode.as_str(), "remove" | "missing_entry" | "forget") {
         return Ok(Redirect::back().with("status", "This removal mode is not available yet."));
     }
     let Some(installation) = Installation::query()
@@ -33,12 +33,13 @@ pub async fn store(Valid(input): Valid<RemovalPlanInput>) -> laravel::Result<Red
     if installation.revision != input.revision {
         return Ok(Redirect::back().with("status", "The installation changed; reload it."));
     }
-    if input.mode == "remove" {
-        if installation.state != "installed" {
-            return Ok(Redirect::back().with("status", "This application is not installed."));
-        }
-    } else if installation.state != "needs_repair" || installation.problem_code.as_deref() != Some("missing_entry") {
-        return Ok(Redirect::back().with("status", "The missing copy has not been verified."));
+    if installation.removal_mode() != Some(input.mode.as_str()) {
+        let message = if input.mode == "remove" {
+            "This application is not installed."
+        } else {
+            "The missing copy has not been verified."
+        };
+        return Ok(Redirect::back().with("status", message));
     }
     if let Some(existing) =
         operations::supersede_pending_plan(&installation.public_key, operations::KIND_REMOVE).await?

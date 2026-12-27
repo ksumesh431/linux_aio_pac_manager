@@ -162,6 +162,25 @@ pub struct Plan {
     pub update_check: Option<crate::services::updates::UpdateCheckPlan>,
 }
 
+impl Plan {
+    /// The installation this plan creates, changes, checks or removes.
+    pub fn installation_key(&self) -> Option<&str> {
+        let install = self.install.as_ref().map(|plan| plan.installation_key.as_str());
+        install
+            .or_else(|| self.tar.as_ref().map(|plan| plan.installation_key.as_str()))
+            .or_else(|| self.flatpak.as_ref().map(|plan| plan.installation_key.as_str()))
+            .or_else(|| self.deb.as_ref().map(|plan| plan.installation_key.as_str()))
+            .or_else(|| self.dnf.as_ref().map(|plan| plan.installation_key.as_str()))
+            .or_else(|| self.pacman.as_ref().map(|plan| plan.installation_key.as_str()))
+            .or_else(|| self.apk.as_ref().map(|plan| plan.installation_key.as_str()))
+            .or_else(|| self.xbps.as_ref().map(|plan| plan.installation_key.as_str()))
+            .or_else(|| self.slackware.as_ref().map(|plan| plan.installation_key.as_str()))
+            .or_else(|| self.recipe.as_ref().map(|plan| plan.installation_key.as_str()))
+            .or_else(|| self.removal.as_ref().map(|plan| plan.installation_key.as_str()))
+            .or_else(|| self.check.as_ref().map(|plan| plan.installation_key.as_str()))
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Observation {
     Absent,
@@ -1696,16 +1715,8 @@ async fn plan_operation(
         .and_then(|source| source.source_key.clone())
         .or_else(|| plan.catalog.as_ref().map(|catalog| catalog.source_key.clone()));
     let planned_installation_key = plan
-        .install
-        .as_ref()
-        .map(|install| install.installation_key.clone())
-        .or_else(|| plan.tar.as_ref().map(|tar| tar.installation_key.clone()))
-        .or_else(|| plan.flatpak.as_ref().map(|flatpak| flatpak.installation_key.clone()))
-        .or_else(|| plan.deb.as_ref().map(|deb| deb.installation_key.clone()))
-        .or_else(|| plan.pacman.as_ref().map(|arch| arch.installation_key.clone()))
-        .or_else(|| plan.recipe.as_ref().map(|recipe| recipe.installation_key.clone()))
-        .or_else(|| plan.removal.as_ref().map(|removal| removal.installation_key.clone()))
-        .or_else(|| plan.check.as_ref().map(|check| check.installation_key.clone()))
+        .installation_key()
+        .map(str::to_owned)
         .or_else(|| operation.installation_key.clone());
     let auto_confirm = intent.auto_confirm.unwrap_or(false)
         && plan.required_acknowledgements.is_empty()

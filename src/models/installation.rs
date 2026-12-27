@@ -2,6 +2,7 @@ use laravel::model::{Faker, IntoCreate, create, factory, model};
 use laravel::time::Timestamp;
 
 use crate::services::library::{generate_key, sha256_hex};
+use crate::services::observed::RECORD_ONLY;
 
 #[model]
 pub struct Installation {
@@ -33,6 +34,21 @@ pub struct Installation {
     pub problem_code: Option<String>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
+}
+
+impl Installation {
+    /// The removal the user can start now: `remove`, `missing_entry`, `forget` or none.
+    pub fn removal_mode(&self) -> Option<&'static str> {
+        let problem = self.problem_code.as_deref().unwrap_or_default();
+        let package_manager_app = matches!(self.provider.as_str(), "native" | "flatpak");
+        match self.state.as_str() {
+            "installed" => Some("remove"),
+            "needs_repair" if package_manager_app && RECORD_ONLY.contains(&problem) => Some("forget"),
+            "needs_repair" if package_manager_app => Some("remove"),
+            "needs_repair" if problem == "missing_entry" => Some("missing_entry"),
+            _ => None,
+        }
+    }
 }
 
 #[factory(Installation)]

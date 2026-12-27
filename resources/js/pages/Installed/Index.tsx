@@ -483,13 +483,17 @@ function Installed({ installations, updateFilter, updateCount }: Props) {
                                                             value={row.installationKey}
                                                         />
                                                         <input type="hidden" name="revision" value={row.revision} />
-                                                        <input type="hidden" name="mode" value="missing_entry" />
+                                                        <input
+                                                            type="hidden"
+                                                            name="mode"
+                                                            value={row.removalMode ?? ''}
+                                                        />
                                                         <button
                                                             type="submit"
                                                             disabled={processing}
                                                             className="rounded-md border border-[#e3b4a8] px-3 py-1.5 text-xs font-medium text-[#7a2e1f] disabled:opacity-50 dark:border-[#5a2f27] dark:text-[#f0b9a9]"
                                                         >
-                                                            Remove missing entry…
+                                                            Remove record…
                                                         </button>
                                                     </>
                                                 )}
