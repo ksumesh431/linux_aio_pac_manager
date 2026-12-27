@@ -8576,9 +8576,7 @@ async fn plan_native_check(installation: &Installation) -> Result<CheckPlan, Pla
             Ok(Some(observed))
                 if observed.version == *version
                     && observed.arch == *arch
-                    && executable
-                        .first()
-                        .is_some_and(|path| std::path::Path::new(path).exists()) =>
+                    && executable.first().is_some_and(|path| host::host_path(path).exists()) =>
             {
                 ("exact", None, Vec::new())
             }

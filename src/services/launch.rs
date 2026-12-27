@@ -155,7 +155,7 @@ fn launch_with_arguments(
             }
             other => LaunchError::new("lock_failed", other.to_string()),
         })?;
-        let mut command = Command::new(program);
+        let mut command = Command::new(crate::services::packages::host::host_path(program));
         command
             .args(&executable[1..])
             .args(arguments)
@@ -436,7 +436,7 @@ fn verify_native_record(
             ));
         }
     }
-    if executable.is_empty() || !Path::new(&executable[0]).exists() {
+    if executable.is_empty() || !host::host_path(&executable[0]).exists() {
         return Err(LaunchError::new("missing_entry", "the recorded executable is missing"));
     }
     Ok(disk_receipt)
