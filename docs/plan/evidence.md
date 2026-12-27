@@ -1817,6 +1817,32 @@ M1, M3 and M4 ran a binary built inside the Ubuntu 24.04 VM, in logged-in and un
 - **Tools:** `~/.cache/aio-lab/vm-s27a` (VM overlays, packages, `hosts.py`) and `~/.cache/aio-lab/flathub` (`flathub.py`, `plain.py`, about 2 GB of runtimes). The overlays depend on `~/.cache/aio-s23/vms`.
 - **Next:** the owner decides where the two fixes go. Then rerun the Fedora and Flathub rows, the keyboard check and the full check.
 
+### S27-08 · Both defects fixed; S27.a done
+
+**2026-12-27 · `f7c8773`, `9471828` · S27.a done.** The owner approved fixing both defects from [S27-07](#s27-07--s27a-applied-real-systems-found-two-older-defects) in this card. Each new test failed with the real error first.
+
+| Fix | Change | Test |
+|---|---|---|
+| Fedora install | `--downloadonly` on the `dnf5` planning command in `packages/host.rs` | `a_fedora_package_is_planned_without_root` |
+| Flatpak removal | `packages/flatpak.rs` also accepts removing runtime refs named `<app id>.…` for the same architecture; anything else is still refused. The review now says so. | `removal_covers_only_the_app_and_its_own_extensions`; `removing_an_app_also_removes_its_translations` with a new signed fixture app |
+
+| Check on the fixed code | Result |
+|---|---|
+| Fedora 43, release build: every row of S27-07 | pass; the newer local file is still refused with the app unchanged (S29.a) |
+| Flathub on M2, `org.gnome.Calculator`: every row, including Remove | pass; its `.Locale` is gone and the shared runtime stays |
+| Signed Flatpak repository tests | 14 passed; only the GTK test failed, because its fixture is not built |
+| Keyboard on Installed, check review, check result, missing app, record review and removed pages | 28 of 28 each on M1, M3 and M4 |
+| Format, both clippy runs, frontend checks and build | pass |
+| `cargo test --locked` | 254 passed, 0 failed, 71 ignored |
+| `cargo test --locked --features flatpak --test flatpak` | 1 passed, 15 ignored (need the lab fixture) |
+| Release build, `AIO_HOST_ROOT` | found 0 times |
+
+- **Not rerun:** Ubuntu and Arch. Their rows passed on `c5c6728`; the later changes touch only the DNF5 and Flatpak code.
+- **Not tested:** the administrator password prompt (the VMs grant it automatically), Orca, keyboard use on M2, stopping the real process during a change (E27.a items 9 and 10 have only fake-tool tests), launch and list budgets, and hosted CI, because nothing is pushed.
+- **`v0.1.0` on Fedora 43** cannot install native packages. `v0.1.1` (S27.b) is the first release with the fix.
+- **Plan changes:** removal rules in `04-operations.md` and `07-intake.md`; the S27.d patch context; expected totals of S27.d and S27.c are one higher.
+- **Next:** [S27.d](guides/S27.d.md).
+
 ### Handoff archive · 2026-12-27
 
 **Historical. Not current.** This is the full text of `AGENT_CONTEXT.md` before it was shortened. Only its headings and link paths were adapted to this file. For the current state read [AGENT_CONTEXT.md](../../AGENT_CONTEXT.md).

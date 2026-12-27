@@ -6,10 +6,9 @@ Everything this page held before 2026-12-27 is in the [handoff archive](docs/pla
 
 ## Next exact action
 
-1. **Finish S27.a** ([guide](docs/plan/guides/S27.a.md)). Steps 1–4 and 6 are done. Step 5 found two older defects that wait for the owner ([S27-07](docs/plan/evidence.md#s27-07--s27a-applied-real-systems-found-two-older-defects)): no native install on Fedora 43 (one-line fix tested, not applied), and Flathub apps with a translation package cannot be removed (fix proposed). Then rerun the Fedora and Flathub rows, the keyboard check on the changed pages and the full check.
-2. **S27.d** ([guide](docs/plan/guides/S27.d.md)). Its patch is not applied yet. Step 3 waits for [Q17](docs/plan/01-requirements.md#decision-checkpoints).
-3. **S27.b, `v0.1.1`** ([guide](docs/plan/guides/S27.b.md)). The owner first enables **Required reviewers** on the GitHub `release` environment.
-4. **S27.c** ([guide](docs/plan/guides/S27.c.md)), then stop and write the S28.a guide in a stronger session.
+1. **S27.d** ([guide](docs/plan/guides/S27.d.md)). Its patch is not applied yet. Step 3 waits for [Q17](docs/plan/01-requirements.md#decision-checkpoints).
+2. **S27.b, `v0.1.1`** ([guide](docs/plan/guides/S27.b.md)). The owner first enables **Required reviewers** on the GitHub `release` environment.
+3. **S27.c** ([guide](docs/plan/guides/S27.c.md)), then stop and write the S28.a guide in a stronger session.
 
 ## Starting a new chat
 
@@ -35,17 +34,17 @@ Nothing needs to be explained again. Read this page, then the [guide](docs/plan/
 | S00–S17.b, S19–S22 | Done as recorded in the ledger. Some early cards had open cells; several were closed during S23, so check the ledger before relying on one. |
 | S23 | Done. `v0.1.0` published and verified ([S23-22](docs/plan/evidence.md#s23-22--production-release-gono-go-and-v010-publication)). |
 | S27 | Done. Read-only update check for portable apps from a signed index, verified on M1–M4 ([S27-06](docs/plan/evidence.md#s27-06--focus-defect-fixed-s27-done)). |
-| S27.a | **Active.** Implemented; passes on real Ubuntu 26.04 and Arch. Blocked on two older defects ([S27-07](docs/plan/evidence.md#s27-07--s27a-applied-real-systems-found-two-older-defects)). |
-| S27.d, S27.b, S27.c | Next, in this order, not started. Guides ready. |
+| S27.a | Done. Host packages and Flatpaks changed outside the manager always have a next step ([S27-08](docs/plan/evidence.md#s27-08--both-defects-fixed-s27a-done)). |
+| S27.d | **Active**, not started. Guide ready. |
+| S27.b, S27.c | Next, in this order. Guides ready. |
 | Order after that | S28.a → S29 → S28.b → S29.a → S29.b (`v0.2.0`) → S35 → S34 → S34.a → S30–S30.c → S31 → S32 → S33 → S34.b → S36 |
 | Deferred | S30.d–S30.f until after S36; Snap S24–S26 (Q11 open); S18 Popular last, with the owner as publisher. |
 
-**Last checks:** on `dc783e2`, 253 tests passed, 0 failed, 71 ignored, with format, default clippy and frontend checks ([S27-07](docs/plan/evidence.md#s27-07--s27a-applied-real-systems-found-two-older-defects)). The last full check was on `65b6795`. Hosted CI last passed on `0a532cf`. Launch p95 on `2e4ff1d`: 0.971 s cold, 0.956 s warm.
+**Last checks:** full check on `9471828`: 254 tests passed, 0 failed, 71 ignored ([S27-08](docs/plan/evidence.md#s27-08--both-defects-fixed-s27a-done)). Hosted CI last passed on `0a532cf`. Launch p95 on `2e4ff1d`: 0.971 s cold, 0.956 s warm.
 
 ## Known defects
 
-- **No native install on Fedora 43** (also `v0.1.0`): `dnf5` refuses the planning command without root ([S27-07](docs/plan/evidence.md#s27-07--s27a-applied-real-systems-found-two-older-defects)).
-- **Flathub apps with a `.Locale` extension cannot be removed** (also present before S27.a): `unexpected_operation` ([S27-07](docs/plan/evidence.md#s27-07--s27a-applied-real-systems-found-two-older-defects)).
+- **Published `v0.1.0` only:** no native install on Fedora 43, and Flathub apps with a `.Locale` extension cannot be removed. Fixed on `main` ([S27-08](docs/plan/evidence.md#s27-08--both-defects-fixed-s27a-done)).
 - **Portable and guest apps can still get stuck (S27.d).** After an outside change, Open and Remove refuse, and Check offers no way out. Host packages and Flatpaks are fixed on `main` by S27.a, not yet released. Details: [S27-02](docs/plan/evidence.md#s27-02--phase-2-review-owner-decisions-and-reordered-plan).
 - **Update checks reach few real apps.** Flatpak, host, guest and downloaded portable apps all report that no check is available until their cards land.
 - Slackware guest packages do not resolve missing dependencies.
