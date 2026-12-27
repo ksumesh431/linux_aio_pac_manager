@@ -6,7 +6,7 @@ Everything this page held before 2026-12-27 is in the [handoff archive](docs/pla
 
 ## Next exact action
 
-1. **S27.d** ([guide](docs/plan/guides/S27.d.md)). Its patch is not applied yet. Step 3 waits for [Q17](docs/plan/01-requirements.md#decision-checkpoints).
+1. **Finish S27.d** ([guide](docs/plan/guides/S27.d.md)). Steps 1 and 2 are done ([S27-09](docs/plan/evidence.md#s27-09--s27d-steps-1-and-2-done-q17-open)). Step 3 waits for the owner's answer to [Q17](docs/plan/01-requirements.md#decision-checkpoints). Yes: write the exact step, then build it. No: close the card.
 2. **S27.b, `v0.1.1`** ([guide](docs/plan/guides/S27.b.md)). The owner first enables **Required reviewers** on the GitHub `release` environment.
 3. **S27.c** ([guide](docs/plan/guides/S27.c.md)), then stop and write the S28.a guide in a stronger session.
 
@@ -35,17 +35,19 @@ Nothing needs to be explained again. Read this page, then the [guide](docs/plan/
 | S23 | Done. `v0.1.0` published and verified ([S23-22](docs/plan/evidence.md#s23-22--production-release-gono-go-and-v010-publication)). |
 | S27 | Done. Read-only update check for portable apps from a signed index, verified on M1–M4 ([S27-06](docs/plan/evidence.md#s27-06--focus-defect-fixed-s27-done)). |
 | S27.a | Done. Host packages and Flatpaks changed outside the manager always have a next step ([S27-08](docs/plan/evidence.md#s27-08--both-defects-fixed-s27a-done)). |
-| S27.d | **Active**, not started. Guide ready. |
+| S27.d | **Active.** AppImage, archive and guest apps have a way out, tested on real systems. Only Q17 is open. |
 | S27.b, S27.c | Next, in this order. Guides ready. |
 | Order after that | S28.a → S29 → S28.b → S29.a → S29.b (`v0.2.0`) → S35 → S34 → S34.a → S30–S30.c → S31 → S32 → S33 → S34.b → S36 |
 | Deferred | S30.d–S30.f until after S36; Snap S24–S26 (Q11 open); S18 Popular last, with the owner as publisher. |
 
-**Last checks:** full check on `5deee9c`: 254 tests passed, 0 failed, 71 ignored ([S27-08](docs/plan/evidence.md#s27-08--both-defects-fixed-s27a-done)). Hosted CI last passed on `0a532cf`. Launch p95 on `2e4ff1d`: 0.971 s cold, 0.956 s warm.
+**Last checks:** full check on `8570c91`: 260 tests passed, 0 failed, 71 ignored ([S27-09](docs/plan/evidence.md#s27-09--s27d-steps-1-and-2-done-q17-open)). Hosted CI last passed on `0a532cf`. Launch p95 on `2e4ff1d`: 0.971 s cold, 0.956 s warm.
 
 ## Known defects
 
 - **Published `v0.1.0` only:** no native install on Fedora 43, and Flathub apps with a `.Locale` extension cannot be removed. Fixed on `main` ([S27-08](docs/plan/evidence.md#s27-08--both-defects-fixed-s27a-done)).
-- **Portable and guest apps can still get stuck (S27.d).** After an outside change, Open and Remove refuse, and Check offers no way out. Host packages and Flatpaks are fixed on `main` by S27.a, not yet released. Details: [S27-02](docs/plan/evidence.md#s27-02--phase-2-review-owner-decisions-and-reordered-plan).
+- **Published `v0.1.0` only:** apps changed outside the manager get stuck. Fixed on `main` by S27.a and S27.d.
+- **A portable app that changed its own files cannot be opened again** until Q17 is decided. Remove works.
+- **`tests/installations.rs` fails in about 2% of parallel runs** with `in_use`; removing a damaged guest record leaves its image on disk ([S27-09](docs/plan/evidence.md#s27-09--s27d-steps-1-and-2-done-q17-open)).
 - **Update checks reach few real apps.** Flatpak, host, guest and downloaded portable apps all report that no check is available until their cards land.
 - Slackware guest packages do not resolve missing dependencies.
 

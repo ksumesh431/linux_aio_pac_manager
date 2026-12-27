@@ -1854,6 +1854,35 @@ M1, M3 and M4 ran a binary built inside the Ubuntu 24.04 VM, in logged-in and un
 - **Plan changes:** removal rules in `04-operations.md` and `07-intake.md`; the S27.d patch context; expected totals of S27.d and S27.c are one higher.
 - **Next:** [S27.d](guides/S27.d.md).
 
+### S27-09 · S27.d steps 1 and 2 done; Q17 open
+
+**2026-12-27 · `e5f2608`, `8570c91` · S27.d active, waiting only for [Q17](01-requirements.md#decision-checkpoints).** The guide's patch applied unchanged and matched its expected total. One addition: Open now says that the app's files changed and points to the Installed page. Before, it said only "the installation could not be verified".
+
+| E27.d item | AppImage and tar app, release build, Ubuntu 26.04 | Ubuntu, Fedora and Arch guests, debug build, real Podman on M2 |
+|---|---|---|
+| 1 · Files changed, added, deleted | reason shown; review lists the files and needs its box; added files kept, edited originals deleted, menu entry gone. Deleting one file was tested for tar only, because an AppImage is a single file. | does not apply |
+| 2 · Another change after the review | `changed`, nothing removed | does not apply |
+| 3 · Edited menu entry | Open, Check and Remove work; entry kept | not run |
+| 4 · App that writes in its own folder | small compiled test app: opens once, then refused; Remove keeps its file | does not apply |
+| 5 · Image deleted; Podman gone | does not apply | missing image reported and record removable; Podman gone: "did not answer", state kept. Image restored: Check returns the app (Ubuntu, Arch) |
+| 6 · Profile not in this release | does not apply | removed |
+| 7 · App killed during removal | before the move, before the deletion, before the menu entry goes: ends as installed or removed | before and after the image deletion: ends as installed, then removed |
+| 8 · Damaged receipt | reported; record removed, app files kept | reported; record removed, image kept |
+| Journey step 8 | main file replaced, folder deleted, menu entry used | container deleted, menu entry used |
+
+| Check on `8570c91` | Result |
+|---|---|
+| Keyboard: result, Installed, review with its checkbox, removal | 18 of 18 on M1, M3 and M4 |
+| Format, both clippy runs, frontend checks and build | pass |
+| `cargo test --locked` | 260 passed, 0 failed, 71 ignored |
+
+- **Test that sometimes fails:** `tests/installations.rs` failed in 3 of 140 parallel runs, and in 3 of 150 on `e5f2608` without the last change. A different test failed each time; one full check hit it with `in_use`. Run one at a time, 0 of 80 failed. Likely cause, not proven: another test starts a program at that moment and the child briefly holds the app lock. Not fixed.
+- **Disk space:** removing a damaged guest record keeps its image on purpose, and the app then offers no way to delete it. The images were 0.5 to 1.6 GB, mostly shared with the base image. Not fixed.
+- **Builds:** the portable rows ran on `e5f2608`; the keyboard walk and the second guest run include the new message.
+- **Not tested:** a published app that writes into its own folder, Orca, keyboard use on M2, launch and list budgets, hosted CI. Nothing is pushed.
+- **Tools:** `~/.cache/aio-lab/guests` (`guests2.py`, `journey.py`) and the modes `portable` and `journey` of `~/.cache/aio-lab/vm-s27a/payload/hosts.py`.
+- **Next:** the owner answers Q17. Yes: write the exact step 3, then build it. No: close S27.d.
+
 ### Handoff archive · 2026-12-27
 
 **Historical. Not current.** This is the full text of `AGENT_CONTEXT.md` before it was shortened. Only its headings and link paths were adapted to this file. For the current state read [AGENT_CONTEXT.md](../../AGENT_CONTEXT.md).
