@@ -21,6 +21,7 @@ use crate::services::operations::{
 };
 use crate::services::packages::appimage::{self, AppImageError};
 
+mod accepted_files;
 mod outside;
 mod own_files;
 
@@ -106,6 +107,19 @@ pub struct CheckPlan {
     pub missing_exports: Vec<String>,
     pub effects: Vec<String>,
     pub warnings: Vec<String>,
+    /// `accept` for the acceptance of changed files; none for a plain check.
+    #[serde(default)]
+    pub mode: Option<String>,
+    #[serde(default)]
+    pub accepted_digest: Option<String>,
+    #[serde(default)]
+    pub required_acknowledgements: Vec<String>,
+}
+
+impl CheckPlan {
+    fn accepts_changes(&self) -> bool {
+        self.mode.as_deref() == Some(accepted_files::MODE)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -6181,6 +6195,22 @@ pub async fn plan_remove(
 }
 
 /// Observe one installed copy and build the read-only check review.
+/// Plan the acceptance of an app's changed files.
+pub async fn plan_accept(
+    paths: &DesktopPaths,
+    installation_key: &str,
+    expected_revision: i64,
+) -> Result<CheckPlan, PlanFailure> {
+    let installation = load_installation(installation_key)
+        .await
+        .map_err(database_failure)?
+        .ok_or_else(|| PlanFailure::new("unknown_installation", "the installation does not exist"))?;
+    if installation.revision != expected_revision {
+        return Err(PlanFailure::new("changed", "the installation changed; reload it"));
+    }
+    accepted_files::plan(paths, &installation).await
+}
+
 pub async fn plan_check(
     paths: &DesktopPaths,
     applications: &Path,
@@ -6226,6 +6256,9 @@ pub async fn plan_check(
             missing_exports: Vec::new(),
             effects: vec!["Record that the provider cannot be observed.".to_owned()],
             warnings: vec!["This build does not include the Flatpak provider.".to_owned()],
+            mode: None,
+            accepted_digest: None,
+            required_acknowledgements: Vec::new(),
         });
     }
 
@@ -6287,6 +6320,9 @@ pub async fn plan_check(
         missing_exports,
         effects,
         warnings,
+        mode: None,
+        accepted_digest: None,
+        required_acknowledgements: Vec::new(),
     })
 }
 
@@ -7142,6 +7178,9 @@ impl OperationProvider for AppImageProvider {
                     .check
                     .as_ref()
                     .ok_or_else(|| Failure::Known("invalid_plan".to_owned()))?;
+                if check.accepts_changes() {
+                    return accepted_files::apply(&self.paths, check).await;
+                }
                 if check.provider == crate::services::packages::guest::PROVIDER {
                     return apply_guest_check(&self.paths, &self.applications, check).await;
                 }
@@ -7210,7 +7249,10 @@ impl OperationProvider for AppImageProvider {
                 Some(remove) => outside::observe_removal(remove).await,
                 None => Observation::Unknown,
             },
-            KIND_CHECK => Observation::Exact,
+            KIND_CHECK => match plan.check.as_ref() {
+                Some(check) if check.accepts_changes() => accepted_files::observe(check).await,
+                _ => Observation::Exact,
+            },
             _ => Observation::Unknown,
         }
     }
@@ -7311,6 +7353,8 @@ impl OperationProvider for AppImageProvider {
                 return outside::complete_removal(&self.paths, &self.applications, remove).await;
             }
             complete_remove(&self.paths, &self.applications, remove).await?;
+        } else if let Some(check) = plan.check.as_ref().filter(|check| check.accepts_changes()) {
+            accepted_files::settle(&self.paths, check).await?;
         }
         Ok(())
     }
@@ -7376,6 +7420,9 @@ impl OperationProvider for AppImageProvider {
                 return own_files::restore_removal(remove).await;
             }
             return outside::restore_removal(remove).await;
+        }
+        if let Some(check) = plan.check.as_ref().filter(|check| check.accepts_changes()) {
+            return accepted_files::settle(&self.paths, check).await;
         }
         // Reconcile calls this for an install only after observing that nothing was installed.
         if plan.kind == KIND_INSTALL
@@ -8356,6 +8403,9 @@ async fn plan_guest_check(
             "Read the guest image, installed package database and desktop entry without changing them".to_owned(),
         ],
         warnings,
+        mode: None,
+        accepted_digest: None,
+        required_acknowledgements: Vec::new(),
     })
 }
 
@@ -8693,7 +8743,7 @@ fn verify_inventory(app_dir: &Path, receipt: &Receipt) -> Result<(), &'static st
     let expected = receipt.inventory_digest.as_deref().ok_or("invalid_inventory")?;
     let bytes = fs::read(app_dir.join("inventory.json")).map_err(|_| "missing_inventory")?;
     if sha256_hex(&bytes) != expected {
-        return Err("inventory_changed");
+        return Err("invalid_inventory");
     }
     let inventory = crate::services::packages::archive::Inventory::parse(&bytes).map_err(|_| "invalid_inventory")?;
     let locator_entry = match &receipt.locator {

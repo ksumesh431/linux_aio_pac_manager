@@ -97,6 +97,7 @@ pub struct InstallationAction {
     pub can_reveal: bool,
     pub can_remove: bool,
     pub can_check: bool,
+    pub can_accept_changes: bool,
     pub can_remove_missing: bool,
     pub removal_mode: Option<&'static str>,
 }
@@ -244,6 +245,7 @@ pub async fn show(Params(key): Params<OperationKey>) -> laravel::Result<Page> {
                 can_reveal: installation.state == "installed",
                 can_remove: installation.removal_mode() == Some("remove"),
                 can_check: matches!(installation.state.as_str(), "installed" | "needs_repair"),
+                can_accept_changes: installation.can_accept_changes(),
                 can_remove_missing: matches!(installation.removal_mode(), Some("missing_entry" | "forget")),
                 removal_mode: installation.removal_mode(),
                 problem_code: installation.problem_code,

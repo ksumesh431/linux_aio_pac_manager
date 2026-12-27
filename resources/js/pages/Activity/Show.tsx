@@ -1,7 +1,8 @@
 import { Form, Head, Link, router } from '@inertiajs/react';
-import { type ReactNode, useEffect, useRef, useState } from 'react';
+import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 
 import ManagerLayout from '../../layouts/ManagerLayout';
+import { requestKey } from '../../lib/request';
 import type { OperationDetail } from '../../types/operation';
 
 interface Props {
@@ -188,6 +189,7 @@ function ActivityShow({ operation }: Props) {
             }
         }
     }, [operation.kind, operation.state, operation.label]);
+    const acceptKey = useMemo(() => requestKey(), [operation.operationKey, operation.revision]);
     const libraryRef = useRef<HTMLAnchorElement | null>(null);
     const confirmLabel =
         review?.kind === 'install'
@@ -195,7 +197,9 @@ function ActivityShow({ operation }: Props) {
                 ? 'Build and install'
                 : 'Install'
             : review?.kind === 'check'
-              ? 'Run check'
+              ? review.check?.mode === 'accept'
+                  ? 'Accept changes'
+                  : 'Run check'
               : review?.kind === 'update_check'
                 ? 'Check for updates'
                 : review?.kind === 'source_change'
@@ -454,17 +458,45 @@ function ActivityShow({ operation }: Props) {
 
                 {operation.state === 'succeeded' && operation.kind === 'check' && operation.installation && (
                     <section className="mb-6 rounded-xl border border-[#e3e3e0] bg-white p-5 dark:border-[#2a2a27] dark:bg-[#161615]">
-                        <h2 className="text-base font-medium">Check complete</h2>
+                        <h2 className="text-base font-medium">
+                            {operation.check?.mode === 'accept' ? 'Changes accepted' : 'Check complete'}
+                        </h2>
                         <p className="mt-1 text-sm text-[#706f6c] dark:text-[#a1a09a]">
                             {operation.installation.problemCode
                                 ? `Needs attention: ${operation.installation.problemCode.replaceAll('_', ' ')}.`
-                                : operation.check?.status === 'updated'
-                                  ? 'The version that is installed now was recorded.'
-                                  : operation.check?.status === 'unavailable'
-                                    ? 'The package manager for this app did not answer. Nothing was changed.'
-                                    : 'The installed copy matches its receipt.'}
+                                : operation.check?.mode === 'accept'
+                                  ? 'The app can be opened again.'
+                                  : operation.check?.status === 'updated'
+                                    ? 'The version that is installed now was recorded.'
+                                    : operation.check?.status === 'unavailable'
+                                      ? 'The package manager for this app did not answer. Nothing was changed.'
+                                      : 'The installed copy matches its receipt.'}
                         </p>
                         <div className="mt-4 flex flex-wrap gap-2">
+                            {operation.installation.canAcceptChanges && (
+                                <Form
+                                    action={`/installations/${operation.installation.installationKey}/change-acceptances`}
+                                    method="post"
+                                >
+                                    {({ processing }) => (
+                                        <>
+                                            <input type="hidden" name="request_key" value={acceptKey} />
+                                            <input
+                                                type="hidden"
+                                                name="revision"
+                                                value={operation.installation?.revision}
+                                            />
+                                            <button
+                                                type="submit"
+                                                disabled={processing}
+                                                className="rounded-md border border-[#1b1b18]/15 px-4 py-2 text-sm font-medium disabled:opacity-50 dark:border-white/20"
+                                            >
+                                                Accept changes…
+                                            </button>
+                                        </>
+                                    )}
+                                </Form>
+                            )}
                             {operation.installation.canRemoveMissing && (
                                 <Form action="/removal-plans" method="post">
                                     {({ processing }) => (

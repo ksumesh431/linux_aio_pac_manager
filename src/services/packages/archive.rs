@@ -78,6 +78,14 @@ impl EntryKind {
     }
 }
 
+/// How a file the user accepted differs from the one that was installed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SinceInstall {
+    Added,
+    Changed,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InventoryEntry {
@@ -87,6 +95,9 @@ pub struct InventoryEntry {
     pub bytes: u64,
     #[serde(default)]
     pub sha256: Option<String>,
+    // Left out when empty, so existing inventories keep their digest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since_install: Option<SinceInstall>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -487,6 +498,7 @@ pub fn inspect_with(path: &Path, limits: ArchiveLimits) -> Result<ArchivePreview
                 mode: entry.mode,
                 bytes: entry.bytes,
                 sha256: entry.sha256.clone(),
+                since_install: None,
             })
             .collect(),
     );

@@ -29,6 +29,7 @@ pub struct InstallationRow {
     pub can_reveal: bool,
     pub can_remove: bool,
     pub can_check: bool,
+    pub can_accept_changes: bool,
     pub can_update_check: bool,
     pub can_remove_missing: bool,
     pub removal_mode: Option<&'static str>,
@@ -124,6 +125,7 @@ pub async fn index(Query(query): Query<InstalledQuery>) -> laravel::Result<Page>
 impl InstallationRow {
     fn from_installation(installation: Installation, update: UpdateView) -> Self {
         let removal_mode = installation.removal_mode();
+        let can_accept_changes = installation.can_accept_changes();
         let Installation {
             public_key,
             revision,
@@ -171,6 +173,7 @@ impl InstallationRow {
             can_reveal: installed,
             can_remove: removal_mode == Some("remove"),
             can_check: installed || needs_repair,
+            can_accept_changes,
             can_update_check: installed,
             can_remove_missing: matches!(removal_mode, Some("missing_entry" | "forget")),
             removal_mode,

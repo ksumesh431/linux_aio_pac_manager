@@ -5,6 +5,7 @@ pub mod file_selections;
 #[cfg(feature = "flatpak")]
 pub mod flatpak_install_plans;
 pub mod install_plans;
+pub mod installation_change_acceptances;
 pub mod installation_checks;
 pub mod installation_launches;
 pub mod installation_reveals;

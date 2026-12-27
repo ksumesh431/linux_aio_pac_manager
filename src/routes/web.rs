@@ -2,10 +2,10 @@ use laravel::http::middleware::Timeout;
 use laravel::prelude::*;
 
 use crate::http::handlers::{
-    catalog, diagnostics, directory_refreshes, file_selections, install_plans, installation_checks,
-    installation_launches, installation_reveals, installations, intake, intake_installations, operation_cancellations,
-    operation_choices, operation_confirmations, operation_reconciliations, operations, popular_repository_additions,
-    recipes, removal_plans, repositories, update_checks,
+    catalog, diagnostics, directory_refreshes, file_selections, install_plans, installation_change_acceptances,
+    installation_checks, installation_launches, installation_reveals, installations, intake, intake_installations,
+    operation_cancellations, operation_choices, operation_confirmations, operation_reconciliations, operations,
+    popular_repository_additions, recipes, removal_plans, repositories, update_checks,
 };
 #[cfg(feature = "flatpak")]
 use crate::http::handlers::{flatpak_install_plans, intake_flatpak};
@@ -77,6 +77,12 @@ pub fn routes(route: &mut Router) {
         .middleware(desktop_only);
     route
         .post("/installations/{key}/checks", installation_checks::store)
+        .middleware(desktop_only);
+    route
+        .post(
+            "/installations/{key}/change-acceptances",
+            installation_change_acceptances::store,
+        )
         .middleware(desktop_only);
     route
         .post("/update-checks", update_checks::store)

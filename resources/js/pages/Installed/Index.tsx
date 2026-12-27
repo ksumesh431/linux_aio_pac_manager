@@ -104,6 +104,10 @@ function Installed({ installations, updateFilter, updateCount }: Props) {
         () => Object.fromEntries(rows.map((row) => [row.installationKey, requestKey()])),
         [installations],
     );
+    const acceptKeys = useMemo(
+        () => Object.fromEntries(rows.map((row) => [row.installationKey, requestKey()])),
+        [installations],
+    );
     const updateKeys = useMemo(
         () => Object.fromEntries(rows.map((row) => [row.installationKey, requestKey()])),
         [installations],
@@ -401,6 +405,30 @@ function Installed({ installations, updateFilter, updateCount }: Props) {
                                                             className="rounded-md border border-[#1b1b18]/15 px-3 py-1.5 text-xs font-medium disabled:opacity-50 dark:border-white/20"
                                                         >
                                                             {row.state === 'needs_repair' ? 'Check again' : 'Check'}
+                                                        </button>
+                                                    </>
+                                                )}
+                                            </Form>
+                                        )}
+                                        {row.canAcceptChanges && (
+                                            <Form
+                                                action={`/installations/${row.installationKey}/change-acceptances`}
+                                                method="post"
+                                            >
+                                                {({ processing }) => (
+                                                    <>
+                                                        <input
+                                                            type="hidden"
+                                                            name="request_key"
+                                                            value={acceptKeys[row.installationKey]}
+                                                        />
+                                                        <input type="hidden" name="revision" value={row.revision} />
+                                                        <button
+                                                            type="submit"
+                                                            disabled={processing}
+                                                            className="rounded-md border border-[#1b1b18]/15 px-3 py-1.5 text-xs font-medium disabled:opacity-50 dark:border-white/20"
+                                                        >
+                                                            Accept changes…
                                                         </button>
                                                     </>
                                                 )}

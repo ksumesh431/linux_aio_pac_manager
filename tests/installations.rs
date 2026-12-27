@@ -2,7 +2,7 @@ mod common;
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use app::models::{Installation, Operation};
@@ -1538,5 +1538,236 @@ async fn lab_all_tar_decoders_install_launch_and_remove(_app: Application) -> la
         assert!(!app_dir.exists());
         Installation::query().delete().await?;
     }
+    Ok(())
+}
+
+async fn accept_changes(provider: &AppImageProvider, key: &str) -> Operation {
+    let installation = find_installation(key).await;
+    let operation = operations::submit(
+        &generate_key(),
+        KIND_CHECK,
+        "Clock",
+        Intent {
+            marker: "check".to_owned(),
+            installation_key: Some(key.to_owned()),
+            expected_revision: Some(installation.revision),
+            mode: Some("accept".to_owned()),
+            ..Intent::default()
+        },
+    )
+    .await
+    .unwrap();
+    operations::run_until_idle(provider, 8).await.unwrap();
+    find(&operation.public_key).await
+}
+
+async fn confirm_accept(provider: &AppImageProvider, planned: &Operation) -> Operation {
+    let digest = planned.plan_digest.clone().unwrap();
+    let acknowledged = ["accept_changed_files".to_owned()];
+    operations::confirm(&planned.public_key, planned.revision, &digest, &acknowledged)
+        .await
+        .unwrap();
+    operations::run_until_idle(provider, 8).await.unwrap();
+    find(&planned.public_key).await
+}
+
+async fn changed_tar(provider: &AppImageProvider, data: &Path, temp: &Path) -> (String, PathBuf) {
+    let source = common::tar_clock(&temp.join("Clock.tar"), Compression::Tar, None);
+    let item = stage(data, &source).await;
+    let mut intent = install_intent(&item);
+    intent.provider = Some("tar".to_owned());
+    assert_eq!(install(provider, intent).await.state, operations::STATE_SUCCEEDED);
+    let key = Installation::query().first().await.unwrap().unwrap().public_key;
+    let app_dir = data.join("apps").join(&key);
+    fs::write(app_dir.join("payload/data.txt"), b"newer data").unwrap();
+    fs::write(app_dir.join("payload/extra.txt"), b"mine").unwrap();
+    run_check(provider, &key).await;
+    (key, app_dir)
+}
+
+async fn open_code(data: &Path, applications: &Path, key: &str) -> Option<&'static str> {
+    let record = LaunchRecord::from(find_installation(key).await);
+    match app::services::launch::launch_with(&paths_for(data), applications, &record, true) {
+        Ok(launched) => {
+            launched.wait().unwrap();
+            None
+        }
+        Err(refused) => Some(refused.code),
+    }
+}
+
+#[laravel::test]
+async fn accepted_changes_open_again_and_still_belong_to_the_user(_app: Application) -> laravel::Result<()> {
+    let temp = tempdir().unwrap();
+    let data = temp.path().join("data");
+    let applications = temp.path().join("applications");
+    let provider = AppImageProvider::new(&data, &applications);
+    let (key, app_dir) = changed_tar(&provider, &data, temp.path()).await;
+    let before = find_installation(&key).await;
+    assert!(before.can_accept_changes());
+
+    let planned = accept_changes(&provider, &key).await;
+    assert_eq!(
+        planned.state,
+        operations::STATE_AWAITING_REVIEW,
+        "{:?}",
+        planned.error_code
+    );
+    let digest = planned.plan_digest.clone().unwrap();
+    assert!(
+        operations::confirm(&planned.public_key, planned.revision, &digest, &[])
+            .await
+            .is_err(),
+        "accepting needs the checkbox"
+    );
+    let plan = planned.plan_json.clone().unwrap();
+    assert!(
+        plan.contains("Changed: data.txt") && plan.contains("Added: extra.txt"),
+        "{plan}"
+    );
+    assert_eq!(
+        confirm_accept(&provider, &planned).await.state,
+        operations::STATE_SUCCEEDED
+    );
+
+    let accepted = find_installation(&key).await;
+    assert_eq!(
+        (accepted.state.as_str(), accepted.problem_code.as_deref()),
+        ("installed", None)
+    );
+    assert_eq!(accepted.artifact_pin, before.artifact_pin);
+    let receipt: app::services::library::Receipt =
+        serde_json::from_str(accepted.receipt_json.as_deref().unwrap()).unwrap();
+    assert_eq!(receipt.generation, 2);
+    assert_eq!(open_code(&data, &applications, &key).await, None);
+
+    fs::write(app_dir.join("payload/extra.txt"), b"mine again").unwrap();
+    assert_eq!(open_code(&data, &applications, &key).await, Some("inventory_changed"));
+    run_check(&provider, &key).await;
+    let planned = accept_changes(&provider, &key).await;
+    assert_eq!(
+        confirm_accept(&provider, &planned).await.state,
+        operations::STATE_SUCCEEDED
+    );
+    assert_eq!(open_code(&data, &applications, &key).await, None);
+
+    let installation = find_installation(&key).await;
+    let plan = installations::plan_remove(
+        &paths_for(&data),
+        &applications,
+        &key,
+        &generate_key(),
+        installation.revision,
+        "remove",
+    )
+    .await
+    .unwrap();
+    assert_eq!(plan.required_acknowledgements, ["delete_changed_files"]);
+    provider
+        .apply(&operations::Plan {
+            operation_key: plan.operation_key.clone(),
+            kind: KIND_REMOVE.to_owned(),
+            removal: Some(plan),
+            ..operations::Plan::default()
+        })
+        .await
+        .unwrap();
+    let kept = data.join("user-data").join(&key).join("kept-files/extra.txt");
+    assert_eq!(fs::read(kept).unwrap(), b"mine again");
+    Ok(())
+}
+
+#[laravel::test]
+async fn only_the_reviewed_changes_are_accepted(_app: Application) -> laravel::Result<()> {
+    let temp = tempdir().unwrap();
+    let data = temp.path().join("data");
+    let applications = temp.path().join("applications");
+    let provider = AppImageProvider::new(&data, &applications);
+    let (key, app_dir) = changed_tar(&provider, &data, temp.path()).await;
+    let receipt = fs::read(app_dir.join("manifest.json")).unwrap();
+
+    let planned = accept_changes(&provider, &key).await;
+    // Same name and same size as in the review, other content.
+    fs::write(app_dir.join("payload/extra.txt"), b"evil").unwrap();
+    let failed = confirm_accept(&provider, &planned).await;
+    assert_eq!(failed.state, operations::STATE_FAILED);
+    assert_eq!(failed.error_code.as_deref(), Some("changed"));
+    assert_eq!(fs::read(app_dir.join("manifest.json")).unwrap(), receipt);
+    assert!(!app_dir.join("inventory.next.json").exists());
+    assert!(find_installation(&key).await.can_accept_changes());
+
+    std::os::unix::fs::symlink("/etc/hostname", app_dir.join("payload/link")).unwrap();
+    let refused = accept_changes(&provider, &key).await;
+    assert_eq!(refused.error_code.as_deref(), Some("unsupported_files"));
+    fs::remove_file(app_dir.join("payload/link")).unwrap();
+
+    fs::remove_file(app_dir.join("payload/AppRun")).unwrap();
+    let refused = accept_changes(&provider, &key).await;
+    assert_eq!(refused.error_code.as_deref(), Some("missing_payload"));
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_interrupted_acceptance_is_finished_or_undone(_app: Application) -> laravel::Result<()> {
+    let temp = tempdir().unwrap();
+    let data = temp.path().join("data");
+    let applications = temp.path().join("applications");
+    let provider = AppImageProvider::new(&data, &applications);
+    let (key, app_dir) = changed_tar(&provider, &data, temp.path()).await;
+    let inventory = app_dir.join("inventory.json");
+    let next = app_dir.join("inventory.next.json");
+    let old_inventory = fs::read(&inventory).unwrap();
+    let old = find_installation(&key).await;
+    let planned = accept_changes(&provider, &key).await;
+    let operation_key = planned.public_key.clone();
+    assert_eq!(
+        confirm_accept(&provider, &planned).await.state,
+        operations::STATE_SUCCEEDED
+    );
+
+    let interrupt = async || {
+        laravel::db::query!("UPDATE operations SET state = 'needs_repair' WHERE public_key = {operation_key}")
+            .update()
+            .await
+            .unwrap();
+        let stopped = find(&operation_key).await;
+        operations::reconcile(&stopped.public_key, stopped.revision)
+            .await
+            .unwrap();
+        operations::run_until_idle(&provider, 8).await.unwrap();
+        find(&operation_key).await
+    };
+
+    // Stopped after the SQL write, before the rename.
+    fs::rename(&inventory, &next).unwrap();
+    fs::write(&inventory, &old_inventory).unwrap();
+    assert_eq!(interrupt().await.state, operations::STATE_SUCCEEDED);
+    assert!(!next.exists());
+    assert_eq!(open_code(&data, &applications, &key).await, None);
+
+    // Stopped after the receipt file, before the SQL write.
+    fs::rename(&inventory, &next).unwrap();
+    fs::write(&inventory, &old_inventory).unwrap();
+    let (receipt_json, receipt_digest) = (old.receipt_json.clone(), old.receipt_digest.clone());
+    laravel::db::query!(
+        "UPDATE installations SET state = 'needs_repair', problem_code = 'inventory_changed',
+         receipt_json = {receipt_json}, receipt_digest = {receipt_digest} WHERE public_key = {key}"
+    )
+    .update()
+    .await?;
+    let undone = interrupt().await;
+    assert_eq!(undone.state, operations::STATE_FAILED);
+    assert_eq!(undone.error_code.as_deref(), Some("interrupted_acceptance"));
+    assert!(!next.exists());
+    assert_eq!(
+        Some(sha256_file(&app_dir.join("manifest.json")).unwrap()),
+        old.receipt_digest
+    );
+    let again = accept_changes(&provider, &key).await;
+    assert_eq!(
+        confirm_accept(&provider, &again).await.state,
+        operations::STATE_SUCCEEDED
+    );
+    assert_eq!(open_code(&data, &applications, &key).await, None);
     Ok(())
 }

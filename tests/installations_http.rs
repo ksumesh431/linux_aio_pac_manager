@@ -222,12 +222,45 @@ async fn desktop_checks_reach_review_and_missing_entry_cleanup_is_guarded(app: A
         active.header("location"),
         Some(format!("/activity/{check_key}").as_str())
     );
+
+    let accept = async |revision: i64| {
+        app.post(format!("/installations/{key}/change-acceptances"))
+            .form([("request_key", generate_key()), ("revision", revision.to_string())])
+            .await
+    };
+    accept(installed.revision).await.assert_redirect();
+    assert_eq!(
+        find_operation(&check_key).await.state,
+        "awaiting_review",
+        "nothing to accept"
+    );
+
+    let payload = data.join("apps").join(&key).join("payload");
+    std::fs::write(payload.join("settings.ini"), b"saved").unwrap();
+    laravel::db::query!(
+        "UPDATE installations SET state = 'needs_repair', problem_code = 'inventory_changed' WHERE public_key = {key}"
+    )
+    .update()
+    .await?;
+    let response = accept(installed.revision).await;
+    let location = response.header("location").expect("activity location").to_owned();
+    assert_ne!(location, format!("/activity/{check_key}"));
+    app::services::operations::run_until_idle(&provider, 8).await.unwrap();
+    assert_eq!(find_operation(&check_key).await.state, "cancelled");
+    let page = app.get(location.as_str()).await;
+    page.assert_ok();
+    page.assert_see("accept_changed_files");
+    page.assert_see("Added: settings.ini");
     Ok(())
 }
 
 #[laravel::test]
 async fn preview_mode_cannot_run_an_installation_check(app: Application) {
     app.post("/installations/00000000000000000000000000000000/checks")
+        .form([("request_key", generate_key()), ("revision", "1".to_owned())])
+        .await
+        .assert_not_found();
+    app.post("/installations/00000000000000000000000000000000/change-acceptances")
         .form([("request_key", generate_key()), ("revision", "1".to_owned())])
         .await
         .assert_not_found();

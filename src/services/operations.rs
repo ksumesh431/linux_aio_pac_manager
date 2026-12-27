@@ -1567,16 +1567,18 @@ async fn plan_operation(
             .await?;
             return Ok(());
         };
-        match crate::services::installations::plan_check(
-            &crate::services::installations::paths_for(workspace),
-            applications,
-            intent.installation_key.as_deref().unwrap_or_default(),
-            intent.expected_revision.unwrap_or(0),
-        )
-        .await
-        {
+        let paths = crate::services::installations::paths_for(workspace);
+        let installation_key = intent.installation_key.as_deref().unwrap_or_default();
+        let revision = intent.expected_revision.unwrap_or(0);
+        let planned = if intent.mode.as_deref() == Some("accept") {
+            crate::services::installations::plan_accept(&paths, installation_key, revision).await
+        } else {
+            crate::services::installations::plan_check(&paths, applications, installation_key, revision).await
+        };
+        match planned {
             Ok(check) => {
                 plan.marker = check.display_name.clone();
+                plan.required_acknowledgements = check.required_acknowledgements.clone();
                 plan.check = Some(check);
             }
             Err(failure) => {
@@ -2006,7 +2008,13 @@ async fn reconcile_operation<P: OperationProvider>(operation: Operation, provide
     } else {
         provider.observe(&plan).await
     };
-    if agrees(&operation.kind, observed) {
+    // Only an acceptance of changed files can be observed as absent here.
+    let undo = match operation.kind.as_str() {
+        KIND_REMOVE if observed == Observation::Exact => Some("interrupted_removal"),
+        KIND_CHECK if observed == Observation::Absent => Some("interrupted_acceptance"),
+        _ => None,
+    };
+    if undo.is_none() && agrees(&operation.kind, observed) {
         match provider.complete(&plan).await {
             Ok(()) => {
                 finish(
@@ -2041,13 +2049,13 @@ async fn reconcile_operation<P: OperationProvider>(operation: Operation, provide
                 .await?;
             }
         }
-    } else if observed == Observation::Exact && operation.kind == KIND_REMOVE {
+    } else if undo.is_some() {
         match provider.restore(&plan).await {
             Ok(()) => {
                 finish(
                     &operation,
                     STATE_FAILED,
-                    Some("interrupted_removal"),
+                    undo,
                     None,
                     json!({ "observation": observed.as_str(), "restored": true }),
                 )

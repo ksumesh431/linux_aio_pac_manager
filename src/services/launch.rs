@@ -520,7 +520,9 @@ fn launch_message(code: &'static str) -> &'static str {
         "changed_payload" | "inventory_changed" => {
             "this app's files changed after it was installed; check it on the Installed page"
         }
-        "invalid_receipt" => "the manager's record of this app is damaged; check it on the Installed page",
+        "invalid_receipt" | "invalid_inventory" | "missing_inventory" => {
+            "the manager's record of this app is damaged; check it on the Installed page"
+        }
         "missing_receipt" => "the installation receipt is missing",
         "receipt_changed" => "the installation receipt changed",
         "missing_export" => "the desktop entry is missing",

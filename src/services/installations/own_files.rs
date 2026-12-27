@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 use super::outside::{begin_removing, change_lock, keep_file, known, load_row, load_unchanged, mark_removed};
 use super::*;
-use crate::services::packages::archive::{EntryKind, Inventory};
+use crate::services::packages::archive::{EntryKind, Inventory, SinceInstall};
 
 /// The review checkbox for deleting original files that were edited.
 pub(super) const ACK_CHANGED_FILES: &str = "delete_changed_files";
@@ -59,11 +59,15 @@ impl Changes {
                 }
                 match originals.remove(&name) {
                     _ if kind.is_dir() && name == "payload" => folders.push(path),
+                    Some(original) if original.since_install == Some(SinceInstall::Added) => {
+                        originals.retain(|path, _| !path.starts_with(&format!("{name}/")));
+                        found.added.push(name);
+                    }
                     Some(original) if kind.is_dir() && original.kind == EntryKind::Dir => folders.push(path),
                     Some(original) if kind.is_file() && original.kind == EntryKind::File => {
                         let digest =
                             crate::services::library::sha256_file(&entry.path()).map_err(std::io::Error::other)?;
-                        if original.sha256.as_deref() != Some(digest.as_str()) {
+                        if original.since_install.is_some() || original.sha256.as_deref() != Some(digest.as_str()) {
                             found.changed.push(name);
                         }
                     }
@@ -71,7 +75,11 @@ impl Changes {
                 }
             }
         }
-        found.missing = originals.into_keys().collect();
+        found.missing = originals
+            .into_iter()
+            .filter(|(_, entry)| entry.since_install != Some(SinceInstall::Added))
+            .map(|(path, _)| path)
+            .collect();
         found.changed.sort();
         found.added.sort();
         Ok(found)
@@ -101,11 +109,13 @@ impl Changes {
 }
 
 fn is_manager_file(name: &str) -> bool {
-    matches!(name, "manifest.json" | "launch.desktop" | "inventory.json" | "icon.png")
-        || (name.starts_with('.') && name.ends_with(".tmp") && !name.contains('/'))
+    matches!(
+        name,
+        "manifest.json" | "launch.desktop" | "inventory.json" | "icon.png" | super::accepted_files::NEXT_INVENTORY
+    ) || (name.starts_with('.') && name.ends_with(".tmp") && !name.contains('/'))
 }
 
-fn listed(names: &[String]) -> String {
+pub(super) fn listed(names: &[String]) -> String {
     let shown = names[..names.len().min(LISTED)].join(", ");
     match names.len().saturating_sub(LISTED) {
         0 => shown,

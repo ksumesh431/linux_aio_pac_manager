@@ -31,6 +31,7 @@ export interface InstallationRow {
     canReveal: boolean;
     canRemove: boolean;
     canCheck: boolean;
+    canAcceptChanges: boolean;
     canUpdateCheck: boolean;
     canRemoveMissing: boolean;
     removalMode: 'remove' | 'missing_entry' | 'forget' | null;

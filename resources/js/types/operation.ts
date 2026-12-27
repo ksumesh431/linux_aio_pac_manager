@@ -425,6 +425,7 @@ export interface CheckPlan {
     missingExports: string[];
     effects: string[];
     warnings: string[];
+    mode: string | null;
 }
 
 export interface SourceDefinition {
@@ -596,6 +597,7 @@ export interface InstallationAction {
     canReveal: boolean;
     canRemove: boolean;
     canCheck: boolean;
+    canAcceptChanges: boolean;
     canRemoveMissing: boolean;
     removalMode: 'remove' | 'missing_entry' | 'forget' | null;
 }

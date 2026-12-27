@@ -37,6 +37,16 @@ pub struct Installation {
 }
 
 impl Installation {
+    /// True when a check found changed files that the user may accept.
+    pub fn can_accept_changes(&self) -> bool {
+        matches!(self.provider.as_str(), "appimage" | "tar")
+            && self.state == "needs_repair"
+            && matches!(
+                self.problem_code.as_deref(),
+                Some("changed_payload" | "inventory_changed" | "missing_payload")
+            )
+    }
+
     /// The removal the user can start now: `remove`, `missing_entry`, `forget` or none.
     pub fn removal_mode(&self) -> Option<&'static str> {
         let problem = self.problem_code.as_deref().unwrap_or_default();

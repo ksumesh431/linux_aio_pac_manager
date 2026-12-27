@@ -188,6 +188,9 @@ pub(super) async fn plan_check(installation: &Installation) -> Result<CheckPlan,
         missing_exports: Vec::new(),
         effects: vec![effect.to_owned()],
         warnings: warning.into_iter().collect(),
+        mode: None,
+        accepted_digest: None,
+        required_acknowledgements: Vec::new(),
     })
 }
 
@@ -204,6 +207,9 @@ pub(super) fn damaged_record(installation: &Installation) -> CheckPlan {
         missing_exports: Vec::new(),
         effects: vec!["Record the problem; nothing else changes.".to_owned()],
         warnings: vec!["The manager's record of this app is damaged. You can remove the record next.".to_owned()],
+        mode: None,
+        accepted_digest: None,
+        required_acknowledgements: Vec::new(),
     }
 }
 
@@ -691,7 +697,7 @@ pub(super) fn keep_unknown_files(paths: &DesktopPaths, installation_key: &str) -
         let name = entry.file_name().to_string_lossy().into_owned();
         let own = matches!(
             name.as_str(),
-            "manifest.json" | "launch.desktop" | "inventory.json" | "icon.png"
+            "manifest.json" | "launch.desktop" | "inventory.json" | "icon.png" | super::accepted_files::NEXT_INVENTORY
         ) || (name.starts_with(".manifest-") && name.ends_with(".tmp"));
         if own && entry.file_type()?.is_file() {
             fs::remove_file(entry.path())?;
