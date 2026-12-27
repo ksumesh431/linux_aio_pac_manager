@@ -478,11 +478,11 @@ async fn an_extra_payload_file_halts_launch_and_is_kept_on_removal(_app: Applica
     fs::write(payload_dir.join("extra.txt"), b"unknown").unwrap();
 
     let record = LaunchRecord::from(find_installation(&installation.public_key).await);
+    let refused = app::services::launch::launch_with(&paths_for(&data), &applications, &record, true).unwrap_err();
+    assert_eq!(refused.code, "inventory_changed");
     assert_eq!(
-        app::services::launch::launch_with(&paths_for(&data), &applications, &record, true)
-            .unwrap_err()
-            .code,
-        "inventory_changed"
+        refused.message,
+        "this app's files changed after it was installed; check it on the Installed page"
     );
     let removed = remove_installed(&provider, &installation.public_key).await;
     assert_eq!(removed.state, operations::STATE_SUCCEEDED, "{:?}", removed.error_code);

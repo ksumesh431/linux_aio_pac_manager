@@ -517,7 +517,10 @@ fn launch_message(code: &'static str) -> &'static str {
         "not_installed" => "this installation is not installed",
         "missing_payload" => "the installed copy is missing",
         "not_executable" => "the installed copy is not executable",
-        "changed_payload" => "the installed copy changed since it was installed",
+        "changed_payload" | "inventory_changed" => {
+            "this app's files changed after it was installed; check it on the Installed page"
+        }
+        "invalid_receipt" => "the manager's record of this app is damaged; check it on the Installed page",
         "missing_receipt" => "the installation receipt is missing",
         "receipt_changed" => "the installation receipt changed",
         "missing_export" => "the desktop entry is missing",
