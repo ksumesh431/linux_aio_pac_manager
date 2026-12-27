@@ -204,7 +204,7 @@ Use F11 in the applicable native environment. Run each adapter's supported signe
 1. Change one original file, add one and delete one. Check gives the reason. The removal review lists changed and added files and needs its checkbox. After removal the added file is in `user-data/<key>/kept-files` and the menu entry is gone.
 2. Change another file between review and confirmation: the removal fails with `changed`.
 3. Edit only the menu entry. Open, Check and Remove work, and the edited entry is kept.
-4. Use a real tar app that writes into its own folder, and apply the owner's Q17 answer when there is one.
+4. Use a real tar app that writes into its own folder. It is refused, then opens after **Accept changes…**, and is refused again after another change. Change a file between review and confirmation: nothing is accepted. Remove it: the added file is kept and an edited original needs the checkbox. Stop the acceptance before and after its SQL write: the operation's check undoes or finishes it.
 5. Delete a guest image, then make Podman unavailable. Only the first is reported as missing. Restore the image: Check returns the app to installed.
 6. Remove a guest app whose recorded profile is not in this release.
 7. Stop a portable and a guest removal at each stage. The operation's check ends each as installed or removed.

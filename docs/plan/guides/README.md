@@ -10,7 +10,7 @@ A **card** says what must be true. A **guide** says exactly how to get there: wh
 |---|---|---|
 | S27 | [S27.md](S27.md) | **Done** ([S27-06](../evidence.md#s27-06--focus-defect-fixed-s27-done)). |
 | S27.a | [S27.a.md](S27.a.md) | Done, see [S27-08](../evidence.md#s27-08--both-defects-fixed-s27a-done). |
-| S27.d | [S27.d.md](S27.d.md) | Steps 1 and 2 done, see [S27-09](../evidence.md#s27-09--s27d-steps-1-and-2-done-q17-open). Step 3 waits for Q17. |
+| S27.d | [S27.d.md](S27.d.md) | Done, see [S27-10](../evidence.md#s27-10--changed-portable-apps-open-again-s27d-done). |
 | S27.b | [S27.b.md](S27.b.md) | Ready. Needs the owner for GitHub and go/no-go. |
 | S27.c | [S27.c.md](S27.c.md) | Ready. Tested script. |
 | S28.a | [notes below](#notes-for-the-s28a-guide) | **Guide needed**, after S27.c. |
@@ -68,7 +68,8 @@ Expected test totals. Run them as a normal user, not as root: three tests check 
 | S27.a steps 3 and 4 | 253 | 0 | 71 |
 | S27.a finished, with the Fedora fix | 254 | 0 | 71 |
 | S27.d step 1 | 260 | 0 | 71 |
-| S27.c | 260 | 0 | 71 |
+| S27.d step 3 | 263 | 0 | 71 |
+| S27.c | 263 | 0 | 71 |
 
 ## Applying a patch
 

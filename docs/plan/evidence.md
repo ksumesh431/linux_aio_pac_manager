@@ -1883,6 +1883,29 @@ M1, M3 and M4 ran a binary built inside the Ubuntu 24.04 VM, in logged-in and un
 - **Tools:** `~/.cache/aio-lab/guests` (`guests2.py`, `journey.py`) and the modes `portable` and `journey` of `~/.cache/aio-lab/vm-s27a/payload/hosts.py`.
 - **Next:** the owner answers Q17. Yes: write the exact step 3, then build it. No: close S27.d.
 
+### S27-10 · Changed portable apps open again; S27.d done
+
+**2026-12-27 · `3a47f69` · S27.d done.** The owner answered Q17: yes, after the user accepts ([D48](02-architecture.md#decision-record), [contract](04-operations.md#accepting-changed-portable-files)). After Check, an AppImage or tar app offers **Accept changes…**. No migration; the inventory format gained one optional field.
+
+| Check | Result |
+|---|---|
+| Format, both clippy runs, frontend checks and build | pass |
+| `cargo test --locked` | 263 passed, 0 failed, 71 ignored |
+| E27.d item 4, AppImage and tar app, release build, Ubuntu 26.04 VM | pass: refused after a change; review names the file; nothing before the box is ticked; a same-size change after the review accepts nothing; opens after acceptance; removal keeps accepted added files and asks before deleting accepted edits |
+| App killed at three points, both formats | before the receipt and between receipt and database: undone, can be accepted again. After the database write: finished |
+| E27.d items 3 and 5 for guests, real Podman on M2, debug build | edited menu entry: Open, Check and Remove work and the entry is kept; deleted image reported and restored image accepted, on Ubuntu, Fedora and Arch. This closes the cells S27-09 left open |
+| Keyboard: check result, Installed, acceptance review and result, removal | 30 of 30 on M1, M3 and M4 |
+| Startup, release build on M2, 20 samples each | p95 1.206 s cold, 1.176 s warm; limits 3 s and 1.5 s. On `2e4ff1d` it was 0.971 s and 0.956 s; the cause of the difference was not examined |
+| Installed list with 500 apps | 26.6 MiB growth, pass |
+| S27.c split script on a copy of `3a47f69` | works unchanged: both clippy runs clean, same tests, 263 passed |
+
+- **Driver faults, not product faults:** the first runs used old page files in the VM, started beside three other VMs, and attached `strace` to a rename's target instead of its source.
+- **By design:** an app that changes its own folder at every start needs a new acceptance each time. An app folder with a link or special file cannot be accepted; Remove works.
+- **Not tested:** a published app that writes into its own folder (the test app is a small compiled program that really does), an app installed by `v0.1.0` and then accepted, Orca, keyboard use on M2, hosted CI. Nothing is pushed.
+- **Still open from [S27-09](#s27-09--s27d-steps-1-and-2-done-q17-open):** the test file that sometimes fails, and the guest image kept after a damaged record is removed.
+- **Tools:** mode `accept` of `~/.cache/aio-lab/vm-s27a/payload/hosts.py`, `~/.cache/aio-lab/guests/entry.py`, `~/.cache/aio-lab/vm-s27/keyboard-s27d-accept.py`.
+- **Next:** [S27.b](guides/S27.b.md).
+
 ### Handoff archive · 2026-12-27
 
 **Historical. Not current.** This is the full text of `AGENT_CONTEXT.md` before it was shortened. Only its headings and link paths were adapted to this file. For the current state read [AGENT_CONTEXT.md](../../AGENT_CONTEXT.md).

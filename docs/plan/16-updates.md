@@ -109,6 +109,8 @@ Use [X03](13-scenarios.md#x03) with before/after stops at reservation, private b
 
 ### Portable
 
+**Accepted changes ([D48](02-architecture.md#decision-record)).** An inventory entry marked `sinceInstall` is a file the app or the user added or changed. An update must list these files in its review, keep the added ones and ask before replacing the changed ones, as removal does. Never treat them as the previous version's own files.
+
 Reuse AppImage/tar inspection and inventory builders, staging a complete new entry. For a bound source, pin the authenticated index ID/arch/channel and verify new bytes before extraction/copy; for a local copy use [local identity evidence](#manual-file-replacements). `.tgz`/`.txz` aliases never override reserved package markers. Never run `AppImageUpdate`, embedded update information, arbitrary delta scripts or an executable to discover version. Verify new executable path and full inventory; a changed or extra user file in the old payload stops replacement before withdrawal. Any entry-point change is manual reviewed choice. Preserve the original artifact and use the U2 slot reservation for a new digest. Smoke-launch both generations in the fixture via the unchanged menu key, with no auto-launch on update.
 
 ### Flatpak

@@ -155,20 +155,31 @@ S06 adds **Check again** on an already installed row. It submits a new `check` o
 
 ### Every state has a way out
 
-**[D45](02-architecture.md#decision-record) · S27.a and S27.d, not implemented.** After any Check, the row offers at least one next step that works from that exact state. A button that is refused every time does not count.
+**[D45](02-architecture.md#decision-record) · S27.a and S27.d, implemented on `main`, not released.** After any Check, the row offers at least one next step that works from that exact state. A button that is refused every time does not count.
 
 | What Check finds | Next step that must work |
 |---|---|
 | Same Flatpak ref and origin, or same host package, at another version | Open and Remove, under the [outside-update contract](16-updates.md#updates-made-outside-the-manager). |
 | Files, Flatpak ref, host package or guest image gone | Record-only cleanup. It removes the manager's record and leftovers and calls no package manager. |
 | Same name but another origin, package manager or architecture | Record-only cleanup. The app itself stays installed. |
-| Portable files changed or added | Remove, after a review that lists the changed and added files and needs its own acknowledgement. Added files are kept and their folder is shown. Opening it again is [Q17](01-requirements.md#decision-checkpoints). |
+| Portable files changed or added | Remove, after a review that lists the changed and added files and needs its own acknowledgement. Added files are kept and their folder is shown. Or [accept the changes](#accepting-changed-portable-files) and open it again. |
 | Only the menu entry was edited | Open and Remove. The edited entry is never overwritten or deleted without its own confirmation. |
 | Guest image present, but its package or entry differs | Remove the exact image and container this installation owns, by ID and labels. |
 | Stored receipt damaged | Record-only cleanup that moves the files to `user-data/<key>/kept-files` and names that folder. |
 | Installed host package has no app to open | Listed with the reason; Remove. |
 | An install or removal was interrupted | The operation's own check ends it as installed or removed. An install that did nothing frees its slot. |
 | Flatpak, Podman or the package manager cannot be read | Check again, naming the missing tool. Nothing is treated as gone and nothing is cleaned up. |
+
+### Accepting changed portable files
+
+**[D48](02-architecture.md#decision-record) · S27.d, implemented on `main`, not released.** After Check reports changed files, an AppImage or tar app offers **Accept changes…** next to Remove.
+
+1. The review lists changed, added and deleted files and changed permissions, and needs its own checkbox. It says that the manager cannot tell who made the change.
+2. The plan pins the digest of a new inventory of the whole payload. Apply reads every file again under the app lock. Any difference ends as `changed` and accepts nothing.
+3. Links and special files, a missing or non-executable main file, and an unreadable original file list cannot be accepted. The operation says so; Remove still works.
+4. Write order: `inventory.next.json`, `manifest.json`, the SQL row, then rename to `inventory.json`. The SQL row decides. After a stop, the operation's own check finishes an acceptance the row contains and undoes one it does not.
+5. Inventory entries carry `sinceInstall: added | changed`, so removal treats accepted files like unaccepted ones. Old inventories have no such field and keep their digest.
+6. The version, artifact pin, installation key and `installed_at` stay. Launch never accepts anything.
 
 ## Cancellation and retry
 

@@ -1,23 +1,22 @@
 # AIO PAC Manager — current handoff
 
-**Updated:** 2026-12-27 · **Active card:** [S27.a](docs/plan/work/06-updates.md#s27a) · **Released:** `v0.1.0` (tag on `424930eb`) · **Limit:** 12 KB; move finished detail to the [ledger](docs/plan/evidence.md).
+**Updated:** 2026-12-27 · **Active card:** none; next is [S27.b](docs/plan/work/06-updates.md#s27b) · **Released:** `v0.1.0` (tag on `424930eb`) · **Limit:** 12 KB; move finished detail to the [ledger](docs/plan/evidence.md).
 
 Everything this page held before 2026-12-27 is in the [handoff archive](docs/plan/evidence.md#handoff-archive--2026-12-27).
 
 ## Next exact action
 
-1. **Finish S27.d** ([guide](docs/plan/guides/S27.d.md)). Steps 1 and 2 are done ([S27-09](docs/plan/evidence.md#s27-09--s27d-steps-1-and-2-done-q17-open)). Step 3 waits for the owner's answer to [Q17](docs/plan/01-requirements.md#decision-checkpoints). Yes: write the exact step, then build it. No: close the card.
-2. **S27.b, `v0.1.1`** ([guide](docs/plan/guides/S27.b.md)). The owner first enables **Required reviewers** on the GitHub `release` environment.
-3. **S27.c** ([guide](docs/plan/guides/S27.c.md)), then stop and write the S28.a guide in a stronger session.
+1. **S27.b, `v0.1.1`** ([guide](docs/plan/guides/S27.b.md)). The owner first enables **Required reviewers** on the GitHub `release` environment.
+2. **S27.c** ([guide](docs/plan/guides/S27.c.md)), then stop and write the S28.a guide in a stronger session.
 
 ## Starting a new chat
 
 Nothing needs to be explained again. Read this page, then the [guide](docs/plan/guides/README.md) of the first unfinished card above, and continue there.
 
 - **What the owner wants.** Most coding will be done by a cheaper, low-effort model, so documents must be detailed, tested and step by step (D47). A stronger session writes the next guide just before it is needed. Explain things to the owner in plain language and be clear about what was not tested.
-- **What happened on 2026-12-27.** The whole plan was reviewed; the owner approved the new order, six working rules and the guides. The fixes for S27.a and S27.d and the S27.c split were built and tested in a separate Linux copy, then stored as patches and a script in `docs/plan/guides/`. S27 was then closed, with one focus fix (`65b6795`). All work is committed on `main` and not pushed.
-- **Waiting for the owner.** Q17: may a portable app that changed its own files open again after the user sees the changes and accepts them once? Recommended: yes. It blocks only S27.d step 3. Q16 is needed before S33.
-- **History.** Decisions D41–D47 are in the [decision record](docs/plan/02-architecture.md#decision-record); findings and test results are in S27-02 to [S27-06](docs/plan/evidence.md#s27-06--focus-defect-fixed-s27-done).
+- **What happened on 2026-12-27.** The whole plan was reviewed; the owner approved the new order, six working rules and the guides. The fixes for S27.a and S27.d and the S27.c split were built and tested in a separate Linux copy, then stored as patches and a script in `docs/plan/guides/`. S27, S27.a and S27.d were then closed. All work is committed on `main` and not pushed.
+- **Waiting for the owner.** Required reviewers on the GitHub `release` environment, before S27.b. Q16, before S33.
+- **History.** Decisions D41–D48 are in the [decision record](docs/plan/02-architecture.md#decision-record); findings and test results are in S27-02 to [S27-10](docs/plan/evidence.md#s27-10--changed-portable-apps-open-again-s27d-done).
 
 ## Read in this order
 
@@ -35,18 +34,17 @@ Nothing needs to be explained again. Read this page, then the [guide](docs/plan/
 | S23 | Done. `v0.1.0` published and verified ([S23-22](docs/plan/evidence.md#s23-22--production-release-gono-go-and-v010-publication)). |
 | S27 | Done. Read-only update check for portable apps from a signed index, verified on M1–M4 ([S27-06](docs/plan/evidence.md#s27-06--focus-defect-fixed-s27-done)). |
 | S27.a | Done. Host packages and Flatpaks changed outside the manager always have a next step ([S27-08](docs/plan/evidence.md#s27-08--both-defects-fixed-s27a-done)). |
-| S27.d | **Active.** AppImage, archive and guest apps have a way out, tested on real systems. Only Q17 is open. |
+| S27.d | Done. AppImage, archive and guest apps always have a next step, and a changed portable app opens again after the user accepts ([S27-10](docs/plan/evidence.md#s27-10--changed-portable-apps-open-again-s27d-done)). |
 | S27.b, S27.c | Next, in this order. Guides ready. |
 | Order after that | S28.a → S29 → S28.b → S29.a → S29.b (`v0.2.0`) → S35 → S34 → S34.a → S30–S30.c → S31 → S32 → S33 → S34.b → S36 |
 | Deferred | S30.d–S30.f until after S36; Snap S24–S26 (Q11 open); S18 Popular last, with the owner as publisher. |
 
-**Last checks:** full check on `8570c91`: 260 tests passed, 0 failed, 71 ignored ([S27-09](docs/plan/evidence.md#s27-09--s27d-steps-1-and-2-done-q17-open)). Hosted CI last passed on `0a532cf`. Launch p95 on `2e4ff1d`: 0.971 s cold, 0.956 s warm.
+**Last checks:** full check on `3a47f69`: 263 tests passed, 0 failed, 71 ignored ([S27-10](docs/plan/evidence.md#s27-10--changed-portable-apps-open-again-s27d-done)). Hosted CI last passed on `0a532cf`. Launch p95: 1.206 s cold, 1.176 s warm.
 
 ## Known defects
 
 - **Published `v0.1.0` only:** no native install on Fedora 43, and Flathub apps with a `.Locale` extension cannot be removed. Fixed on `main` ([S27-08](docs/plan/evidence.md#s27-08--both-defects-fixed-s27a-done)).
 - **Published `v0.1.0` only:** apps changed outside the manager get stuck. Fixed on `main` by S27.a and S27.d.
-- **A portable app that changed its own files cannot be opened again** until Q17 is decided. Remove works.
 - **`tests/installations.rs` fails in about 2% of parallel runs** with `in_use`; removing a damaged guest record leaves its image on disk ([S27-09](docs/plan/evidence.md#s27-09--s27d-steps-1-and-2-done-q17-open)).
 - **Update checks reach few real apps.** Flatpak, host, guest and downloaded portable apps all report that no check is available until their cards land.
 - Slackware guest packages do not resolve missing dependencies.
@@ -55,12 +53,12 @@ Nothing needs to be explained again. Read this page, then the [guide](docs/plan/
 
 - One per-user Linux app. Only the embedded desktop may manage the machine; the browser build is preview-only (D02).
 - Hybrid installs (D40): matching packages install on the host after authorization; foreign ones run in one persistent rootless Podman container per app that shares the host home.
-- Outside updates of the same Flatpak or host package are accepted (D41). Every state has a way out (D45). Low-effort work follows a guide (D47).
+- Outside updates of the same Flatpak or host package are accepted (D41). Every state has a way out (D45). Changed portable files open again only after the user accepts them (D48). Low-effort work follows a guide (D47).
 - Phase 2 order and the `v0.1.1` and `v0.2.0` releases (D42, D46). Phase 2 accessibility gate (D44).
 - Supported hosts: Ubuntu 24.04 and 26.04, Fedora 43 and Arch, x86_64. Guest support covers Ubuntu, Fedora and Arch; other guest formats are not officially supported (D38, D39).
 - Accessibility has never been passed. The earlier waivers (S01, S10, S23) cover only those cards.
 - The Plasma Xorg exception used in S12–S18 does not carry over. M4 is required.
-- **Open owner questions:** Q17 portable apps that change their own files (before S27.d step 3), Q16 automatic Flatpak updates without advisories (before S33), Q13 advisory publisher (S32), Q11 Snap scope, D14/D15 idle-memory ceiling.
+- **Open owner questions:** Q16 automatic Flatpak updates without advisories (before S33), Q13 advisory publisher (S32), Q11 Snap scope, D14/D15 idle-memory ceiling.
 
 ## Environment
 

@@ -42,7 +42,7 @@ Start S27 only at the recorded [Phase 2 entry gate](../README.md#phase-2). Follo
 1. Portable removal lists changed and added files, asks before deleting changed ones and keeps added ones. An edited menu entry never blocks anything.
 2. A guest whose image is gone gets record-only cleanup. A Podman failure changes no state. Removal does not depend on the current guest profile.
 3. An interrupted removal and a damaged record both have a working next step.
-4. Opening a portable app that changed its own files waits for [Q17](../01-requirements.md#decision-checkpoints). Do not build it before the owner answers.
+4. A portable app that changed its own files can open again after the user [accepts those changes](../04-operations.md#accepting-changed-portable-files).
 5. Run E27.d with real portable apps and real Ubuntu, Fedora and Arch guests.
 
 **Gate:** E27.d, X01–X04, X06–X08, and the X05 delta. Stop if removal deletes a file it did not list.
