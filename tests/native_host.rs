@@ -12,6 +12,7 @@ use app::services::installations::AppImageProvider;
 use app::services::launch::{self, LaunchRecord};
 use app::services::library::{generate_key, read_receipt_in, sha256_hex};
 use app::services::operations::{self, Intent, KIND_CHECK, KIND_INSTALL, KIND_REMOVE};
+use app::services::packages::host::{HostManager, resolve};
 use laravel::testing::prelude::*;
 use tempfile::{TempDir, tempdir};
 
@@ -555,6 +556,44 @@ async fn a_receipt_file_that_was_written_before_a_stop_is_finished_by_check(_app
     assert_eq!(host.open(row(&key).await), Err("missing_receipt"));
     host.check(&key).await;
     assert_eq!(host.open(row(&key).await), Ok(()));
+    Ok(())
+}
+
+/// Like dnf5 5.2.17 on Fedora 43: without root it only plans a transaction it will not run.
+const DNF5: &str = r#"#!/bin/sh
+case "$*" in
+  *--downloadonly*) ;;
+  *) echo "The requested operation requires superuser privileges." >&2; exit 1 ;;
+esac
+for arg; do case "$arg" in --store=*) store=${arg#--store=} ;; esac; done
+echo '{"rpms":[{"action":"Install","nevra":"desk-clock-0:1.0-1.x86_64"}]}' > "$store/transaction.json"
+"#;
+
+#[laravel::test]
+async fn a_fedora_package_is_planned_without_root(_app: Application) -> laravel::Result<()> {
+    let host = FakeHost::new().await;
+    let rpm = "#!/bin/sh\necho \"package desk-clock is not installed\"; exit 1\n";
+    for (name, script) in [("dnf5", DNF5), ("rpm", rpm)] {
+        let path = host.path("usr/bin").join(name);
+        fs::write(&path, script).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let manager = HostManager::Dnf5 {
+        release: "43".to_owned(),
+    };
+
+    let plan = resolve(
+        &manager,
+        &host.path("desk-clock.rpm"),
+        "desk-clock",
+        "1.0-1",
+        "x86_64",
+        &host.path("scratch"),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(plan.resolved, ["desk-clock-0:1.0-1.x86_64"]);
     Ok(())
 }
 

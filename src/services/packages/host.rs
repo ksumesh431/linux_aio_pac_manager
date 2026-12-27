@@ -720,6 +720,8 @@ pub async fn resolve(
                     "--setopt=localpkg_gpgcheck=0".to_owned(),
                     "-y".to_owned(),
                     "install".to_owned(),
+                    // Without this, dnf5 refuses to plan for a user who is not root.
+                    "--downloadonly".to_owned(),
                     format!("--store={}", txn.display()),
                     payload_text.clone(),
                 ],
