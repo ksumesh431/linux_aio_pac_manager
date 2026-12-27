@@ -6,7 +6,7 @@ are not part of the release and live under `~/.cache/aio-s10`.
 ## Base
 
 - Ubuntu 24.04 cloud image: `~/.cache/aio-s10/noble-server-cloudimg-amd64.img`
-- QEMU 11 and firmware extracted under `/tmp/aio-s10/qemu`
+- QEMU and its firmware: run `tests/e2e/setup-lab.sh`, then use `qemu-system-x86_64` from the lab folder (or the system one, if the script reports that)
 - GNOME overlay: `~/.cache/aio-s10/vm-gnome` (SSH `127.0.0.1:2221`)
 - Plasma overlay: S23 provisioned `~/.cache/aio-s10/vm-s23-plasma/disk.qcow2` (SSH `127.0.0.1:2222`, same lab SSH identity as the GNOME base). It uses Ubuntu 24.04.5 with Plasma 5.27.12/KWin 5.27.11 Xorg and Dolphin 23.08.5. It is a separate overlay backed by the GNOME lab disk; leave the backing disk read-only while the Plasma overlay is in use.
 
@@ -17,11 +17,8 @@ QEMU is started with KVM, `virtio-gpu-pci`, a USB tablet, a user-mode network
 forward and a QEMU monitor socket. Use:
 
 ```sh
-QEMU_MODULE_DIR=/tmp/aio-s10/qemu/root/usr/lib/x86_64-linux-gnu/qemu \
-LD_LIBRARY_PATH=/tmp/aio-s10/qemu/root/usr/lib/x86_64-linux-gnu \
-  /tmp/aio-s10/qemu/root/usr/bin/qemu-system-x86_64 \
-  -L /tmp/aio-s10/qemu/root/usr/share/qemu \
-  -bios /tmp/aio-s10/qemu/root/usr/share/qemu/bios-256k.bin \
+. "${AIO_LAB_ROOT:-$HOME/.cache/aio-lab}/env.sh"
+qemu-system-x86_64 \
   -machine q35,accel=kvm -cpu host -smp 4 -m 6144 \
   -drive file=.../disk.qcow2,if=virtio,format=qcow2 \
   -drive file=.../seed.img,if=virtio,format=raw \

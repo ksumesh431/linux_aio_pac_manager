@@ -24,6 +24,8 @@ System packages (installed with root): `build-essential`, `pkg-config`, `cmake`,
 `librsvg2-dev`, `libxdo-dev`, `libssl-dev`, `patchelf`, `xdg-utils`, `sqlite3`,
 `libsqlite3-dev`.
 
+Desktop test tools (WebKitWebDriver, `tauri-driver`, QEMU): run `tests/e2e/setup-lab.sh`. It needs no root and keeps everything in `~/.cache/aio-lab`.
+
 ## Database
 
 SQLite, at `storage/app/database.sqlite` in web/server mode. The desktop build
