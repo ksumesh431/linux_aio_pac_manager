@@ -9,6 +9,7 @@ use rusqlite::{Connection, OpenFlags};
 use crate::models::Installation;
 use crate::services::installations;
 use crate::services::library::{AppLock, DesktopPaths, app_lock, desktop_data_dir};
+use crate::services::observed::{self, Observed};
 use crate::services::packages::appimage::{self, FUSE_DEVICE};
 use crate::services::packages::guest;
 
@@ -406,12 +407,7 @@ fn verify_native_record(
         return Err(LaunchError::new("receipt_changed", "the installation receipt changed"));
     }
     let crate::services::library::Locator::Native {
-        manager,
-        package,
-        version,
-        arch,
-        executable,
-        ..
+        package, executable, ..
     } = &disk_receipt.locator
     else {
         return Err(LaunchError::new(
@@ -421,25 +417,34 @@ fn verify_native_record(
     };
     let host_manager = host::detect()
         .ok_or_else(|| LaunchError::new("host_manager_changed", "the host package manager is not available"))?;
-    if host_manager.id() != manager {
+    let found = host::query_sync(&host_manager, package);
+    same_app(observed::host(&disk_receipt.locator, &host_manager, found))?;
+    if !executable.first().is_some_and(|path| host::host_path(path).exists()) {
         return Err(LaunchError::new(
-            "host_manager_changed",
-            "the host package manager changed since this app was installed",
+            "missing_entry",
+            "the program moved or is missing; check this app on the Installed page",
         ));
     }
-    match host::query_sync(&host_manager, package) {
-        Ok(Some(observed)) if observed.version == *version && observed.arch == *arch => {}
-        _ => {
-            return Err(LaunchError::new(
-                "not_installed",
-                "the host package is not installed or changed",
-            ));
-        }
-    }
-    if executable.is_empty() || !host::host_path(&executable[0]).exists() {
-        return Err(LaunchError::new("missing_entry", "the recorded executable is missing"));
-    }
     Ok(disk_receipt)
+}
+
+/// The same app may be started at any version its own package manager installed.
+fn same_app(observed: Observed) -> Result<(), LaunchError> {
+    match observed {
+        Observed::Exact | Observed::Updated(_) => Ok(()),
+        Observed::Absent(code) => Err(LaunchError::new(
+            code,
+            "this app was removed outside AIO PAC Manager; check it on the Installed page",
+        )),
+        Observed::Different(code) => Err(LaunchError::new(
+            code,
+            "a different app is installed under this name; check it on the Installed page",
+        )),
+        Observed::Unavailable(code) => Err(LaunchError::new(
+            code,
+            "the package manager for this app did not answer; try again",
+        )),
+    }
 }
 
 fn verify_flatpak_record(
@@ -479,13 +484,7 @@ fn verify_flatpak_record(
     }
     #[cfg(feature = "flatpak")]
     {
-        let crate::services::library::Locator::Flatpak {
-            scope,
-            reference,
-            origin,
-            commit,
-        } = &disk_receipt.locator
-        else {
+        let crate::services::library::Locator::Flatpak { scope, reference, .. } = &disk_receipt.locator else {
             return Err(LaunchError::new(
                 "invalid_locator",
                 "the recorded entry is not a Flatpak ref",
@@ -497,27 +496,10 @@ fn verify_flatpak_record(
                 "only user Flatpak refs can be launched",
             ));
         }
-        match crate::services::packages::flatpak::observe(reference) {
-            Ok(Some(installed)) if installed.commit == *commit && installed.origin == *origin => {}
-            Ok(Some(_)) => {
-                return Err(LaunchError::new(
-                    "external_drift",
-                    "the Flatpak ref changed since it was installed",
-                ));
-            }
-            Ok(None) => {
-                return Err(LaunchError::new(
-                    "missing_payload",
-                    "the Flatpak ref is no longer installed",
-                ));
-            }
-            Err(_) => {
-                return Err(LaunchError::new(
-                    "provider_unavailable",
-                    "the Flatpak provider is unavailable",
-                ));
-            }
-        }
+        let found = crate::services::packages::flatpak::observe(reference)
+            .map(|found| found.map(|found| (found.origin, found.commit)))
+            .map_err(|error| error.code);
+        same_app(observed::flatpak(&disk_receipt.locator, found))?;
         Ok(disk_receipt)
     }
     #[cfg(not(feature = "flatpak"))]

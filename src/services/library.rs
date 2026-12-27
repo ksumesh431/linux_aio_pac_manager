@@ -722,13 +722,8 @@ pub fn receipt_bytes(receipt: &Receipt) -> Result<Vec<u8>, LibraryError> {
     serde_json::to_vec(receipt).map_err(|error| LibraryError::Receipt(format!("cannot serialize the receipt: {error}")))
 }
 
-/// Write a receipt into an installation directory without replacing an existing one.
-pub fn write_receipt_in(dir: &Path, receipt: &Receipt) -> Result<String, LibraryError> {
-    ensure_private_dir(dir)?;
-    let bytes = receipt_bytes(receipt)?;
-    let digest = sha256_hex(&bytes);
+fn write_receipt_temp(dir: &Path, bytes: &[u8]) -> Result<PathBuf, LibraryError> {
     let temp = dir.join(format!(".manifest-{}.tmp", &generate_key()[..12]));
-
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -737,9 +732,30 @@ pub fn write_receipt_in(dir: &Path, receipt: &Receipt) -> Result<String, Library
         options.mode(0o600);
     }
     let mut file = options.open(&temp)?;
-    file.write_all(&bytes)?;
+    file.write_all(bytes)?;
     file.sync_all()?;
-    drop(file);
+    Ok(temp)
+}
+
+/// Replace the receipt of an installed copy in one step.
+pub fn replace_receipt_in(dir: &Path, receipt: &Receipt) -> Result<String, LibraryError> {
+    ensure_private_dir(dir)?;
+    let bytes = receipt_bytes(receipt)?;
+    let temp = write_receipt_temp(dir, &bytes)?;
+    if let Err(error) = fs::rename(&temp, dir.join("manifest.json")) {
+        let _ = fs::remove_file(&temp);
+        return Err(error.into());
+    }
+    File::open(dir)?.sync_all()?;
+    Ok(sha256_hex(&bytes))
+}
+
+/// Write a receipt into an installation directory without replacing an existing one.
+pub fn write_receipt_in(dir: &Path, receipt: &Receipt) -> Result<String, LibraryError> {
+    ensure_private_dir(dir)?;
+    let bytes = receipt_bytes(receipt)?;
+    let digest = sha256_hex(&bytes);
+    let temp = write_receipt_temp(dir, &bytes)?;
 
     let target = dir.join("manifest.json");
     let outcome = match fs::hard_link(&temp, &target) {
