@@ -1939,6 +1939,39 @@ M1, M3 and M4 ran a binary built inside the Ubuntu 24.04 VM, in logged-in and un
 
 **Next exact step.** The owner decides how to handle the two defects. After a fix, build a new candidate and repeat steps 4 and 5 in full, then finish "Tested matrix" in `packaging/README.release.md.in`. Driver: `~/.cache/aio-lab/upgrade/upgrade.py`.
 
+### S27-12 · Both guest defects fixed; final checks paused part way
+
+**Date:** 2026-12-27 · **Candidate:** `4f17d91` (local, not pushed, not tagged) · **Card:** S27.b, in progress. The owner asked to fix both defects, finish S27.b and push `main` once the checks pass, then paused the work for the night.
+
+**Fixes** (`4f17d91`). Containers that mount app folders get `label=disable` when SELinux is active, as opening already did. Every package family now accepts the pinned public base image at planning, install and Fedora repository sync, through the shared helpers `ensure_runtime_image` and `runtime_image_matches`. Source selection treats a guest profile as available when Podman answers; it used to need the local test image. Two new tests fail without the fixes. **Not fixed:** AUR recipes need a builder image that is not published; this is now a stated limitation.
+
+**Full check:** 265 passed, 0 failed, 71 ignored; formatting, both clippy runs, frontend and the Flatpak test pass. One lint error in a new test was fixed before the commit.
+
+| Candidate file | SHA-256 |
+|---|---|
+| `aio-pac-manager_0.1.1-1_amd64.deb` | `698a12d554860fe177064651aed2bd370024ce240afc7bcc1fb4dbaa193e500a` |
+| `aio-pac-manager-0.1.1-1.fc43.x86_64.rpm` | `79862fcaa2c258f19b7a196bc20d7be6a2710787c189f69de67a5434b08b4b6c` |
+| `aio-pac-manager-0.1.1-1-x86_64.pkg.tar.zst` | `d2a0b8006d0211ec0d9ae2b0786814d90ecdbff331b972fd017d60308bf067ff` |
+
+| Check on this candidate | Ubuntu 24.04 | Ubuntu 26.04 | Fedora 43 | Arch |
+|---|---|---|---|---|
+| Upgrade over `v0.1.0`: host package, AppImage, tar | pass | pass | pass | pass |
+| Guest app after the upgrade | installs, removed; opening passed in the clean install | pass | installs, removed; opening passed in the clean install | pass |
+| Clean install, all four formats, guest included | pass | pass | pass | pass |
+| Flathub app changed outside, then recovered | pass, see note | **to do** | **to do** | **to do** |
+| E27.a outside changes (`hosts.py main`) | not planned | **to do** | pass, 23 of 23 | pass, 23 of 23 |
+
+- **Guest packages covered:** 24.04 Arch and Fedora; 26.04 Fedora and Arch; Fedora Ubuntu and Arch; Arch Ubuntu.
+- **First start of a guest app is slow** on Ubuntu and Fedora: 24 to 86 s, then 0.4 s. Podman copies the image once there. The first upgrade runs gave up after 40 s and reported a failure; the app did start. Added to the known limitations.
+- **24.04 Flathub note:** every Flathub row passed. The script then failed to find a button while repeating the host-package step, which had passed twice on that system.
+- **Update journey** (`updates_lifecycle.py`) passes with the installed package on 24.04.
+- **Packaged lifecycle:** install and uninstall with data kept pass on 24.04. The check after reinstalling is **not passed yet**: the script pressed "Check for updates" instead of "Check"; the script is fixed, the rerun did not finish.
+- **E27.d guests, real Podman, debug build of the same code:** Ubuntu guest 20 of 20. Fedora and Arch guests **to do**.
+
+**Still to do:** the cells above; on Ubuntu 26.04 `hosts.py` modes `main`, `e27a`, `portable`, `accept` and the packaged lifecycle; `guests2.py dnf` and `pacman`; launch and idle budgets on a quiet machine; the "Tested matrix" text (draft: `~/.cache/aio-lab/tested-matrix-draft.md`, valid only if everything passes); then commit and push `main`. No tag.
+
+**Lab.** `~/.cache/aio-lab/gate-seq.sh fedora arch ubuntu` runs the VM part, one system at a time, and deletes each disk. `DISKS=<folder>` puts the disks elsewhere; the owner allowed the folder `aio-lab-vms` on the 1 TB disk, which must be mounted first. `disk-guard.sh` freezes the VMs below 4 GB free. The build VM's disk was deleted; a new build needs a fresh overlay on `vm-s27/built.qcow2` with Node copied in.
+
 ### Handoff archive · 2026-12-27
 
 **Historical. Not current.** This is the full text of `AGENT_CONTEXT.md` before it was shortened. Only its headings and link paths were adapted to this file. For the current state read [AGENT_CONTEXT.md](../../AGENT_CONTEXT.md).
