@@ -301,6 +301,16 @@ pub fn labels_for(
     ]
 }
 
+/// The labels that prove who owns an image. They stay valid when a profile changes.
+pub fn owner_labels(operation_key: &str, installation_key: &str, role: &str) -> Vec<(String, String)> {
+    vec![
+        (label_key("manager"), "aio-pac-manager".to_owned()),
+        (label_key("operation"), operation_key.to_owned()),
+        (label_key("installation"), installation_key.to_owned()),
+        (label_key("role"), role.to_owned()),
+    ]
+}
+
 pub fn container_name(role: &str, operation_key: &str, installation_key: &str) -> Result<String, GuestError> {
     if !matches!(role, "installer" | "launch" | "builder" | "app") {
         return Err(GuestError::new("invalid_label", "the guest role is not supported"));
@@ -455,6 +465,23 @@ pub async fn image_exists(reference: &str) -> bool {
     .await
     .map(|output| output.code == Some(0))
     .unwrap_or(false)
+}
+
+/// Like `image_exists`, but a Podman failure is an error and not "missing".
+pub async fn image_present(reference: &str) -> Result<bool, GuestError> {
+    let output = podman(
+        RunnerAction::Inspect,
+        ["image".to_owned(), "exists".to_owned(), reference.to_owned()],
+    )
+    .await?;
+    match output.code {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => Err(GuestError::new(
+            "provider_unavailable",
+            "Podman could not read the guest images",
+        )),
+    }
 }
 
 pub async fn inspect_image(reference: &str) -> Result<GuestImage, GuestError> {
@@ -1085,7 +1112,15 @@ pub fn verify_image_sync(
         .output()
         .map_err(|error| GuestError::new("provider_unavailable", error.to_string()))?;
     if !output.status.success() {
-        return Err(GuestError::new("image_missing", "the guest image is missing"));
+        let missing = podman_sync(vec!["image".to_owned(), "exists".to_owned(), reference.to_owned()])?;
+        return Err(if missing.status.code() == Some(1) {
+            GuestError::new(
+                "missing_image",
+                "the container image of this app is missing; check the app",
+            )
+        } else {
+            GuestError::new("provider_unavailable", "Podman did not answer; try again")
+        });
     }
     let value: serde_json::Value = serde_json::from_slice(&output.stdout)
         .map_err(|_| GuestError::new("invalid_engine_output", "the image JSON is invalid"))?;

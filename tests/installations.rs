@@ -342,7 +342,9 @@ async fn removal_withdraws_only_the_owned_copy_and_is_idempotent(_app: Applicati
 }
 
 #[laravel::test]
-async fn removal_refuses_an_in_use_or_changed_copy(_app: Application) -> laravel::Result<()> {
+async fn removal_refuses_an_in_use_copy_and_asks_before_deleting_changed_files(
+    _app: Application,
+) -> laravel::Result<()> {
     let temp = tempdir().unwrap();
     let data = temp.path().join("data");
     let applications = temp.path().join("applications");
@@ -404,8 +406,24 @@ async fn removal_refuses_an_in_use_or_changed_copy(_app: Application) -> laravel
         installation.revision,
         "remove",
     )
-    .await;
-    assert_eq!(plan.unwrap_err().code, "changed_payload");
+    .await
+    .unwrap();
+    assert_eq!(plan.required_acknowledgements, ["delete_changed_files"]);
+    assert!(plan.warnings[0].contains("payload/app.AppImage"), "{:?}", plan.warnings);
+
+    // Another change after the review must stop the removal.
+    fs::write(data.join("apps").join(&key).join("notes.txt"), b"new").unwrap();
+    let failure = provider
+        .apply(&operations::Plan {
+            operation_key: plan.operation_key.clone(),
+            kind: KIND_REMOVE.to_owned(),
+            removal: Some(plan),
+            ..operations::Plan::default()
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(failure, operations::Failure::Known(code) if code == "changed"));
+    assert_eq!(find_installation(&key).await.state, "installed");
     Ok(())
 }
 
@@ -443,7 +461,7 @@ async fn lab_real_appimage_installs_and_launches(_app: Application) -> laravel::
 }
 
 #[laravel::test]
-async fn an_extra_payload_file_halts_launch_and_removal(_app: Application) -> laravel::Result<()> {
+async fn an_extra_payload_file_halts_launch_and_is_kept_on_removal(_app: Application) -> laravel::Result<()> {
     let temp = tempdir().unwrap();
     let data = temp.path().join("data");
     let applications = temp.path().join("applications");
@@ -466,16 +484,11 @@ async fn an_extra_payload_file_halts_launch_and_removal(_app: Application) -> la
             .code,
         "inventory_changed"
     );
-    let plan = installations::plan_remove(
-        &paths_for(&data),
-        &applications,
-        &installation.public_key,
-        &generate_key(),
-        installation.revision,
-        "remove",
-    )
-    .await;
-    assert_eq!(plan.unwrap_err().code, "inventory_changed");
+    let removed = remove_installed(&provider, &installation.public_key).await;
+    assert_eq!(removed.state, operations::STATE_SUCCEEDED, "{:?}", removed.error_code);
+    assert!(!data.join("apps").join(&installation.public_key).exists());
+    let kept = data.join("user-data").join(&installation.public_key).join("kept-files");
+    assert_eq!(fs::read(kept.join("extra.txt")).unwrap(), b"unknown");
     Ok(())
 }
 
@@ -711,7 +724,7 @@ async fn a_check_observes_exactly_and_repairs_only_a_missing_export(_app: Applic
 }
 
 #[laravel::test]
-async fn drift_is_recorded_without_changing_files_or_offering_cleanup(_app: Application) -> laravel::Result<()> {
+async fn an_edited_menu_entry_is_no_problem_and_is_kept_on_removal(_app: Application) -> laravel::Result<()> {
     let temp = tempdir().unwrap();
     let data = temp.path().join("data");
     let applications = temp.path().join("applications");
@@ -726,24 +739,24 @@ async fn drift_is_recorded_without_changing_files_or_offering_cleanup(_app: Appl
     let plan = installations::plan_check(&paths_for(&data), &applications, &key, installation.revision)
         .await
         .unwrap();
-    assert_eq!(plan.status, "drift");
-    assert_eq!(plan.problem_code.as_deref(), Some("changed_export"));
-    let operation = run_check(&provider, &key).await;
-    assert_eq!(operation.state, operations::STATE_SUCCEEDED);
-    let observed = find_installation(&key).await;
-    assert_eq!(observed.state, "needs_repair");
-    assert_eq!(observed.problem_code.as_deref(), Some("changed_export"));
-    assert_eq!(fs::read(&export).unwrap(), b"user changed this\n");
-    let cleanup = installations::plan_remove(
+    assert_eq!(plan.status, "exact");
+    let launched = app::services::launch::launch_with(
         &paths_for(&data),
         &applications,
-        &key,
-        &generate_key(),
-        observed.revision,
-        "missing_entry",
-    )
-    .await;
-    assert_eq!(cleanup.unwrap_err().code, "not_missing");
+        &LaunchRecord::from(find_installation(&key).await),
+        true,
+    );
+    assert!(launched.is_ok(), "an edited menu entry must not block Open");
+    drop(launched.unwrap().wait());
+
+    let removed = remove_installed(&provider, &key).await;
+    assert_eq!(removed.state, operations::STATE_SUCCEEDED, "{:?}", removed.error_code);
+    assert!(!export.exists());
+    let kept = data.join("user-data").join(&key).join("kept-files");
+    assert_eq!(
+        fs::read(kept.join(export.file_name().unwrap())).unwrap(),
+        b"user changed this\n"
+    );
     Ok(())
 }
 
@@ -999,6 +1012,10 @@ async fn an_old_key_cannot_remove_a_later_reinstall(_app: Application) -> larave
 use app::services::packages::archive::Compression;
 
 async fn remove_installed(provider: &AppImageProvider, key: &str) -> Operation {
+    remove_as(provider, key, "remove").await
+}
+
+async fn remove_as(provider: &AppImageProvider, key: &str, mode: &str) -> Operation {
     let installation = find_installation(key).await;
     let operation = operations::submit(
         &generate_key(),
@@ -1008,7 +1025,7 @@ async fn remove_installed(provider: &AppImageProvider, key: &str) -> Operation {
             marker: "remove".to_owned(),
             installation_key: Some(key.to_owned()),
             expected_revision: Some(installation.revision),
-            mode: Some("remove".to_owned()),
+            mode: Some(mode.to_owned()),
             ..Intent::default()
         },
     )
@@ -1221,7 +1238,7 @@ async fn a_wrapped_tar_uses_one_root_and_fails_source_only_or_changed_input(_app
 }
 
 #[laravel::test]
-async fn a_changed_tar_tree_halts_removal_without_deleting_unknown_files(_app: Application) -> laravel::Result<()> {
+async fn a_changed_tar_app_is_removed_after_an_acknowledgement(_app: Application) -> laravel::Result<()> {
     let temp = tempdir().unwrap();
     let data = temp.path().join("data");
     let applications = temp.path().join("applications");
@@ -1233,29 +1250,128 @@ async fn a_changed_tar_tree_halts_removal_without_deleting_unknown_files(_app: A
     assert_eq!(install(&provider, intent).await.state, operations::STATE_SUCCEEDED);
     let installation = Installation::query().first().await?.unwrap();
     let app_dir = data.join("apps").join(&installation.public_key);
+    // The app updated itself: one original changed, one file added.
+    fs::write(app_dir.join("payload/data.txt"), b"newer data").unwrap();
     fs::write(app_dir.join("payload/extra.txt"), b"unknown").unwrap();
 
-    let check = installations::plan_check(
-        &paths_for(&data),
-        &applications,
-        &installation.public_key,
-        installation.revision,
+    run_check(&provider, &installation.public_key).await;
+    let changed = find_installation(&installation.public_key).await;
+    assert_eq!(changed.state, "needs_repair");
+    assert_eq!(changed.problem_code.as_deref(), Some("inventory_changed"));
+    assert_eq!(changed.removal_mode(), Some("remove"));
+
+    let operation = operations::submit(
+        &generate_key(),
+        KIND_REMOVE,
+        "Clock",
+        Intent {
+            marker: "remove".to_owned(),
+            installation_key: Some(changed.public_key.clone()),
+            expected_revision: Some(changed.revision),
+            mode: Some("remove".to_owned()),
+            ..Intent::default()
+        },
     )
     .await
     .unwrap();
-    assert_eq!(check.status, "drift");
-    assert_eq!(check.problem_code.as_deref(), Some("inventory_changed"));
-    let removal = installations::plan_remove(
-        &paths_for(&data),
-        &applications,
-        &installation.public_key,
-        &generate_key(),
-        installation.revision,
-        "remove",
-    )
-    .await;
-    assert!(removal.is_err());
-    assert_eq!(fs::read(app_dir.join("payload/extra.txt")).unwrap(), b"unknown");
+    operations::run_until_idle(&provider, 8).await.unwrap();
+    let planned = find(&operation.public_key).await;
+    let digest = planned.plan_digest.clone().unwrap();
+    assert!(
+        operations::confirm(&planned.public_key, planned.revision, &digest, &[])
+            .await
+            .is_err(),
+        "deleting changed files needs the checkbox"
+    );
+    let acknowledged = ["delete_changed_files".to_owned()];
+    operations::confirm(&planned.public_key, planned.revision, &digest, &acknowledged)
+        .await
+        .unwrap();
+    operations::run_until_idle(&provider, 8).await.unwrap();
+    assert_eq!(find(&operation.public_key).await.state, operations::STATE_SUCCEEDED);
+    assert!(!app_dir.exists());
+    let kept = data.join("user-data").join(&changed.public_key).join("kept-files");
+    assert_eq!(fs::read(kept.join("extra.txt")).unwrap(), b"unknown");
+    assert!(!kept.join("data.txt").exists());
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_damaged_record_can_be_removed_and_its_files_are_kept(_app: Application) -> laravel::Result<()> {
+    let temp = tempdir().unwrap();
+    let data = temp.path().join("data");
+    let applications = temp.path().join("applications");
+    let provider = AppImageProvider::new(&data, &applications);
+    let key = install_named(&provider, &data, temp.path(), "damaged", b"")
+        .await
+        .public_key;
+    laravel::db::query!("UPDATE installations SET receipt_json = 'broken' WHERE public_key = {key}")
+        .update()
+        .await?;
+
+    run_check(&provider, &key).await;
+    let damaged = find_installation(&key).await;
+    assert_eq!(damaged.problem_code.as_deref(), Some("invalid_receipt"));
+    assert_eq!(damaged.removal_mode(), Some("forget"));
+    let removed = remove_as(&provider, &key, "forget").await;
+    assert_eq!(removed.state, operations::STATE_SUCCEEDED, "{:?}", removed.error_code);
+    assert_eq!(find_installation(&key).await.state, "removed");
+    assert!(!data.join("apps").join(&key).exists());
+    let kept = data.join("user-data").join(&key).join("kept-files");
+    assert!(kept.join(ENTRY).is_file(), "the app file is kept, not deleted");
+    assert_eq!(
+        fs::read_dir(&applications).unwrap().count(),
+        0,
+        "no dead menu entry stays behind"
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_interrupted_portable_removal_resolves_through_reconcile(_app: Application) -> laravel::Result<()> {
+    let temp = tempdir().unwrap();
+    let data = temp.path().join("data");
+    let applications = temp.path().join("applications");
+    let provider = AppImageProvider::new(&data, &applications);
+    for (name, folder_withdrawn, expected) in [("kept", false, "installed"), ("gone", true, "removed")] {
+        let installation = install_named(&provider, &data, temp.path(), name, name.as_bytes()).await;
+        let key = installation.public_key.clone();
+        let operation = operations::submit(
+            &generate_key(),
+            KIND_REMOVE,
+            "Clock",
+            Intent {
+                marker: "remove".to_owned(),
+                installation_key: Some(key.clone()),
+                expected_revision: Some(installation.revision),
+                mode: Some("remove".to_owned()),
+                ..Intent::default()
+            },
+        )
+        .await
+        .unwrap();
+        operations::run_until_idle(&provider, 8).await.unwrap();
+        let operation_key = operation.public_key.clone();
+        // The manager stopped while it was removing the app.
+        laravel::db::query!("UPDATE operations SET state = 'needs_repair' WHERE public_key = {operation_key}")
+            .update()
+            .await?;
+        laravel::db::query!("UPDATE installations SET state = 'removing' WHERE public_key = {key}")
+            .update()
+            .await?;
+        let app_dir = data.join("apps").join(&key);
+        if folder_withdrawn {
+            fs::create_dir_all(data.join("retired")).unwrap();
+            fs::rename(&app_dir, data.join("retired").join(&operation_key)).unwrap();
+        }
+        let stopped = find(&operation_key).await;
+        operations::reconcile(&operation_key, stopped.revision).await.unwrap();
+        operations::run_until_idle(&provider, 8).await.unwrap();
+        assert_ne!(find(&operation_key).await.state, operations::STATE_NEEDS_REPAIR);
+        assert_eq!(find_installation(&key).await.state, expected);
+        assert_eq!(app_dir.exists(), !folder_withdrawn);
+        assert!(!data.join("retired").join(&operation_key).exists());
+    }
     Ok(())
 }
 

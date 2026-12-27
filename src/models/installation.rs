@@ -40,12 +40,11 @@ impl Installation {
     /// The removal the user can start now: `remove`, `missing_entry`, `forget` or none.
     pub fn removal_mode(&self) -> Option<&'static str> {
         let problem = self.problem_code.as_deref().unwrap_or_default();
-        let package_manager_app = matches!(self.provider.as_str(), "native" | "flatpak");
+        let portable = matches!(self.provider.as_str(), "appimage" | "tar");
         match self.state.as_str() {
-            "installed" => Some("remove"),
-            "needs_repair" if package_manager_app && RECORD_ONLY.contains(&problem) => Some("forget"),
-            "needs_repair" if package_manager_app => Some("remove"),
-            "needs_repair" if problem == "missing_entry" => Some("missing_entry"),
+            "needs_repair" if portable && problem == "missing_entry" => Some("missing_entry"),
+            "needs_repair" if RECORD_ONLY.contains(&problem) => Some("forget"),
+            "installed" | "needs_repair" => Some("remove"),
             _ => None,
         }
     }

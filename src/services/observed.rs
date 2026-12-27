@@ -21,13 +21,15 @@ pub enum Observed {
 }
 
 /// Problems that leave only the manager's own record to remove.
-pub const RECORD_ONLY: [&str; 6] = [
+pub const RECORD_ONLY: [&str; 8] = [
     "missing_ref",
     "missing_package",
     "missing_image",
     "different_origin",
     "different_manager",
     "different_architecture",
+    "different_image",
+    "invalid_receipt",
 ];
 
 /// Compare a recorded host package with the host package database.

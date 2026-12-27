@@ -1540,6 +1540,7 @@ async fn plan_operation(
             Ok(removal) => {
                 tracing::info!(operation = %operation.public_key, "removal plan built");
                 plan.marker = removal.display_name.clone();
+                plan.required_acknowledgements = removal.required_acknowledgements.clone();
                 plan.removal = Some(removal);
             }
             Err(failure) => {

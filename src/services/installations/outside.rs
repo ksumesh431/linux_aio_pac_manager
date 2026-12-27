@@ -5,11 +5,12 @@
 //! forgotten: its record goes, and no package manager runs.
 
 use super::*;
-use crate::services::library::{Locator, app_lock, read_receipt_in, receipt_bytes, replace_receipt_in};
-use crate::services::observed::{self, Observed, RECORD_ONLY};
+use crate::services::library::{Locator, app_lock, receipt_bytes, replace_receipt_in};
+use crate::services::observed::{self, RECORD_ONLY};
 use crate::services::packages::host;
 
 pub(super) const FORGET: &str = "forget";
+const DAMAGED_RECORD: &str = "invalid_receipt";
 
 /// True for the providers this file handles.
 pub(super) fn handles(provider: &str) -> bool {
@@ -17,7 +18,8 @@ pub(super) fn handles(provider: &str) -> bool {
 }
 
 /// Ask the app's own package manager about it. Changes nothing.
-pub(super) async fn observe_record(recorded: &Locator) -> Observed {
+pub(super) async fn observe_record(receipt: &Receipt) -> Observed {
+    let recorded = &receipt.locator;
     match recorded {
         Locator::Native { package, .. } => {
             let Some(manager) = host::detect() else {
@@ -36,7 +38,24 @@ pub(super) async fn observe_record(recorded: &Locator) -> Observed {
                 .map_err(|error| error.code);
             observed::flatpak(recorded, found)
         }
+        Locator::Guest { image_id, .. } => guest_image(receipt, image_id).await,
         _ => Observed::Unavailable("provider_unavailable"),
+    }
+}
+
+/// A guest app is its own container image, so it is either the recorded one or gone.
+async fn guest_image(receipt: &Receipt, image_id: &str) -> Observed {
+    use crate::services::packages::guest;
+    match guest::image_present(image_id).await {
+        Ok(true) => {}
+        Ok(false) => return Observed::Absent("missing_image"),
+        Err(error) => return Observed::Unavailable(error.code),
+    }
+    let owner = guest::owner_labels(&receipt.operation_key, &receipt.installation_key, "installed");
+    match guest::verify_image(image_id, image_id, &owner).await {
+        Ok(_) => Observed::Exact,
+        Err(error) if error.code == "image_identity" => Observed::Different("different_image"),
+        Err(error) => Observed::Unavailable(error.code),
     }
 }
 
@@ -113,9 +132,10 @@ fn version_of(locator: &Locator) -> String {
 }
 
 pub(super) async fn plan_check(installation: &Installation) -> Result<CheckPlan, PlanFailure> {
-    let receipt = parse_stored_receipt(installation)
-        .ok_or_else(|| PlanFailure::new("invalid_receipt", "the stored receipt is missing"))?;
-    let seen = observe_record(&receipt.locator).await;
+    let Some(receipt) = parse_stored_receipt(installation) else {
+        return Ok(damaged_record(installation));
+    };
+    let seen = observe_record(&receipt).await;
     let (status, problem_code, effect, warning) = match &seen {
         Observed::Exact | Observed::Updated(_) => match current_locator(&receipt.locator, &seen).await {
             Err(code) => (
@@ -171,10 +191,29 @@ pub(super) async fn plan_check(installation: &Installation) -> Result<CheckPlan,
     })
 }
 
+/// The check result when the stored receipt cannot be read. The record can then only be removed.
+pub(super) fn damaged_record(installation: &Installation) -> CheckPlan {
+    CheckPlan {
+        installation_key: installation.public_key.clone(),
+        revision: installation.revision,
+        display_name: installation.display_name.clone(),
+        provider: installation.provider.clone(),
+        profile: installation.profile.clone(),
+        status: "needs_repair".to_owned(),
+        problem_code: Some(DAMAGED_RECORD.to_owned()),
+        missing_exports: Vec::new(),
+        effects: vec!["Record the problem; nothing else changes.".to_owned()],
+        warnings: vec!["The manager's record of this app is damaged. You can remove the record next.".to_owned()],
+    }
+}
+
 pub(super) async fn apply_check(paths: &DesktopPaths, plan: &CheckPlan) -> Result<Observation, Failure> {
     let installation = load_unchanged(&plan.installation_key, plan.revision).await?;
-    let receipt = parse_stored_receipt(&installation).ok_or_else(|| known("invalid_receipt"))?;
-    match observe_record(&receipt.locator).await {
+    let Some(receipt) = parse_stored_receipt(&installation) else {
+        mark_problem(&installation, DAMAGED_RECORD).await?;
+        return Ok(Observation::Different);
+    };
+    match observe_record(&receipt).await {
         Observed::Absent(code) => mark_problem(&installation, code).await.map(|()| Observation::Absent),
         Observed::Different(code) => mark_problem(&installation, code).await.map(|()| Observation::Different),
         Observed::Unavailable(_) => Ok(Observation::Unknown),
@@ -244,7 +283,26 @@ async fn save_record(
     Ok(())
 }
 
-async fn mark_problem(installation: &Installation, code: &str) -> Result<(), Failure> {
+/// Record that a check found the app as it should be.
+pub(super) async fn mark_installed(installation: &Installation) -> Result<(), Failure> {
+    let installation_key = installation.public_key.clone();
+    let revision = installation.revision;
+    let updated = db::query!(
+        "UPDATE installations SET state = 'installed',
+         revision = CASE WHEN state <> 'installed' OR problem_code IS NOT NULL THEN revision + 1 ELSE revision END,
+         problem_code = NULL, last_observed_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+         WHERE public_key = {installation_key} AND revision = {revision} AND state IN ('installed', 'needs_repair')"
+    )
+    .update()
+    .await
+    .map_err(|error| known(format!("database:{error}")))?;
+    if updated == 0 {
+        return Err(known("changed"));
+    }
+    Ok(())
+}
+
+pub(super) async fn mark_problem(installation: &Installation, code: &str) -> Result<(), Failure> {
     let installation_key = installation.public_key.clone();
     let revision = installation.revision;
     let updated = db::query!(
@@ -305,9 +363,9 @@ pub(super) async fn plan_forget(installation: &Installation, operation_key: &str
             "check this app first; only the record of a missing app can be removed this way",
         ));
     }
-    let receipt = parse_stored_receipt(installation)
-        .ok_or_else(|| PlanFailure::new("invalid_receipt", "the stored receipt is missing"))?;
-    still_gone(observe_record(&receipt.locator).await)
+    let receipt = parse_stored_receipt(installation);
+    still_gone(receipt.as_ref())
+        .await
         .map_err(|code| PlanFailure::new(code, "the app is present again or cannot be checked; check it again"))?;
     Ok(RemovePlan {
         installation_key: installation.public_key.clone(),
@@ -320,11 +378,16 @@ pub(super) async fn plan_forget(installation: &Installation, operation_key: &str
         version: installation.version.clone(),
         location_label: format!("apps/{}/", installation.public_key),
         retained_data_label: "Installed packages and app data are not touched".to_owned(),
-        exports: export_names(&receipt),
+        exports: receipt.as_ref().map(export_names).unwrap_or_default(),
         observed_pin: None,
+        required_acknowledgements: Vec::new(),
         effects: vec![
             "Remove only AIO PAC Manager's record of this app".to_owned(),
             "Do not run a package manager".to_owned(),
+            format!(
+                "Move files the manager did not create to user-data/{}/kept-files",
+                installation.public_key
+            ),
         ],
         warnings: Vec::new(),
     })
@@ -338,8 +401,12 @@ fn can_forget(installation: &Installation) -> bool {
             .is_some_and(|code| RECORD_ONLY.contains(&code))
 }
 
-fn still_gone(seen: Observed) -> Result<(), &'static str> {
-    match seen {
+/// A damaged record names nothing to look for, so it never blocks its own removal.
+async fn still_gone(receipt: Option<&Receipt>) -> Result<(), &'static str> {
+    let Some(receipt) = receipt else {
+        return Ok(());
+    };
+    match observe_record(receipt).await {
         Observed::Absent(_) | Observed::Different(_) => Ok(()),
         Observed::Exact | Observed::Updated(_) => Err("present_again"),
         Observed::Unavailable(code) => Err(code),
@@ -352,21 +419,33 @@ pub(super) async fn apply_forget(paths: &DesktopPaths, applications: &Path, plan
     if !can_forget(&installation) {
         return Err(known("not_missing"));
     }
-    let receipt = parse_stored_receipt(&installation).ok_or_else(|| known("invalid_receipt"))?;
-    still_gone(observe_record(&receipt.locator).await).map_err(known)?;
+    let receipt = parse_stored_receipt(&installation);
+    still_gone(receipt.as_ref()).await.map_err(known)?;
     begin_removing(&installation).await?;
-    finish_forget(paths, applications, &installation, &receipt).await
+    finish_record_removal(paths, applications, &installation, receipt.as_ref()).await
 }
 
 /// Every step can run again after a stop.
-async fn finish_forget(
+pub(super) async fn finish_record_removal(
     paths: &DesktopPaths,
     applications: &Path,
     installation: &Installation,
-    receipt: &Receipt,
+    receipt: Option<&Receipt>,
 ) -> Result<(), Failure> {
-    withdraw_exports(paths, applications, &installation.public_key, receipt)
-        .map_err(|error| Failure::Unknown(format!("exports:{error}")))?;
+    if installation.provider == crate::services::packages::guest::PROVIDER {
+        crate::services::packages::guest::remove_app_container(&installation.public_key)
+            .await
+            .map_err(|error| Failure::Unknown(error.code.to_owned()))?;
+    }
+    match receipt {
+        Some(receipt) => withdraw_exports(paths, applications, &installation.public_key, receipt),
+        // Its content cannot be verified any more, so the menu entry is kept as a file.
+        None => match applications.join(export_name(&installation.public_key)) {
+            entry if entry.exists() => keep_file(paths, &installation.public_key, &entry),
+            _ => Ok(()),
+        },
+    }
+    .map_err(|error| Failure::Unknown(format!("exports:{error}")))?;
     keep_unknown_files(paths, &installation.public_key)
         .map_err(|error| Failure::Unknown(format!("cleanup:{error}")))?;
     mark_removed(&installation.public_key).await
@@ -382,7 +461,7 @@ pub(super) async fn observe_forget(plan: &RemovePlan) -> Observation {
             let Some(receipt) = parse_stored_receipt(&installation) else {
                 return Observation::Absent;
             };
-            match observe_record(&receipt.locator).await {
+            match observe_record(&receipt).await {
                 Observed::Absent(_) | Observed::Different(_) => Observation::Absent,
                 Observed::Exact | Observed::Updated(_) => Observation::Exact,
                 Observed::Unavailable(_) => Observation::Unknown,
@@ -392,7 +471,7 @@ pub(super) async fn observe_forget(plan: &RemovePlan) -> Observation {
     }
 }
 
-pub(super) async fn complete_forget(
+pub(super) async fn complete_removal(
     paths: &DesktopPaths,
     applications: &Path,
     plan: &RemovePlan,
@@ -404,8 +483,8 @@ pub(super) async fn complete_forget(
     if installation.state != "removing" {
         return Err(known("not_removing"));
     }
-    let receipt = parse_stored_receipt(&installation).ok_or_else(|| known("invalid_receipt"))?;
-    finish_forget(paths, applications, &installation, &receipt).await
+    let receipt = parse_stored_receipt(&installation);
+    finish_record_removal(paths, applications, &installation, receipt.as_ref()).await
 }
 
 /// Put back the row of a removal that stopped while the app is still there.
@@ -415,7 +494,7 @@ pub(super) async fn restore_removal(plan: &RemovePlan) -> Result<(), Failure> {
         return Ok(());
     }
     let receipt = parse_stored_receipt(&installation).ok_or_else(|| known("invalid_receipt"))?;
-    let (state, problem) = match observe_record(&receipt.locator).await {
+    let (state, problem) = match observe_record(&receipt).await {
         Observed::Exact | Observed::Updated(_) => ("installed", "interrupted_removal"),
         Observed::Different(code) => ("needs_repair", code),
         Observed::Absent(_) | Observed::Unavailable(_) => return Err(known("restore_unsafe")),
@@ -446,7 +525,7 @@ pub(super) async fn observe_removal(plan: &RemovePlan) -> Observation {
     let Some(receipt) = parse_stored_receipt(&installation) else {
         return Observation::Different;
     };
-    match observe_record(&receipt.locator).await {
+    match observe_record(&receipt).await {
         Observed::Absent(_) => Observation::Absent,
         Observed::Exact | Observed::Updated(_) | Observed::Different(_) => Observation::Exact,
         Observed::Unavailable(_) => Observation::Unknown,
@@ -459,6 +538,7 @@ pub(super) fn pin_of(recorded: &Locator, seen: &Observed) -> Result<String, Plan
         (Observed::Updated(found), _) => Ok(found.clone()),
         (Observed::Exact, Locator::Native { version, .. }) => Ok(version.clone()),
         (Observed::Exact, Locator::Flatpak { commit, .. }) => Ok(commit.clone()),
+        (Observed::Exact, Locator::Guest { image_id, .. }) => Ok(image_id.clone()),
         (Observed::Absent(code), _) => Err(PlanFailure::new(
             code,
             "this app was removed outside AIO PAC Manager; check it, then remove its record",
@@ -476,9 +556,9 @@ pub(super) fn pin_of(recorded: &Locator, seen: &Observed) -> Result<String, Plan
 }
 
 /// Stop when the app changed after the user reviewed its removal.
-pub(super) async fn require_reviewed(plan: &RemovePlan, recorded: &Locator) -> Result<(), Failure> {
-    let seen = observe_record(recorded).await;
-    let pin = pin_of(recorded, &seen).map_err(|error| known(error.code))?;
+pub(super) async fn require_reviewed(plan: &RemovePlan, receipt: &Receipt) -> Result<(), Failure> {
+    let seen = observe_record(receipt).await;
+    let pin = pin_of(&receipt.locator, &seen).map_err(|error| known(error.code))?;
     if plan.observed_pin.as_deref().is_some_and(|reviewed| reviewed != pin) {
         return Err(known("changed"));
     }
