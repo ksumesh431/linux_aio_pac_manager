@@ -972,15 +972,9 @@ pub async fn sync_offers(
     let scratch = scratch_dir().join(format!("sync-{}", &source.cache_key[..16]));
     prepare_scratch(&scratch, source)?;
     let profile = profile();
-    let runtime = crate::services::packages::guest::inspect_image(&profile.test_image_reference)
+    let runtime = crate::services::packages::guest::ensure_runtime_image(profile)
         .await
         .map_err(|error| DnfError::new(error.code, error.message))?;
-    if runtime.id != profile.verified_test_image_digest {
-        return Err(DnfError::new(
-            "runtime_changed",
-            "the pinned Fedora runtime image does not match the profile",
-        ));
-    }
     let mounts = [crate::services::packages::guest::InstallerMount {
         source: scratch.clone(),
         target: "/home/ubuntu/aio".to_owned(),

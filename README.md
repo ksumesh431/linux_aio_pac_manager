@@ -8,14 +8,14 @@ It is **not** a replacement package manager. Matching-family packages install na
 
 - Drop or pick a package/archive, review the exact plan and source, then install with one confirmation and live status/output.
 - Install, launch, check and remove from one library, with predictable per-install directories, receipts and desktop/menu integration.
-- Supported inputs: Flatpak (bundle, `.flatpakref`, `.flatpakrepo` and remotes), AppImage, portable tar, and Debian/Ubuntu APT, Fedora DNF5/RPM, Arch pacman, AUR, Alpine apk, Void XBPS and Slackware pkgtools packages.
+- Supported inputs: Flatpak (bundle, `.flatpakref`, `.flatpakrepo` and remotes), AppImage, portable tar, and Debian/Ubuntu APT, Fedora DNF5/RPM, Arch pacman, AUR (development setup only), Alpine apk, Void XBPS and Slackware pkgtools packages.
 - Hybrid runtime (D40): native host installs for matching packages; persistent integrated guests for foreign packages, with automatic official-repository resolution and pinned keys.
 - Source management, catalog browsing, local fuzzy search, source grouping and network-aware default selection.
 - GTK and Qt apps under GNOME/Mutter and KDE/KWin, Wayland and X11.
 
 ## Status
 
-**v0.1.1** — apps that another tool updated, changed or removed can be opened, checked and removed again, and local packages install on Fedora 43. The S23 certification work, release notes, known limitations and evidence are recorded in the repository; production packages are built, signed and published by the protected GitHub Actions release workflow.
+**v0.1.1** — apps that another tool updated, changed or removed can be opened, checked and removed again, local packages install on Fedora 43, and guest apps install on Fedora and from Arch packages. The S23 certification work, release notes, known limitations and evidence are recorded in the repository; production packages are built, signed and published by the protected GitHub Actions release workflow.
 
 Not included yet: Snap (S24–S26), installing app updates from inside the manager (S28–S29), and the signed Popular directory (S18, deferred after S36). Accessibility/Orca is owner-accepted and not claimed as passed. See [AGENT_CONTEXT.md](AGENT_CONTEXT.md) and the [evidence ledger](docs/plan/evidence.md) for exact verified scope and open cells.
 

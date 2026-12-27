@@ -592,6 +592,21 @@ pub async fn ensure_runtime_image(profile: &GuestProfile) -> Result<GuestImage, 
     inspect_image(&profile.base_reference).await
 }
 
+/// Whether a guest runtime can be used here. A missing image does not count
+/// against it, because `ensure_runtime_image` downloads the pinned base.
+pub async fn runtime_obtainable() -> bool {
+    podman(
+        RunnerAction::Capability,
+        [
+            "version".to_owned(),
+            "--format".to_owned(),
+            "{{.Client.Version}}".to_owned(),
+        ],
+    )
+    .await
+    .is_ok_and(|output| output.code == Some(0))
+}
+
 pub async fn runtime_image_matches(profile: &GuestProfile, digest: &str) -> bool {
     if digest == profile.verified_test_image_digest {
         return true;
@@ -685,6 +700,24 @@ pub async fn run_once(
     })
 }
 
+fn selinux_active() -> bool {
+    #[cfg(debug_assertions)]
+    if let Some(value) = std::env::var_os("AIO_GUEST_SELINUX") {
+        return value == "1";
+    }
+    Path::new("/sys/fs/selinux").exists()
+}
+
+/// SELinux denies a container every mounted host folder unless its label is
+/// disabled. Relabelling the folders instead would change the user's own files.
+fn mounted_folder_arguments(selinux: bool) -> Vec<String> {
+    if selinux {
+        vec!["--security-opt".to_owned(), "label=disable".to_owned()]
+    } else {
+        Vec::new()
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct InstallerMount {
     pub source: PathBuf,
@@ -730,6 +763,7 @@ pub async fn create_installer_with(
         "--workdir".to_owned(),
         GUEST_HOME.to_owned(),
     ];
+    args.extend(mounted_folder_arguments(selinux_active()));
     for mount in mounts {
         if !mount.source.exists() {
             return Err(GuestError::new(
@@ -804,6 +838,7 @@ pub async fn create_builder(
         "--workdir".to_owned(),
         "/home/builder/build".to_owned(),
     ];
+    args.extend(mounted_folder_arguments(selinux_active()));
     for (key, value) in labels_for(profile, operation_key, installation_key, "builder") {
         args.push("--label".to_owned());
         args.push(format!("{key}={value}"));
@@ -1415,7 +1450,7 @@ impl LaunchHost {
             avahi: existing(PathBuf::from("/run/avahi-daemon/socket")),
             devices,
             nvidia: NvidiaHost::detect(),
-            selinux: Path::new("/sys/fs/selinux").exists(),
+            selinux: selinux_active(),
             xdg_current_desktop: std::env::var("XDG_CURRENT_DESKTOP")
                 .ok()
                 .filter(|value| !value.is_empty()),
@@ -1441,10 +1476,7 @@ fn launch_container_arguments(profile: &GuestProfile, spec: &LaunchSpec, host: &
     .into_iter()
     .map(str::to_owned)
     .collect();
-    if host.selinux {
-        args.push("--security-opt".to_owned());
-        args.push("label=disable".to_owned());
-    }
+    args.extend(mounted_folder_arguments(host.selinux));
     fn push_env(args: &mut Vec<String>, key: &str, value: &str) {
         args.push("--env".to_owned());
         args.push(format!("{key}={value}"));

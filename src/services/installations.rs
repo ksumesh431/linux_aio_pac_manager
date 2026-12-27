@@ -2499,15 +2499,9 @@ pub async fn plan_apk_install(
             "this package architecture does not fit the Alpine target",
         ));
     }
-    let runtime = guest::inspect_image(&profile.test_image_reference)
+    let runtime = guest::ensure_runtime_image(profile)
         .await
         .map_err(|error| PlanFailure::new(error.code, error.message))?;
-    if runtime.id != profile.verified_test_image_digest {
-        return Err(PlanFailure::new(
-            "runtime_changed",
-            "the pinned Alpine runtime image does not match the profile",
-        ));
-    }
     let source = apk_source(intent).await?;
     let (snapshot, offers) = if let Some(source) = source.as_ref() {
         let normalized = apk::NormalizedApkSource {
@@ -2884,15 +2878,9 @@ pub async fn plan_xbps_install(
             "this package architecture does not fit the Void glibc target",
         ));
     }
-    let runtime = guest::inspect_image(&profile.test_image_reference)
+    let runtime = guest::ensure_runtime_image(profile)
         .await
         .map_err(|error| PlanFailure::new(error.code, error.message))?;
-    if runtime.id != profile.verified_test_image_digest {
-        return Err(PlanFailure::new(
-            "runtime_changed",
-            "the pinned Void runtime image does not match the profile",
-        ));
-    }
     let source = xbps_source(intent).await?;
     let snapshot_digest = if let Some(source) = source.as_ref() {
         let bytes = fs::read(&staged).map_err(|error| PlanFailure::new("unreadable", error.to_string()))?;
@@ -3186,15 +3174,9 @@ pub async fn plan_slackware_install(
             "this package architecture does not fit the Slackware64 target",
         ));
     }
-    let runtime = guest::inspect_image(&profile.test_image_reference)
+    let runtime = guest::ensure_runtime_image(profile)
         .await
         .map_err(|error| PlanFailure::new(error.code, error.message))?;
-    if runtime.id != profile.verified_test_image_digest {
-        return Err(PlanFailure::new(
-            "runtime_changed",
-            "the pinned Slackware runtime image does not match the profile",
-        ));
-    }
     slackware::check_base_requirements(&runtime.id, &package)
         .await
         .map_err(|error| PlanFailure::new(error.code, error.message))?;
@@ -3639,7 +3621,7 @@ pub async fn observe_slackware_install(plan: &SlackInstallPlan) -> Observation {
 pub async fn apply_xbps_install(paths: &DesktopPaths, plan: &XbpsInstallPlan) -> Result<(), Failure> {
     use crate::services::packages::{guest, xbps};
     let profile = guest::profile_by_id(&plan.profile).ok_or_else(|| Failure::Known("profile_changed".to_owned()))?;
-    if plan.runtime_digest != profile.verified_test_image_digest {
+    if !guest::runtime_image_matches(profile, &plan.runtime_digest).await {
         return Err(Failure::Known("runtime_changed".to_owned()));
     }
     if Installation::query()
@@ -3931,7 +3913,7 @@ pub async fn observe_xbps_install(plan: &XbpsInstallPlan) -> Observation {
 pub async fn apply_apk_install(paths: &DesktopPaths, plan: &ApkInstallPlan) -> Result<(), Failure> {
     use crate::services::packages::{apk, guest};
     let profile = guest::profile_by_id(&plan.profile).ok_or_else(|| Failure::Known("profile_changed".to_owned()))?;
-    if plan.runtime_digest != profile.verified_test_image_digest {
+    if !guest::runtime_image_matches(profile, &plan.runtime_digest).await {
         return Err(Failure::Known("runtime_changed".to_owned()));
     }
     if Installation::query()
@@ -4211,7 +4193,7 @@ pub async fn apply_pacman_install(paths: &DesktopPaths, plan: &PacmanInstallPlan
     }
     use crate::services::packages::{guest, pacman};
     let profile = guest::profile_by_id(&plan.profile).ok_or_else(|| Failure::Known("profile_changed".to_owned()))?;
-    if plan.runtime_digest != profile.verified_test_image_digest {
+    if !guest::runtime_image_matches(profile, &plan.runtime_digest).await {
         return Err(Failure::Known("runtime_changed".to_owned()));
     }
     if Installation::query()

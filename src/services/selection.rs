@@ -1377,7 +1377,7 @@ pub async fn load_candidates(app_key: &str, data_dir: Option<&Path>) -> Result<V
         .first()
         .await?
         .is_some();
-    let mut profile_checks: HashMap<String, bool> = HashMap::new();
+    let mut guest_runtime: Option<bool> = None;
     let mut candidates = Vec::with_capacity(rows.len());
     for row in &rows {
         let mut reasons: Vec<String> = Vec::new();
@@ -1498,7 +1498,6 @@ pub async fn load_candidates(app_key: &str, data_dir: Option<&Path>) -> Result<V
             .unwrap_or_default();
         let mut origin_task = None;
         let mut check_profile = false;
-        let mut profile_id = String::new();
         match provider.as_str() {
             "tar" | "appimage" => {
                 if source_kind != "portable" || profile != "portable" || arch != "x86_64" {
@@ -1527,7 +1526,6 @@ pub async fn load_candidates(app_key: &str, data_dir: Option<&Path>) -> Result<V
                     if target_revision != target.revision() || pinned.guest_arch != arch {
                         reasons.push("target_mismatch".to_owned());
                     }
-                    profile_id = pinned.id.clone();
                     check_profile = true;
                     if metadata
                         .get("depends")
@@ -1548,7 +1546,6 @@ pub async fn load_candidates(app_key: &str, data_dir: Option<&Path>) -> Result<V
                     "xbps" => guest::void_profile(),
                     _ => guest::slackware_profile(),
                 };
-                profile_id = guest_profile.id.clone();
                 check_profile = true;
                 let target_revision = metadata
                     .get("target_revision")
@@ -1581,36 +1578,13 @@ pub async fn load_candidates(app_key: &str, data_dir: Option<&Path>) -> Result<V
             _ => {}
         }
         if check_profile {
-            let available = if let Some(known) = profile_checks.get(&profile_id) {
-                *known
-            } else {
-                let profile_ref = match provider.as_str() {
-                    "apt" => apt::profile_for(&profile).map(|value| value.test_image_reference.clone()),
-                    "dnf" => Some(guest::fedora_profile().test_image_reference.clone()),
-                    "pacman" => Some(guest::arch_profile().test_image_reference.clone()),
-                    "apk" => Some(guest::alpine_profile().test_image_reference.clone()),
-                    "xbps" => Some(guest::void_profile().test_image_reference.clone()),
-                    _ => Some(guest::slackware_profile().test_image_reference.clone()),
-                };
-                let ok = if let Some(reference) = profile_ref {
-                    guest::inspect_image(&reference).await.is_ok_and(|image| {
-                        let expected = match provider.as_str() {
-                            "apt" => apt::profile_for(&profile)
-                                .map(|value| value.verified_test_image_digest.clone())
-                                .unwrap_or_default(),
-                            "dnf" => guest::fedora_profile().verified_test_image_digest.clone(),
-                            "pacman" => guest::arch_profile().verified_test_image_digest.clone(),
-                            "apk" => guest::alpine_profile().verified_test_image_digest.clone(),
-                            "xbps" => guest::void_profile().verified_test_image_digest.clone(),
-                            _ => guest::slackware_profile().verified_test_image_digest.clone(),
-                        };
-                        image.id == expected
-                    })
-                } else {
-                    false
-                };
-                profile_checks.insert(profile_id.clone(), ok);
-                ok
+            let available = match guest_runtime {
+                Some(known) => known,
+                None => {
+                    let known = guest::runtime_obtainable().await;
+                    guest_runtime = Some(known);
+                    known
+                }
             };
             if !available {
                 reasons.push("profile_unavailable".to_owned());

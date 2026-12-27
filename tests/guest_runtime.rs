@@ -1,9 +1,8 @@
-use std::sync::Mutex;
 use std::time::Duration;
 
 use app::services::packages::guest;
 
-static ENV_LOCK: Mutex<()> = Mutex::new(());
+static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 use app::services::runner::{CommandSpec, Program, RunnerAction, RunnerError};
 
 fn script(body: &str) -> (std::path::PathBuf, std::path::PathBuf) {
@@ -61,7 +60,7 @@ fn guest_labels_names_and_image_identity_are_strict() {
 
 #[test]
 fn an_unavailable_engine_and_wrong_image_are_distinct_failures() {
-    let _guard = ENV_LOCK.lock().unwrap();
+    let _guard = ENV_LOCK.blocking_lock();
     let (root, fake) = script(
         "#!/bin/sh\ncase \"$1 $2\" in\n  'version --format') echo 5.8.6;;\n  'info --format') echo '{\"host\":{\"security\":{\"rootless\":true},\"arch\":\"amd64\"},\"store\":{\"graphDriverName\":\"overlay\"}}';;\n  'image exists') exit 0;;\n  'image inspect') echo '{\"Id\":\"sha256:1111111111111111111111111111111111111111111111111111111111111111\",\"Size\":1,\"Labels\":{}}';;\n  *) exit 0;;\nesac\n",
     );
@@ -96,7 +95,7 @@ fn an_unavailable_engine_and_wrong_image_are_distinct_failures() {
 
 #[test]
 fn a_launch_integrates_host_network_home_and_session() {
-    let _guard = ENV_LOCK.lock().unwrap();
+    let _guard = ENV_LOCK.blocking_lock();
     let args_file = std::env::temp_dir().join(format!("aio-launch-args-{}", app::services::library::generate_key()));
     let (root, fake) = script(&format!(
         "#!/bin/sh\ncase \"$1 $2\" in\n  'container inspect') exit 1;;\n  'start '*) exit 0;;\n  exec*) exit 0;;\n  create*) printf '%s ' \"$@\" > {};;\nesac\nexit 0\n",
@@ -251,7 +250,7 @@ fn two_guest_instances_share_the_base_and_clean_up_exactly() {
 
 #[test]
 fn the_launch_record_binds_the_guest_image_and_host_home() {
-    let _guard = ENV_LOCK.lock().unwrap();
+    let _guard = ENV_LOCK.blocking_lock();
     let args_file = std::env::temp_dir().join(format!("aio-guest-launch-{}", app::services::library::generate_key()));
     let image_id = format!("sha256:{}", "1".repeat(64));
     let operation = "a".repeat(32);
@@ -396,4 +395,157 @@ fn an_interrupted_guest_operation_is_recovered_only_by_its_labels() {
     assert!(runtime.block_on(guest::owned_images(&operation_b)).unwrap().is_empty());
     let _ = installation_a;
     let _ = installation_b;
+}
+
+/// A `podman` that has only the public base images, like every user's computer.
+fn podman_without_test_images(image_id: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+    script(&format!(
+        r#"#!/bin/sh
+case "$1 $2" in
+  "image inspect") case "$3$4$5" in *localhost/*) exit 1;; *) echo '{{"Id":"{image_id}","Size":1,"Labels":{{}}}}';; esac;;
+  "image exists") exit 0;;
+  create*) printf '%s ' "$@" > "$(dirname "$0")/create";;
+esac
+exit 0
+"#
+    ))
+}
+
+#[tokio::test]
+async fn folders_mounted_into_a_guest_stay_readable_under_selinux() {
+    let _guard = ENV_LOCK.lock().await;
+    let image_id = format!("sha256:{}", "1".repeat(64));
+    let (root, fake) = podman_without_test_images(&image_id);
+    let scratch = root.join("scratch");
+    std::fs::create_dir_all(&scratch).unwrap();
+    let mounts = [guest::InstallerMount {
+        source: scratch.clone(),
+        target: "/home/ubuntu/aio".to_owned(),
+        read_only: false,
+    }];
+    let (operation, installation) = ("a".repeat(32), "b".repeat(32));
+    // SAFETY: ENV_LOCK keeps the other tests in this file out.
+    unsafe { std::env::set_var("AIO_GUEST_PODMAN", &fake) };
+    for (selinux, expected) in [("1", true), ("0", false)] {
+        unsafe { std::env::set_var("AIO_GUEST_SELINUX", selinux) };
+        for role in ["installer", "builder"] {
+            if role == "installer" {
+                guest::create_installer(guest::profile(), &image_id, &operation, &installation, &mounts).await
+            } else {
+                guest::create_builder(guest::arch_profile(), &image_id, &operation, &installation, &scratch).await
+            }
+            .unwrap();
+            let args = std::fs::read_to_string(root.join("create")).unwrap();
+            assert!(args.contains("--volume"), "{role}: {args}");
+            assert_eq!(
+                args.contains("--security-opt label=disable"),
+                expected,
+                "{role}: {args}"
+            );
+        }
+    }
+    unsafe {
+        std::env::remove_var("AIO_GUEST_SELINUX");
+        std::env::remove_var("AIO_GUEST_PODMAN");
+    }
+    let _ = std::fs::remove_dir_all(root);
+}
+
+fn guest_plan<T: serde::de::DeserializeOwned>(profile: &str, runtime_digest: &str) -> T {
+    let mut plan = serde_json::Map::new();
+    for field in [
+        "installationKey",
+        "operationKey",
+        "intakeKey",
+        "provider",
+        "profile",
+        "targetId",
+        "targetRevision",
+        "nativeId",
+        "version",
+        "arch",
+        "packageName",
+        "channel",
+        "displayName",
+        "sourceLabel",
+        "sourceSha256",
+        "trust",
+        "snapshot",
+        "snapshotDigest",
+        "entryId",
+        "runtimeReference",
+        "runtimeDigest",
+        "locationLabel",
+        "metadataTrust",
+        "snapshotSha256",
+        "nevra",
+        "build",
+        "tag",
+    ] {
+        plan.insert(field.to_owned(), "fixture".into());
+    }
+    for field in [
+        "files",
+        "scripts",
+        "declaredDependencies",
+        "resolved",
+        "executable",
+        "effects",
+        "warnings",
+    ] {
+        plan.insert(field.to_owned(), serde_json::json!([]));
+    }
+    for field in ["sourceSize", "installedBytes"] {
+        plan.insert(field.to_owned(), 1.into());
+    }
+    plan.insert("profile".to_owned(), profile.into());
+    plan.insert("runtimeDigest".to_owned(), runtime_digest.into());
+    serde_json::from_value(plan.into()).unwrap()
+}
+
+#[laravel::test]
+async fn every_family_installs_with_only_the_public_base_image(_app: laravel::foundation::Application) {
+    use app::services::installations as install;
+    let _guard = ENV_LOCK.lock().await;
+    let image_id = format!("sha256:{}", "1".repeat(64));
+    let (root, fake) = podman_without_test_images(&image_id);
+    // SAFETY: ENV_LOCK keeps the other tests in this file out.
+    unsafe { std::env::set_var("AIO_GUEST_PODMAN", &fake) };
+    assert!(guest::runtime_obtainable().await);
+    let paths = app::services::library::DesktopPaths::from_data_dir(root.join("data"));
+    let other = format!("sha256:{}", "2".repeat(64));
+    for (digest, accepted) in [(&image_id, true), (&other, false)] {
+        for profile in [
+            guest::fedora_profile(),
+            guest::arch_profile(),
+            guest::alpine_profile(),
+            guest::void_profile(),
+            guest::slackware_profile(),
+        ] {
+            assert_eq!(guest::ensure_runtime_image(profile).await.unwrap().id, image_id);
+            let id = profile.id.as_str();
+            let result = match id {
+                id if id == guest::fedora_profile().id => {
+                    install::apply_rpm_install(&paths, &guest_plan(id, digest)).await
+                }
+                id if id == guest::arch_profile().id => {
+                    install::apply_pacman_install(&paths, &guest_plan(id, digest)).await
+                }
+                id if id == guest::alpine_profile().id => {
+                    install::apply_apk_install(&paths, &guest_plan(id, digest)).await
+                }
+                id if id == guest::void_profile().id => {
+                    install::apply_xbps_install(&paths, &guest_plan(id, digest)).await
+                }
+                id => install::apply_slackware_install(&paths, &guest_plan(id, digest)).await,
+            };
+            // The package file does not exist, so an accepted image fails later on.
+            let error = format!("{:?}", result.unwrap_err());
+            assert_eq!(error.contains("runtime_changed"), !accepted, "{id}: {error}");
+        }
+    }
+    unsafe { std::env::set_var("AIO_GUEST_PODMAN", root.join("missing")) };
+    assert!(!guest::runtime_obtainable().await);
+    unsafe { std::env::remove_var("AIO_GUEST_PODMAN") };
+    let _ = std::fs::remove_dir_all(root);
 }
