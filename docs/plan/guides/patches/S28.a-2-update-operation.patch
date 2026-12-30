@@ -1,0 +1,2568 @@
+diff --git a/src/http/handlers/installation_launches.rs b/src/http/handlers/installation_launches.rs
+index 4c51526..c483817 100644
+--- a/src/http/handlers/installation_launches.rs
++++ b/src/http/handlers/installation_launches.rs
+@@ -29,6 +29,9 @@ pub async fn store(
+     if installation.revision != input.revision {
+         return Ok(Redirect::back().with("status", "The installation changed; reload it."));
+     }
++    if installation.state == "updating" {
++        return Ok(Redirect::back().with("status", "This application is being updated right now."));
++    }
+     if installation.state != "installed" {
+         return Ok(Redirect::back().with("status", "This application is not installed."));
+     }
+diff --git a/src/http/handlers/installations.rs b/src/http/handlers/installations.rs
+index e936184..60edf8f 100644
+--- a/src/http/handlers/installations.rs
++++ b/src/http/handlers/installations.rs
+@@ -6,6 +6,7 @@
+ use serde::Serialize;
+ 
+ use crate::models::{Installation, InstallationUpdate, Source};
++use crate::services::operations;
+ use crate::services::updates::{self, UpdateView};
+ 
+ #[derive(Debug, Serialize)]
+@@ -33,6 +34,7 @@ pub struct InstallationRow {
+     pub can_update_check: bool,
+     pub can_remove_missing: bool,
+     pub removal_mode: Option<&'static str>,
++    pub open_update_key: Option<String>,
+     pub update: UpdateView,
+ }
+ 
+@@ -63,7 +65,7 @@ pub async fn index(Query(query): Query<InstalledQuery>) -> laravel::Result<Page>
+     .collect();
+     let update_count = available_keys.len() as u64;
+     let mut installations_query = Installation::query()
+-        .filter(Installation::state.is_in(["installed".to_owned(), "needs_repair".to_owned()].to_vec()));
++        .filter(Installation::state.is_in(["installed", "needs_repair", "updating"].map(str::to_owned).to_vec()));
+     if update_filter == "available" {
+         if available_keys.is_empty() {
+             installations_query = installations_query.filter(Installation::public_key.eq("__none__"));
+@@ -107,13 +109,23 @@ pub async fn index(Query(query): Query<InstalledQuery>) -> laravel::Result<Page>
+             .map(|source| (source.public_key.clone(), source))
+             .collect()
+     };
++    let updating: Vec<String> = page
++        .items()
++        .iter()
++        .filter(|installation| installation.state == "updating")
++        .map(|installation| installation.public_key.clone())
++        .collect();
++    let mut open_updates = operations::open_updates(updating)
++        .await
++        .map_err(|error| laravel::Error::msg(error.to_string()))?;
+     let installations = page.map(|installation| {
+         let row = updates_by_key.get(&installation.public_key);
+         let source = row
+             .and_then(|row| row.source_key.as_deref())
+             .and_then(|key| sources_by_key.get(key));
+         let view = updates::view_for(&installation, row, source);
+-        InstallationRow::from_installation(installation, view)
++        let open_update_key = open_updates.remove(&installation.public_key);
++        InstallationRow::from_installation(installation, view, open_update_key)
+     });
+ 
+     Ok(inertia::render(
+@@ -123,7 +135,7 @@ pub async fn index(Query(query): Query<InstalledQuery>) -> laravel::Result<Page>
+ }
+ 
+ impl InstallationRow {
+-    fn from_installation(installation: Installation, update: UpdateView) -> Self {
++    fn from_installation(installation: Installation, update: UpdateView, open_update_key: Option<String>) -> Self {
+         let removal_mode = installation.removal_mode();
+         let can_accept_changes = installation.can_accept_changes();
+         let Installation {
+@@ -177,6 +189,7 @@ fn from_installation(installation: Installation, update: UpdateView) -> Self {
+             can_update_check: installed,
+             can_remove_missing: matches!(removal_mode, Some("missing_entry" | "forget")),
+             removal_mode,
++            open_update_key,
+             update,
+         }
+     }
+diff --git a/src/http/handlers/mod.rs b/src/http/handlers/mod.rs
+index e84b79e..5c451eb 100644
+--- a/src/http/handlers/mod.rs
++++ b/src/http/handlers/mod.rs
+@@ -24,3 +24,4 @@
+ pub mod removal_plans;
+ pub mod repositories;
+ pub mod update_checks;
++pub mod update_plans;
+diff --git a/src/http/handlers/operations.rs b/src/http/handlers/operations.rs
+index 08ab57c..ad9e850 100644
+--- a/src/http/handlers/operations.rs
++++ b/src/http/handlers/operations.rs
+@@ -83,6 +83,7 @@ pub struct Review {
+     pub directory: Option<crate::services::directory::DirectorySyncPlan>,
+     pub selection: Option<crate::services::selection::SelectionEvidence>,
+     pub update_check: Option<crate::services::updates::UpdateCheckPlan>,
++    pub update: Option<crate::services::update_operation::UpdatePlan>,
+ }
+ 
+ #[derive(Debug, Serialize)]
+@@ -126,6 +127,7 @@ pub struct OperationDetail {
+     pub directory: Option<crate::services::directory::DirectorySyncPlan>,
+     pub selection: Option<crate::services::selection::SelectionEvidence>,
+     pub update_check: Option<crate::services::updates::UpdateCheckPlan>,
++    pub update: Option<crate::services::update_operation::UpdatePlan>,
+     pub update_results: Vec<crate::services::updates::UpdateCheckResult>,
+     pub installation: Option<InstallationAction>,
+     pub events: Vec<OperationEventRow>,
+@@ -187,6 +189,7 @@ pub async fn show(Params(key): Params<OperationKey>) -> laravel::Result<Page> {
+             directory: plan.directory.clone(),
+             selection: plan.selection.clone(),
+             update_check: plan.update_check.clone(),
++            update: plan.update.clone(),
+         })
+     } else {
+         None
+@@ -208,6 +211,7 @@ pub async fn show(Params(key): Params<OperationKey>) -> laravel::Result<Page> {
+     let directory = plan.as_ref().and_then(|plan| plan.directory.clone());
+     let selection = plan.as_ref().and_then(|plan| plan.selection.clone());
+     let update_check = plan.as_ref().and_then(|plan| plan.update_check.clone());
++    let update = plan.as_ref().and_then(|plan| plan.update.clone());
+     let update_results = if operation.kind == operations::KIND_UPDATE_CHECK {
+         operation
+             .checkpoint_json
+@@ -233,7 +237,8 @@ pub async fn show(Params(key): Params<OperationKey>) -> laravel::Result<Page> {
+         .or_else(|| slackware.as_ref().map(|plan| plan.installation_key.clone()))
+         .or_else(|| recipe.as_ref().map(|plan| plan.installation_key.clone()))
+         .or_else(|| removal.as_ref().map(|plan| plan.installation_key.clone()))
+-        .or_else(|| check.as_ref().map(|plan| plan.installation_key.clone()));
++        .or_else(|| check.as_ref().map(|plan| plan.installation_key.clone()))
++        .or_else(|| update.as_ref().map(|plan| plan.installation_key.clone()));
+ 
+     let installation = match installation_key {
+         Some(key) => Installation::query()
+@@ -278,6 +283,7 @@ pub async fn show(Params(key): Params<OperationKey>) -> laravel::Result<Page> {
+         directory,
+         selection,
+         update_check,
++        update,
+         update_results,
+         installation,
+         events: events.into_iter().map(OperationEventRow::from).collect(),
+diff --git a/src/http/handlers/removal_plans.rs b/src/http/handlers/removal_plans.rs
+index 8e68119..8a93b21 100644
+--- a/src/http/handlers/removal_plans.rs
++++ b/src/http/handlers/removal_plans.rs
+@@ -33,6 +33,9 @@ pub async fn store(Valid(input): Valid<RemovalPlanInput>) -> laravel::Result<Red
+     if installation.revision != input.revision {
+         return Ok(Redirect::back().with("status", "The installation changed; reload it."));
+     }
++    if installation.state == "updating" {
++        return Ok(Redirect::back().with("status", "This application is being updated right now."));
++    }
+     if installation.removal_mode() != Some(input.mode.as_str()) {
+         let message = if input.mode == "remove" {
+             "This application is not installed."
+diff --git a/src/http/handlers/update_plans.rs b/src/http/handlers/update_plans.rs
+new file mode 100644
+index 0000000..7ca4152
+--- /dev/null
++++ b/src/http/handlers/update_plans.rs
+@@ -0,0 +1,51 @@
++use laravel::prelude::*;
++
++use crate::models::Installation;
++use crate::services::operations::{self, Intent, KIND_UPDATE};
++
++#[laravel::input]
++#[validate(anyone)]
++pub struct UpdatePlanInput {
++    #[validate(required, max_length(64))]
++    pub request_key: String,
++    #[validate(required, max_length(32))]
++    pub installation_key: String,
++    #[validate(required, min_value(1))]
++    pub revision: i64,
++    #[validate(required, min_length(64), max_length(64))]
++    pub candidate_digest: String,
++}
++
++pub async fn store(Valid(input): Valid<UpdatePlanInput>) -> laravel::Result<Redirect> {
++    let Some(installation) = Installation::query()
++        .filter(Installation::public_key.eq(&input.installation_key))
++        .first()
++        .await?
++    else {
++        laravel::abort!(404);
++    };
++    if installation.state == "updating" {
++        return Ok(Redirect::back().with("status", "This application is already being updated."));
++    }
++    if installation.state != "installed" {
++        return Ok(Redirect::back().with("status", "Check this application before updating it."));
++    }
++    if installation.revision != input.revision {
++        return Ok(Redirect::back().with("status", "The installation changed; reload it."));
++    }
++    if let Some(existing) = operations::supersede_pending_plan(&installation.public_key, KIND_UPDATE).await? {
++        return Ok(Redirect::to(format!("/activity/{}", existing.public_key)));
++    }
++
++    let intent = Intent {
++        marker: "update".to_owned(),
++        installation_key: Some(installation.public_key.clone()),
++        expected_revision: Some(installation.revision),
++        candidate_digest: Some(input.candidate_digest),
++        ..Intent::default()
++    };
++    match operations::submit(&input.request_key, KIND_UPDATE, &installation.display_name, intent).await {
++        Ok(operation) => Ok(Redirect::to(format!("/activity/{}", operation.public_key))),
++        Err(error) => super::operations::conflict(error),
++    }
++}
+diff --git a/src/routes/web.rs b/src/routes/web.rs
+index d8729d9..182771d 100644
+--- a/src/routes/web.rs
++++ b/src/routes/web.rs
+@@ -5,7 +5,7 @@
+     catalog, diagnostics, directory_refreshes, file_selections, install_plans, installation_change_acceptances,
+     installation_checks, installation_launches, installation_reveals, installations, intake, intake_installations,
+     operation_cancellations, operation_choices, operation_confirmations, operation_reconciliations, operations,
+-    popular_repository_additions, recipes, removal_plans, repositories, update_checks,
++    popular_repository_additions, recipes, removal_plans, repositories, update_checks, update_plans,
+ };
+ #[cfg(feature = "flatpak")]
+ use crate::http::handlers::{flatpak_install_plans, intake_flatpak};
+@@ -87,6 +87,9 @@ pub fn routes(route: &mut Router) {
+     route
+         .post("/update-checks", update_checks::store)
+         .middleware(desktop_only);
++    route
++        .post("/update-plans", update_plans::store)
++        .middleware(desktop_only);
+     route
+         .post("/removal-plans", removal_plans::store)
+         .middleware(desktop_only);
+diff --git a/src/services/launch.rs b/src/services/launch.rs
+index a6e40e2..3829861 100644
+--- a/src/services/launch.rs
++++ b/src/services/launch.rs
+@@ -99,6 +99,19 @@ fn launch_with_arguments(
+     if arguments.iter().any(|part| part.chars().any(char::is_control)) {
+         return Err(LaunchError::new("invalid_argument", "a file argument is invalid"));
+     }
++    // Read the record only under the lock: an update may have finished since the caller read it.
++    let lock = app_lock(paths, &record.installation_key, false, false).map_err(|error| match error {
++        crate::services::library::LibraryError::InUse => {
++            LaunchError::new("in_use", "this installation is being changed right now")
++        }
++        other => LaunchError::new("lock_failed", other.to_string()),
++    })?;
++    let current = if paths.database.is_file() {
++        load_record(&paths.database, &record.installation_key)?
++    } else {
++        record.clone()
++    };
++    let record = &current;
+     let receipt = verify_record(paths, applications, record)?;
+     if record.provider == guest::PROVIDER {
+         let crate::services::library::Locator::Guest {
+@@ -119,12 +132,6 @@ fn launch_with_arguments(
+                 "the guest profile changed since this app was installed",
+             )
+         })?;
+-        let lock = app_lock(paths, &record.installation_key, false, false).map_err(|error| match error {
+-            crate::services::library::LibraryError::InUse => {
+-                LaunchError::new("in_use", "this installation is being changed right now")
+-            }
+-            other => LaunchError::new("lock_failed", other.to_string()),
+-        })?;
+         let spec = guest::LaunchSpec {
+             image_id: image_id.clone(),
+             operation_key: receipt.operation_key.clone(),
+@@ -150,12 +157,6 @@ fn launch_with_arguments(
+         let program = executable
+             .first()
+             .ok_or_else(|| LaunchError::new("invalid_locator", "the native executable is missing"))?;
+-        let lock = app_lock(paths, &record.installation_key, false, false).map_err(|error| match error {
+-            crate::services::library::LibraryError::InUse => {
+-                LaunchError::new("in_use", "this installation is being changed right now")
+-            }
+-            other => LaunchError::new("lock_failed", other.to_string()),
+-        })?;
+         let mut command = Command::new(crate::services::packages::host::host_path(program));
+         command
+             .args(&executable[1..])
+@@ -189,12 +190,6 @@ fn launch_with_arguments(
+                     "the recorded entry is not a Flatpak ref",
+                 ));
+             };
+-            let lock = app_lock(paths, &record.installation_key, false, false).map_err(|error| match error {
+-                crate::services::library::LibraryError::InUse => {
+-                    LaunchError::new("in_use", "this installation is being changed right now")
+-                }
+-                other => LaunchError::new("lock_failed", other.to_string()),
+-            })?;
+             let child = crate::services::packages::flatpak::launch(reference)
+                 .map_err(|error| LaunchError::new(error.code, error.message))?;
+             return Ok(Launched { child, _lock: lock });
+@@ -211,12 +206,6 @@ fn launch_with_arguments(
+             "FUSE is not available, so this AppImage cannot start. Nothing was extracted or substituted.",
+         ));
+     }
+-    let lock = app_lock(paths, &record.installation_key, false, false).map_err(|error| match error {
+-        crate::services::library::LibraryError::InUse => {
+-            LaunchError::new("in_use", "this installation is being changed right now")
+-        }
+-        other => LaunchError::new("lock_failed", other.to_string()),
+-    })?;
+ 
+     let app_dir = paths.app_dir(&record.installation_key);
+     let (entry, working_dir) = match &receipt.locator {
+diff --git a/src/services/mod.rs b/src/services/mod.rs
+index fb8ede3..0ecc7f3 100644
+--- a/src/services/mod.rs
++++ b/src/services/mod.rs
+@@ -18,4 +18,5 @@
+ pub mod selection;
+ pub mod sources;
+ pub mod support;
++pub mod update_operation;
+ pub mod updates;
+diff --git a/src/services/operations.rs b/src/services/operations.rs
+index 86ba487..6a63a58 100644
+--- a/src/services/operations.rs
++++ b/src/services/operations.rs
+@@ -14,6 +14,7 @@
+ 
+ use crate::models::Operation;
+ use crate::services::library::{DesktopPaths, generate_key, require_public_key, sha256_hex};
++use crate::services::update_operation::{self, UpdateDetails, UpdateObservation, UpdatePlan, UpdateRequest};
+ 
+ pub const KIND_INSTALL: &str = "install";
+ pub const KIND_REMOVE: &str = "remove";
+@@ -22,6 +23,7 @@
+ pub const KIND_DIRECTORY_SYNC: &str = "directory_sync";
+ pub const KIND_CATALOG_SYNC: &str = "catalog_sync";
+ pub const KIND_UPDATE_CHECK: &str = "update_check";
++pub const KIND_UPDATE: &str = "update";
+ 
+ pub const STATE_QUEUED_PLAN: &str = "queued_plan";
+ pub const STATE_PLANNING: &str = "planning";
+@@ -112,6 +114,8 @@ pub struct Intent {
+     pub selection: Option<crate::services::selection::SelectionEvidence>,
+     #[serde(default)]
+     pub update_targets: Vec<crate::services::updates::UpdateTarget>,
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub candidate_digest: Option<String>,
+ }
+ 
+ #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+@@ -160,6 +164,8 @@ pub struct Plan {
+     pub selection: Option<crate::services::selection::SelectionEvidence>,
+     #[serde(default)]
+     pub update_check: Option<crate::services::updates::UpdateCheckPlan>,
++    #[serde(default)]
++    pub update: Option<UpdatePlan>,
+ }
+ 
+ impl Plan {
+@@ -178,6 +184,7 @@ pub fn installation_key(&self) -> Option<&str> {
+             .or_else(|| self.recipe.as_ref().map(|plan| plan.installation_key.as_str()))
+             .or_else(|| self.removal.as_ref().map(|plan| plan.installation_key.as_str()))
+             .or_else(|| self.check.as_ref().map(|plan| plan.installation_key.as_str()))
++            .or_else(|| self.update.as_ref().map(|plan| plan.installation_key.as_str()))
+     }
+ }
+ 
+@@ -244,6 +251,39 @@ fn restore(&self, _plan: &Plan) -> impl std::future::Future<Output = Result<(),
+         async { Ok(()) }
+     }
+ 
++    /// Build the update review. Changes nothing.
++    fn plan_update(
++        &self,
++        _request: &UpdateRequest,
++    ) -> impl std::future::Future<Output = Result<UpdateDetails, Failure>> + Send {
++        async { Err(Failure::Known("provider_not_wired".to_owned())) }
++    }
++
++    /// Get the new version ready without touching the installed one.
++    fn prepare_update(&self, _plan: &UpdatePlan) -> impl std::future::Future<Output = Result<(), Failure>> + Send {
++        async { Err(Failure::Known("provider_not_wired".to_owned())) }
++    }
++
++    /// Change the app. Called at most once for an operation.
++    fn apply_update(&self, _plan: &UpdatePlan) -> impl std::future::Future<Output = Result<(), Failure>> + Send {
++        async { Err(Failure::Known("provider_not_wired".to_owned())) }
++    }
++
++    /// Read what is installed now. Changes nothing.
++    fn observe_update(&self, _plan: &UpdatePlan) -> impl std::future::Future<Output = UpdateObservation> + Send {
++        async { UpdateObservation::Unavailable("provider_not_wired") }
++    }
++
++    /// Delete what `prepare_update` made. Must also succeed when nothing is there.
++    fn discard_update(&self, _plan: &UpdatePlan) -> impl std::future::Future<Output = Result<(), Failure>> + Send {
++        async { Err(Failure::Known("provider_not_wired".to_owned())) }
++    }
++
++    /// Delete what is left of the old version. Must also succeed when nothing is there.
++    fn retire_update(&self, _plan: &UpdatePlan) -> impl std::future::Future<Output = Result<(), Failure>> + Send {
++        async { Err(Failure::Known("provider_not_wired".to_owned())) }
++    }
++
+     /// The private workspace this provider plans staged local files from.
+     fn workspace(&self) -> Option<&std::path::Path> {
+         None
+@@ -336,6 +376,7 @@ pub async fn submit(request_key: &str, kind: &str, label: &str, intent: Intent)
+             | KIND_CATALOG_SYNC
+             | KIND_DIRECTORY_SYNC
+             | KIND_UPDATE_CHECK
++            | KIND_UPDATE
+     ) {
+         return Err(OperationError::Invalid("unsupported operation kind".to_owned()));
+     }
+@@ -611,7 +652,7 @@ pub async fn run_once<P: OperationProvider>(provider: &P) -> Result<bool, Operat
+         match state {
+             STATE_QUEUED_APPLY => Box::pin(apply_operation(operation, provider)).await?,
+             STATE_QUEUED_RECONCILE => Box::pin(reconcile_operation(operation, provider)).await?,
+-            _ => Box::pin(plan_operation(operation, workspace, provider.applications())).await?,
++            _ => Box::pin(plan_operation(operation, provider)).await?,
+         }
+         if owns_offer_stage && let Some(workspace) = workspace {
+             let operation = load(&key).await?;
+@@ -713,6 +754,15 @@ pub async fn recover_pending(workspace: Option<&Path>) -> Result<(), OperationEr
+         }
+     }
+ 
++    // An app without a running update must never stay closed as "updating".
++    db::query!(
++        "UPDATE installations SET state = 'needs_repair', problem_code = 'interrupted_update', revision = revision + 1, updated_at = CURRENT_TIMESTAMP \
++         WHERE state = 'updating' AND NOT EXISTS (SELECT 1 FROM operations WHERE operations.installation_key = installations.public_key \
++         AND operations.kind = 'update' AND operations.state NOT IN ('succeeded', 'failed', 'cancelled'))"
++    )
++    .update()
++    .await?;
++
+     if let Some(workspace) = workspace {
+         recover_terminal_offer_staging(workspace).await?;
+     }
+@@ -1169,11 +1219,9 @@ async fn plan_recipe_branch(
+     }
+ }
+ 
+-async fn plan_operation(
+-    operation: Operation,
+-    workspace: Option<&std::path::Path>,
+-    applications: Option<&std::path::Path>,
+-) -> Result<(), OperationError> {
++async fn plan_operation<P: OperationProvider>(operation: Operation, provider: &P) -> Result<(), OperationError> {
++    let workspace = provider.workspace();
++    let applications = provider.applications();
+     if !transition(
+         &operation,
+         STATE_QUEUED_PLAN,
+@@ -1224,6 +1272,7 @@ async fn plan_operation(
+             recipe: None,
+             selection: None,
+             update_check: None,
++            update: None,
+         };
+         finish_choice(&operation, &plan).await?;
+         return Ok(());
+@@ -1253,6 +1302,7 @@ async fn plan_operation(
+         recipe: None,
+         selection: None,
+         update_check: None,
++        update: None,
+     };
+     plan.selection = intent.selection.clone();
+ 
+@@ -1652,6 +1702,27 @@ async fn plan_operation(
+         }
+     }
+ 
++    if operation.kind == KIND_UPDATE {
++        match update_operation::plan(&operation.public_key, &intent, provider).await {
++            Ok(update) => {
++                plan.marker = update.display_name.clone();
++                plan.required_acknowledgements = update.details.required_acknowledgements.clone();
++                plan.update = Some(update);
++            }
++            Err((code, message)) => {
++                finish(
++                    &operation,
++                    STATE_FAILED,
++                    Some(&code),
++                    None,
++                    json!({ "reason": message }),
++                )
++                .await?;
++                return Ok(());
++            }
++        }
++    }
++
+     if operation.kind == KIND_CATALOG_SYNC {
+         match Box::pin(crate::services::catalog::plan_sync(&intent)).await {
+             Ok(catalog) => {
+@@ -1804,6 +1875,10 @@ async fn apply_operation<P: OperationProvider>(operation: Operation, provider: &
+     }
+     let plan = plan_for(&operation)?;
+ 
++    if operation.kind == KIND_UPDATE {
++        return update_operation::apply(&operation, &plan, provider).await;
++    }
++
+     if operation.kind == KIND_UPDATE_CHECK {
+         let (Some(workspace), Some(applications)) = (provider.workspace(), provider.applications()) else {
+             finish(
+@@ -2001,6 +2076,9 @@ async fn reconcile_operation<P: OperationProvider>(operation: Operation, provide
+     }
+     let operation = load(&operation.public_key).await?;
+     let plan = plan_for(&operation)?;
++    if operation.kind == KIND_UPDATE {
++        return update_operation::reconcile(&operation, &plan, provider).await;
++    }
+     let observed = if operation.kind == KIND_SOURCE_CHANGE {
+         provider.observe_source(&plan).await
+     } else if operation.kind == KIND_CATALOG_SYNC {
+@@ -2122,33 +2200,43 @@ fn agrees(kind: &str, observation: Observation) -> bool {
+     }
+ }
+ 
+-async fn finish(
++pub(crate) async fn finish(
+     operation: &Operation,
+     state: &str,
+     error: Option<&str>,
+     progress: Option<i64>,
+     checkpoint: Value,
+ ) -> Result<(), OperationError> {
++    db::transaction(async |_| finish_now(operation, state, error, progress, &checkpoint).await).await?;
++    Ok(())
++}
++
++/// End an operation inside the caller's transaction.
++pub(crate) async fn finish_now(
++    operation: &Operation,
++    state: &str,
++    error: Option<&str>,
++    progress: Option<i64>,
++    checkpoint: &Value,
++) -> laravel::Result<()> {
+     let public_key = operation.public_key.clone();
+     let previous_state = &operation.state;
+-    let checkpoint = serde_json::to_string(&checkpoint)?;
+-    db::transaction(async |_| {
+-        let updated = db::query!(
+-            "UPDATE operations SET state = {state}, phase = NULL, error_code = {error}, progress_permille = {progress}, checkpoint_json = {checkpoint}, finished_at = CURRENT_TIMESTAMP, revision = revision + 1, updated_at = CURRENT_TIMESTAMP \
+-             WHERE public_key = {public_key} AND state = {previous_state}"
+-        )
+-        .update()
+-        .await?;
+-        if updated > 0 {
+-            append_event(operation.id, state, state, None, json!({})).await?;
+-        }
+-        Ok::<(), laravel::Error>(())
+-    })
++    let checkpoint = checkpoint.to_string();
++    let updated = db::query!(
++        "UPDATE operations SET state = {state}, phase = NULL, error_code = {error}, progress_permille = {progress}, checkpoint_json = {checkpoint}, finished_at = CURRENT_TIMESTAMP, revision = revision + 1, updated_at = CURRENT_TIMESTAMP \
++         WHERE public_key = {public_key} AND state = {previous_state}"
++    )
++    .update()
+     .await?;
++    if updated > 0 {
++        append_event(operation.id, state, state, None, json!({}))
++            .await
++            .map_err(|error| laravel::Error::msg(error.to_string()))?;
++    }
+     Ok(())
+ }
+ 
+-async fn transition(
++pub(crate) async fn transition(
+     operation: &Operation,
+     from: &str,
+     to: &str,
+@@ -2175,7 +2263,7 @@ async fn transition(
+     Ok(updated > 0)
+ }
+ 
+-async fn append_event(
++pub(crate) async fn append_event(
+     operation_id: u64,
+     event: &str,
+     state: &str,
+@@ -2204,7 +2292,7 @@ async fn first_in_state(state: &str) -> Result<Option<Operation>, OperationError
+         .await?)
+ }
+ 
+-async fn load(public_key: &str) -> Result<Operation, OperationError> {
++pub(crate) async fn load(public_key: &str) -> Result<Operation, OperationError> {
+     Operation::query()
+         .filter(Operation::public_key.eq(public_key))
+         .first()
+@@ -2322,6 +2410,24 @@ pub async fn unresolved_for_installation(installation_key: &str) -> Result<Optio
+         .await?)
+ }
+ 
++/// The open update operation of each given installation.
++pub async fn open_updates(
++    installation_keys: Vec<String>,
++) -> Result<std::collections::HashMap<String, String>, OperationError> {
++    if installation_keys.is_empty() {
++        return Ok(std::collections::HashMap::new());
++    }
++    Ok(Operation::query()
++        .filter(Operation::kind.eq(KIND_UPDATE))
++        .filter(Operation::installation_key.is_in(installation_keys))
++        .filter(Operation::state.is_in(nonterminal_states()))
++        .get()
++        .await?
++        .into_iter()
++        .filter_map(|operation| Some((operation.installation_key?, operation.public_key)))
++        .collect())
++}
++
+ /// Cancel an unapplied pending plan for this installation so a new action can
+ /// replace it; an operation already applying or uncertain is returned instead.
+ pub async fn supersede_pending_plan(
+diff --git a/src/services/recovery.rs b/src/services/recovery.rs
+index ab73d19..6e624f5 100644
+--- a/src/services/recovery.rs
++++ b/src/services/recovery.rs
+@@ -260,7 +260,7 @@ fn reconcile_after_restore(
+     let mut tracked_keys = std::collections::BTreeSet::new();
+     for (key, state, receipt_digest) in &rows {
+         tracked_keys.insert(key.clone());
+-        if !matches!(state.as_str(), "installed" | "pending") {
++        if !matches!(state.as_str(), "installed" | "pending" | "updating") {
+             restored_installations.push(InstallationReview {
+                 installation_key: key.clone(),
+                 state: state.clone(),
+diff --git a/src/services/update_operation.rs b/src/services/update_operation.rs
+new file mode 100644
+index 0000000..c178881
+--- /dev/null
++++ b/src/services/update_operation.rs
+@@ -0,0 +1,625 @@
++//! One update of one installed copy: plan, review, apply, observe and recover.
++//!
++//! The provider only changes its own app. This file owns the installation row,
++//! the receipt and the journal, so every provider recovers in the same way.
++
++use laravel::db;
++use serde::{Deserialize, Serialize};
++use serde_json::{Value, json};
++
++use crate::models::{Installation, InstallationUpdate, Operation, Source};
++use crate::services::library::{
++    AppLock, DesktopPaths, LibraryError, Locator, Receipt, ReceiptExport, app_lock, parse_receipt, read_receipt_in,
++    receipt_bytes, receipt_digest, replace_receipt_in, sha256_hex,
++};
++use crate::services::operations::{
++    self, Failure, Intent, OperationError, OperationProvider, Plan, STATE_APPLYING, STATE_CANCELLED, STATE_FAILED,
++    STATE_NEEDS_REPAIR, STATE_PUBLISHING, STATE_RECONCILING, STATE_SUCCEEDED, STATE_VERIFYING,
++};
++use crate::services::updates;
++
++/// What a provider needs to plan an update. It must not change anything.
++pub struct UpdateRequest {
++    pub operation_key: String,
++    pub installation: Installation,
++    pub receipt: Receipt,
++    pub candidate: InstallationUpdate,
++}
++
++/// What the provider adds to the review.
++#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
++#[serde(rename_all = "camelCase", default)]
++pub struct UpdateDetails {
++    pub permission_changes: Vec<String>,
++    pub dependency_changes: Vec<String>,
++    pub download_bytes: Option<u64>,
++    pub disk_bytes: Option<u64>,
++    pub required_acknowledgements: Vec<String>,
++    pub warnings: Vec<String>,
++}
++
++#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
++#[serde(rename_all = "camelCase")]
++pub struct UpdatePlan {
++    pub installation_key: String,
++    pub operation_key: String,
++    pub revision: i64,
++    pub receipt_digest: String,
++    pub candidate_digest: String,
++    pub display_name: String,
++    pub provider: String,
++    pub profile: String,
++    pub source_label: String,
++    pub source_revision: Option<i64>,
++    pub offer_key: Option<String>,
++    pub current_version: String,
++    pub candidate_version: String,
++    pub current_pin: String,
++    pub candidate_pin: String,
++    pub retained_data_label: String,
++    pub details: UpdateDetails,
++    pub effects: Vec<String>,
++    pub warnings: Vec<String>,
++}
++
++/// The facts of the new version, read back from the provider.
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub struct UpdatedCopy {
++    pub locator: Locator,
++    pub inventory_digest: Option<String>,
++    pub exports: Vec<ReceiptExport>,
++}
++
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub enum UpdateObservation {
++    /// The old version is installed and no change is still running.
++    Old,
++    /// Exactly the reviewed version is installed.
++    New(UpdatedCopy),
++    /// The provider answered, and it is neither: another version, another app or nothing.
++    Changed(&'static str),
++    /// The provider did not answer, or a change may still be running.
++    Unavailable(&'static str),
++}
++
++/// The last step known to be complete. Written before the next one starts.
++#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
++#[serde(rename_all = "snake_case")]
++enum Step {
++    /// The row is `updating`. Nothing else changed.
++    Marked,
++    /// The new version is prepared privately.
++    Prepared,
++    /// The provider may have changed the app.
++    Effect,
++    /// The row and the receipt describe the new version.
++    Committed,
++}
++
++impl Step {
++    fn event(self) -> &'static str {
++        match self {
++            Self::Marked => "update_marked",
++            Self::Prepared => "update_prepared",
++            Self::Effect => "update_effect_started",
++            Self::Committed => "update_committed",
++        }
++    }
++}
++
++/// Build the review. Changes nothing.
++pub(crate) async fn plan<P: OperationProvider>(
++    operation_key: &str,
++    intent: &Intent,
++    provider: &P,
++) -> Result<UpdatePlan, (String, String)> {
++    let refuse = |code: &str, message: &str| (code.to_owned(), message.to_owned());
++    let database = |error: laravel::Error| ("database".to_owned(), error.to_string());
++    let key = intent.installation_key.as_deref().unwrap_or_default();
++    let installation = Installation::query()
++        .filter(Installation::public_key.eq(key))
++        .first()
++        .await
++        .map_err(database)?
++        .ok_or_else(|| refuse("unknown_installation", "the installation does not exist"))?;
++    if installation.state == "updating" {
++        return Err(refuse("busy", "this app is already being updated"));
++    }
++    if installation.state != "installed" {
++        return Err(refuse("not_installed", "check this app before updating it"));
++    }
++    if Some(installation.revision) != intent.expected_revision {
++        return Err(refuse("changed", "the installation changed; reload it"));
++    }
++    let receipt = stored_receipt(&installation).map_err(|code| refuse(code, "the installation receipt is damaged"))?;
++    let candidate = current_candidate(&installation, intent.candidate_digest.as_deref())
++        .await
++        .map_err(|error| ("database".to_owned(), error.to_string()))?
++        .ok_or_else(|| refuse("candidate_changed", "check for updates again before updating"))?;
++    let (Some(candidate_version), Some(candidate_pin), Some(candidate_digest)) = (
++        candidate.candidate_version.clone(),
++        candidate.artifact_pin.clone(),
++        candidate.decision_digest.clone(),
++    ) else {
++        return Err(refuse("candidate_changed", "check for updates again before updating"));
++    };
++    let request = UpdateRequest {
++        operation_key: operation_key.to_owned(),
++        installation,
++        receipt,
++        candidate,
++    };
++    let details = provider.plan_update(&request).await.map_err(|failure| match failure {
++        Failure::Known(code) | Failure::Unknown(code) => (code.clone(), code),
++    })?;
++    let UpdateRequest {
++        installation,
++        receipt,
++        candidate,
++        ..
++    } = request;
++    Ok(UpdatePlan {
++        effects: vec![
++            format!(
++                "Replace version {} with {candidate_version} in this copy only",
++                installation.version
++            ),
++            "Keep the app's data and its menu entry".to_owned(),
++        ],
++        warnings: details.warnings.clone(),
++        installation_key: installation.public_key,
++        operation_key: operation_key.to_owned(),
++        revision: installation.revision,
++        receipt_digest: installation.receipt_digest.unwrap_or_default(),
++        candidate_digest,
++        display_name: installation.display_name,
++        provider: installation.provider,
++        profile: installation.profile,
++        source_label: receipt.origin.label,
++        source_revision: candidate.source_revision,
++        offer_key: candidate.offer_key,
++        current_version: installation.version,
++        candidate_version,
++        current_pin: installation.artifact_pin,
++        candidate_pin,
++        retained_data_label: "App data is kept".to_owned(),
++        details,
++    })
++}
++
++pub(crate) async fn apply<P: OperationProvider>(
++    operation: &Operation,
++    plan: &Plan,
++    provider: &P,
++) -> Result<(), OperationError> {
++    let update = update_plan(plan)?;
++    let Some(paths) = provider.workspace().map(DesktopPaths::from_data_dir) else {
++        return fail(operation, "provider_unavailable").await;
++    };
++    let _lock = match lock(&paths, update) {
++        Ok(lock) => lock,
++        Err(code) => return fail(operation, code).await,
++    };
++    let run = Run {
++        operation,
++        update,
++        provider,
++        paths: &paths,
++    };
++    if operation
++        .expires_at
++        .is_none_or(|expires| expires <= laravel::now().timestamp())
++    {
++        return fail(operation, "plan_expired").await;
++    }
++    let installation = run.row().await?;
++    let unchanged = installation.as_ref().is_some_and(|row| {
++        row.state == "installed"
++            && row.revision == update.revision
++            && row.receipt_digest.as_deref() == Some(update.receipt_digest.as_str())
++    });
++    let (Some(installation), true) = (
++        installation,
++        unchanged && run.receipt_on_disk_is(&update.receipt_digest),
++    ) else {
++        return fail(operation, "changed").await;
++    };
++    if current_candidate(&installation, Some(&update.candidate_digest))
++        .await?
++        .is_none()
++    {
++        return fail(operation, "candidate_changed").await;
++    }
++    if !run.mark(&installation).await? {
++        return fail(operation, "changed").await;
++    }
++
++    if let Err(failure) = provider.prepare_update(update).await {
++        return run.undo(STATE_FAILED, Some(code_of(&failure))).await;
++    }
++    run.step(Step::Prepared, json!({})).await?;
++    if operations::load(&operation.public_key).await?.cancel_requested {
++        return run.undo(STATE_CANCELLED, None).await;
++    }
++    // Look again right before the change: another tool may have been faster.
++    let still_ours = run.receipt_on_disk_is(&update.receipt_digest);
++    match provider.observe_update(update).await {
++        UpdateObservation::Old if still_ours => {}
++        UpdateObservation::Unavailable(code) => return run.undo(STATE_FAILED, Some(code)).await,
++        _ => return run.undo(STATE_FAILED, Some("changed")).await,
++    }
++    if current_candidate(&installation, Some(&update.candidate_digest))
++        .await?
++        .is_none()
++    {
++        return run.undo(STATE_FAILED, Some("candidate_changed")).await;
++    }
++
++    run.step(Step::Effect, json!({})).await?;
++    let reported = match provider.apply_update(update).await {
++        Ok(()) => "update_had_no_effect".to_owned(),
++        Err(Failure::Known(code)) => code,
++        Err(Failure::Unknown(reason)) => return run.needs_repair("provider_uncertain", &reason).await,
++    };
++    run.settle(&reported).await
++}
++
++/// Finish or undo an interrupted update from what is installed now.
++/// Never starts the provider's change again.
++pub(crate) async fn reconcile<P: OperationProvider>(
++    operation: &Operation,
++    plan: &Plan,
++    provider: &P,
++) -> Result<(), OperationError> {
++    let update = update_plan(plan)?;
++    let Some(paths) = provider.workspace().map(DesktopPaths::from_data_dir) else {
++        return repair(operation, "reconcile_unresolved", "provider_unavailable").await;
++    };
++    let _lock = match lock(&paths, update) {
++        Ok(lock) => lock,
++        Err(code) => return repair(operation, "reconcile_unresolved", code).await,
++    };
++    let run = Run {
++        operation,
++        update,
++        provider,
++        paths: &paths,
++    };
++    // Something else, such as a restored backup, already took the row back.
++    if !run.row().await?.is_some_and(|row| row.state == "updating") {
++        return fail(operation, "interrupted_update").await;
++    }
++    match recorded_step(operation) {
++        None | Some(Step::Marked | Step::Prepared) => run.undo(STATE_FAILED, Some("interrupted_update")).await,
++        Some(Step::Effect) => run.settle("interrupted_update").await,
++        Some(Step::Committed) => match provider.observe_update(update).await {
++            UpdateObservation::New(_) => run.finish().await,
++            UpdateObservation::Unavailable(code) => run.needs_repair("reconcile_unresolved", code).await,
++            UpdateObservation::Changed(code) => run.release(code).await,
++            UpdateObservation::Old => run.release("changed_outside").await,
++        },
++    }
++}
++
++struct Run<'a, P> {
++    operation: &'a Operation,
++    update: &'a UpdatePlan,
++    provider: &'a P,
++    paths: &'a DesktopPaths,
++}
++
++impl<P: OperationProvider> Run<'_, P> {
++    /// Decide from what is installed after the provider's change.
++    async fn settle(&self, reported: &str) -> Result<(), OperationError> {
++        match self.provider.observe_update(self.update).await {
++            UpdateObservation::New(copy) => {
++                self.advance(STATE_APPLYING, STATE_VERIFYING, "provider_returned")
++                    .await?;
++                self.advance(STATE_VERIFYING, STATE_PUBLISHING, "verified").await?;
++                match self.commit(&copy).await {
++                    Ok(()) => self.finish().await,
++                    Err(reason) => self.needs_repair("publication_failed", &reason).await,
++                }
++            }
++            UpdateObservation::Old => self.undo(STATE_FAILED, Some(reported)).await,
++            UpdateObservation::Changed(code) => {
++                if let Err(failure) = self.provider.discard_update(self.update).await {
++                    return self.needs_repair("discard_failed", code_of(&failure)).await;
++                }
++                self.release(code).await
++            }
++            UpdateObservation::Unavailable(code) => self.needs_repair("observation_unavailable", code).await,
++        }
++    }
++
++    async fn mark(&self, installation: &Installation) -> Result<bool, OperationError> {
++        let key = &self.update.installation_key;
++        let revision = self.update.revision;
++        let before = installation.receipt_json.clone();
++        Ok(db::transaction(async |_| {
++            let updated = db::query!(
++                "UPDATE installations SET state = 'updating', revision = revision + 1, updated_at = CURRENT_TIMESTAMP
++                 WHERE public_key = {key} AND state = 'installed' AND revision = {revision}"
++            )
++            .update()
++            .await?;
++            if updated > 0 {
++                self.step(Step::Marked, json!({ "beforeReceipt": before })).await?;
++            }
++            Ok::<bool, laravel::Error>(updated > 0)
++        })
++        .await?)
++    }
++
++    /// Write the receipt file first and the row second. The old receipt stays
++    /// in the row until then, so a stop between the two can go either way.
++    async fn commit(&self, copy: &UpdatedCopy) -> Result<(), String> {
++        let row = self
++            .row()
++            .await
++            .map_err(|error| error.to_string())?
++            .ok_or("unknown_installation")?;
++        let mut receipt = stored_receipt(&row)?;
++        receipt.generation += 1;
++        receipt.identity.version.clone_from(&self.update.candidate_version);
++        receipt.artifact_pin.clone_from(&self.update.candidate_pin);
++        receipt.locator = copy.locator.clone();
++        receipt.inventory_digest.clone_from(&copy.inventory_digest);
++        receipt.exports.clone_from(&copy.exports);
++        let bytes = receipt_bytes(&receipt).map_err(|error| error.to_string())?;
++        let digest = sha256_hex(&bytes);
++        if !self.receipt_on_disk_is(&digest) {
++            replace_receipt_in(&self.paths.app_dir(&row.public_key), &receipt).map_err(|error| error.to_string())?;
++        }
++        let receipt_json = String::from_utf8(bytes).map_err(|error| error.to_string())?;
++        let locator_json = serde_json::to_string(&receipt.locator).map_err(|error| error.to_string())?;
++        let key = &row.public_key;
++        let version = &self.update.candidate_version;
++        let pin = &self.update.candidate_pin;
++        let source_revision = self.update.source_revision.or(row.source_revision);
++        let binding = updates::binding_after_update(&row, self.update);
++        db::transaction(async |_| {
++            let updated = db::query!(
++                "UPDATE installations SET version = {version}, artifact_pin = {pin}, locator_json = {locator_json},
++                 receipt_json = {receipt_json}, receipt_digest = {digest}, update_binding_json = {binding},
++                 source_revision = {source_revision}, revision = revision + 1, updated_at = CURRENT_TIMESTAMP
++                 WHERE public_key = {key} AND state = 'updating'"
++            )
++            .update()
++            .await?;
++            if updated == 0 {
++                return Err(laravel::Error::msg("the installation is no longer being updated"));
++            }
++            self.step(Step::Committed, json!({})).await?;
++            Ok(())
++        })
++        .await
++        .map_err(|error| error.to_string())
++    }
++
++    /// Clean up the old version, then open the app for use again.
++    async fn finish(&self) -> Result<(), OperationError> {
++        if let Err(failure) = self.provider.retire_update(self.update).await {
++            return self.needs_repair("cleanup_failed", code_of(&failure)).await;
++        }
++        let key = &self.update.installation_key;
++        db::transaction(async |_| {
++            db::query!(
++                "UPDATE installations SET state = 'installed', problem_code = NULL, revision = revision + 1,
++                 last_observed_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
++                 WHERE public_key = {key} AND state = 'updating'"
++            )
++            .update()
++            .await?;
++            db::query!("DELETE FROM installation_updates WHERE installation_key = {key}")
++                .delete()
++                .await?;
++            self.end(STATE_SUCCEEDED, None, Some(1000)).await
++        })
++        .await?;
++        Ok(())
++    }
++
++    /// Nothing changed: drop the prepared version and open the old one again.
++    async fn undo(&self, state: &str, code: Option<&str>) -> Result<(), OperationError> {
++        if let Err(failure) = self.provider.discard_update(self.update).await {
++            return self.needs_repair("discard_failed", code_of(&failure)).await;
++        }
++        self.reopen("installed", None, state, code).await
++    }
++
++    /// Something else is installed now. Check on the Installed page takes over.
++    async fn release(&self, problem: &str) -> Result<(), OperationError> {
++        self.reopen(
++            "needs_repair",
++            Some(problem),
++            STATE_FAILED,
++            Some("changed_during_update"),
++        )
++        .await
++    }
++
++    async fn reopen(
++        &self,
++        row_state: &str,
++        problem: Option<&str>,
++        state: &str,
++        code: Option<&str>,
++    ) -> Result<(), OperationError> {
++        if let Some(row) = self.row().await?
++            && let Ok(receipt) = stored_receipt(&row)
++            && !self.receipt_on_disk_is(row.receipt_digest.as_deref().unwrap_or_default())
++            && let Err(error) = replace_receipt_in(&self.paths.app_dir(&row.public_key), &receipt)
++        {
++            return self.needs_repair("restore_failed", &error.to_string()).await;
++        }
++        let key = &self.update.installation_key;
++        db::transaction(async |_| {
++            db::query!(
++                "UPDATE installations SET state = {row_state}, problem_code = {problem}, revision = revision + 1,
++                 updated_at = CURRENT_TIMESTAMP WHERE public_key = {key} AND state = 'updating'"
++            )
++            .update()
++            .await?;
++            self.end(state, code, None).await
++        })
++        .await?;
++        Ok(())
++    }
++
++    async fn end(&self, state: &str, code: Option<&str>, progress: Option<i64>) -> laravel::Result<()> {
++        let operation = operations::load(&self.operation.public_key).await.map_err(database)?;
++        let checkpoint = json!({ "failure": code });
++        operations::finish_now(&operation, state, code, progress, &checkpoint).await
++    }
++
++    async fn row(&self) -> Result<Option<Installation>, OperationError> {
++        Ok(Installation::query()
++            .filter(Installation::public_key.eq(&self.update.installation_key))
++            .first()
++            .await?)
++    }
++
++    fn receipt_on_disk_is(&self, digest: &str) -> bool {
++        read_receipt_in(&self.paths.app_dir(&self.update.installation_key))
++            .is_ok_and(|(bytes, _)| sha256_hex(&bytes) == digest)
++    }
++
++    /// Record a completed step. `extra` is kept for the whole operation.
++    async fn step(&self, step: Step, extra: Value) -> laravel::Result<()> {
++        let operation = operations::load(&self.operation.public_key).await.map_err(database)?;
++        let mut checkpoint = checkpoint_of(&operation);
++        if let (Value::Object(kept), Value::Object(extra)) = (&mut checkpoint, extra) {
++            kept.extend(extra);
++        }
++        checkpoint["updateStep"] = json!(step);
++        let checkpoint = checkpoint.to_string();
++        let key = &operation.public_key;
++        db::query!(
++            "UPDATE operations SET checkpoint_json = {checkpoint}, updated_at = CURRENT_TIMESTAMP WHERE public_key = {key}"
++        )
++        .update()
++        .await?;
++        operations::append_event(
++            operation.id,
++            step.event(),
++            &operation.state,
++            operation.phase.as_deref(),
++            json!({}),
++        )
++        .await
++        .map_err(database)
++    }
++
++    /// Move on even when the user pressed Cancel meanwhile, which changes the revision.
++    /// While reconciling, the operation keeps that state until it ends.
++    async fn advance(&self, from: &str, to: &str, event: &str) -> Result<(), OperationError> {
++        for _ in 0..5 {
++            let operation = operations::load(&self.operation.public_key).await?;
++            if operation.state == STATE_RECONCILING
++                || operations::transition(&operation, from, to, Some("publish"), event, json!({})).await?
++            {
++                return Ok(());
++            }
++        }
++        Err(OperationError::Conflict("the operation changed".to_owned()))
++    }
++
++    async fn needs_repair(&self, event: &str, reason: &str) -> Result<(), OperationError> {
++        repair(self.operation, event, reason).await
++    }
++}
++
++/// The candidate of the latest check, only while it is fresh and unchanged.
++async fn current_candidate(
++    installation: &Installation,
++    digest: Option<&str>,
++) -> Result<Option<InstallationUpdate>, laravel::Error> {
++    let Some(row) = InstallationUpdate::query()
++        .filter(InstallationUpdate::installation_key.eq(&installation.public_key))
++        .first()
++        .await?
++    else {
++        return Ok(None);
++    };
++    let source = match row.source_key.as_deref() {
++        Some(key) => Source::query().filter(Source::public_key.eq(key)).first().await?,
++        None => None,
++    };
++    let view = updates::view_for(installation, Some(&row), source.as_ref());
++    let usable = digest.is_some()
++        && row.decision_digest.as_deref() == digest
++        && view.status == updates::STATUS_AVAILABLE
++        && view.freshness == updates::FRESHNESS_FRESH;
++    Ok(usable.then_some(row))
++}
++
++fn stored_receipt(installation: &Installation) -> Result<Receipt, &'static str> {
++    let stored = installation.receipt_json.as_deref().ok_or("invalid_receipt")?;
++    let receipt = parse_receipt(stored.as_bytes()).map_err(|_| "invalid_receipt")?;
++    let digest = receipt_digest(&receipt).map_err(|_| "invalid_receipt")?;
++    if receipt.installation_key != installation.public_key || installation.receipt_digest.as_ref() != Some(&digest) {
++        return Err("invalid_receipt");
++    }
++    Ok(receipt)
++}
++
++fn lock(paths: &DesktopPaths, update: &UpdatePlan) -> Result<AppLock, &'static str> {
++    app_lock(paths, &update.installation_key, true, false).map_err(|error| match error {
++        LibraryError::InUse => "in_use",
++        _ => "lock_failed",
++    })
++}
++
++fn update_plan(plan: &Plan) -> Result<&UpdatePlan, OperationError> {
++    plan.update
++        .as_ref()
++        .ok_or_else(|| OperationError::Invalid("the update plan is missing".to_owned()))
++}
++
++fn checkpoint_of(operation: &Operation) -> Value {
++    operation
++        .checkpoint_json
++        .as_deref()
++        .and_then(|json| serde_json::from_str::<Value>(json).ok())
++        .filter(Value::is_object)
++        .unwrap_or_else(|| json!({}))
++}
++
++fn recorded_step(operation: &Operation) -> Option<Step> {
++    serde_json::from_value(checkpoint_of(operation)["updateStep"].clone()).ok()
++}
++
++fn code_of(failure: &Failure) -> &str {
++    match failure {
++        Failure::Known(code) | Failure::Unknown(code) => code,
++    }
++}
++
++fn database(error: OperationError) -> laravel::Error {
++    laravel::Error::msg(error.to_string())
++}
++
++async fn fail(operation: &Operation, code: &str) -> Result<(), OperationError> {
++    operations::finish(operation, STATE_FAILED, Some(code), None, json!({ "failure": code })).await
++}
++
++async fn repair(operation: &Operation, event: &str, reason: &str) -> Result<(), OperationError> {
++    for _ in 0..5 {
++        let current = operations::load(&operation.public_key).await?;
++        let from = current.state.clone();
++        if operations::transition(
++            &current,
++            &from,
++            STATE_NEEDS_REPAIR,
++            Some("reconcile"),
++            event,
++            json!({ "reason": reason }),
++        )
++        .await?
++        {
++            return Ok(());
++        }
++    }
++    Err(OperationError::Conflict("the operation changed".to_owned()))
++}
+diff --git a/src/services/updates.rs b/src/services/updates.rs
+index 407527b..9ad247e 100644
+--- a/src/services/updates.rs
++++ b/src/services/updates.rs
+@@ -921,6 +921,20 @@ async fn resolve_binding(installation: &Installation) -> Result<UpdateBinding, B
+     Ok(binding)
+ }
+ 
++/// The stored update stream after a finished update: the same stream, the new file.
++pub(crate) fn binding_after_update(
++    installation: &Installation,
++    plan: &crate::services::update_operation::UpdatePlan,
++) -> Option<String> {
++    let mut binding = parse_binding(installation.update_binding_json.as_deref()?)?;
++    binding.artifact_pin.clone_from(&plan.candidate_pin);
++    binding.offer_key.clone_from(&plan.offer_key);
++    if let Some(revision) = plan.source_revision {
++        binding.source_revision = revision;
++    }
++    serde_json::to_string(&binding).ok()
++}
++
+ fn installed_receipt(installation: &Installation, binding: &UpdateBinding) -> Result<Receipt, &'static str> {
+     let stored = installation.receipt_json.as_deref().ok_or(REASON_INVALID_RECEIPT)?;
+     let receipt: Receipt = serde_json::from_str(stored).map_err(|_| REASON_INVALID_RECEIPT)?;
+diff --git a/tests/apk.rs b/tests/apk.rs
+index ba08266..da26acb 100644
+--- a/tests/apk.rs
++++ b/tests/apk.rs
+@@ -193,6 +193,7 @@ async fn a_local_alpine_package_moves_through_plan_apply_observe_and_remove(
+         recipe: None,
+         selection: None,
+         update_check: None,
++        update: None,
+     };
+     let provider = AppImageProvider::new(data.path(), applications.path());
+     assert_eq!(
+@@ -254,6 +255,7 @@ async fn a_local_alpine_package_moves_through_plan_apply_observe_and_remove(
+         recipe: None,
+         selection: None,
+         update_check: None,
++        update: None,
+     };
+     assert_eq!(
+         provider.apply(&removal).await.expect("the Alpine removal applies"),
+@@ -463,6 +465,7 @@ async fn a_signed_alpine_source_syncs_and_installs_an_exact_package(_app: larave
+         recipe: None,
+         selection: None,
+         update_check: None,
++        update: None,
+     };
+     assert_eq!(
+         provider.apply(&install_plan).await.expect("the Alpine offer installs"),
+@@ -529,6 +532,7 @@ async fn a_signed_alpine_source_syncs_and_installs_an_exact_package(_app: larave
+         recipe: None,
+         selection: None,
+         update_check: None,
++        update: None,
+     };
+     assert_eq!(
+         provider.apply(&removal).await.expect("the Alpine removal applies"),
+@@ -667,6 +671,7 @@ async fn install_local_alpine(
+         recipe: None,
+         selection: None,
+         update_check: None,
++        update: None,
+     };
+     assert_eq!(
+         provider.apply(&install_plan).await.expect("the Alpine install applies"),
+@@ -803,6 +808,7 @@ async fn paired_alpine_gtk_qt_and_noarch_images_launch_and_remove_independently(
+             recipe: None,
+             selection: None,
+             update_check: None,
++            update: None,
+         };
+         assert_eq!(provider.apply(&removal).await.unwrap(), Observation::Absent);
+     }
+@@ -846,6 +852,7 @@ async fn paired_alpine_gtk_qt_and_noarch_images_launch_and_remove_independently(
+         recipe: None,
+         selection: None,
+         update_check: None,
++        update: None,
+     };
+     assert_eq!(provider.apply(&removal).await.unwrap(), Observation::Absent);
+     Ok(())
+diff --git a/tests/aur.rs b/tests/aur.rs
+index fca234f..9e879fd 100644
+--- a/tests/aur.rs
++++ b/tests/aur.rs
+@@ -315,6 +315,7 @@ async fn a_reviewed_aur_recipe_builds_installs_launches_and_removes(_app: larave
+                 recipe: None,
+                 selection: None,
+                 update_check: None,
++                update: None,
+             })
+             .await
+             .unwrap(),
+diff --git a/tests/deb_lifecycle.rs b/tests/deb_lifecycle.rs
+index 20fc3fa..27d4b3a 100644
+--- a/tests/deb_lifecycle.rs
++++ b/tests/deb_lifecycle.rs
+@@ -91,6 +91,7 @@ async fn a_local_deb_moves_through_plan_apply_launch_check_and_remove(_app: Appl
+         recipe: None,
+         selection: None,
+         update_check: None,
++        update: None,
+     };
+     let observed = provider.apply(&install_plan).await.expect("the Debian install applies");
+     assert_eq!(observed, Observation::Exact);
+@@ -194,6 +195,7 @@ async fn a_local_deb_moves_through_plan_apply_launch_check_and_remove(_app: Appl
+         recipe: None,
+         selection: None,
+         update_check: None,
++        update: None,
+     };
+     assert_eq!(
+         provider.apply(&removal).await.expect("the guest removal applies"),
+diff --git a/tests/deb_offer.rs b/tests/deb_offer.rs
+index 7e68ff2..dfdcc27 100644
+--- a/tests/deb_offer.rs
++++ b/tests/deb_offer.rs
+@@ -139,6 +139,7 @@ async fn a_signed_debian_source_syncs_and_installs_an_exact_offer(_app: Applicat
+         recipe: None,
+         selection: None,
+         update_check: None,
++        update: None,
+     };
+     let provider = AppImageProvider::new(data.path(), applications.path());
+     assert_eq!(
+@@ -191,6 +192,7 @@ async fn a_signed_debian_source_syncs_and_installs_an_exact_offer(_app: Applicat
+         recipe: None,
+         selection: None,
+         update_check: None,
++        update: None,
+     };
+     assert_eq!(
+         provider.apply(&removal).await.expect("the removal applies"),
+diff --git a/tests/deb_ubuntu.rs b/tests/deb_ubuntu.rs
+index 82dbee7..32018ab 100644
+--- a/tests/deb_ubuntu.rs
++++ b/tests/deb_ubuntu.rs
+@@ -148,6 +148,7 @@ async fn apply(
+             recipe: None,
+             selection: None,
+             update_check: None,
++            update: None,
+         })
+         .await
+         .expect("the Debian operation applies")
+diff --git a/tests/dnf.rs b/tests/dnf.rs
+index 1e38db2..58e29f3 100644
+--- a/tests/dnf.rs
++++ b/tests/dnf.rs
+@@ -125,6 +125,7 @@ async fn a_local_rpm_moves_through_plan_apply_observe_and_remove(_app: laravel::
+         recipe: None,
+         selection: None,
+         update_check: None,
++        update: None,
+     };
+     let provider = AppImageProvider::new(data.path(), applications.path());
+     assert_eq!(
+@@ -191,6 +192,7 @@ async fn a_local_rpm_moves_through_plan_apply_observe_and_remove(_app: laravel::
+         recipe: None,
+         selection: None,
+         update_check: None,
++        update: None,
+     };
+     assert_eq!(
+         provider.apply(&removal).await.expect("the RPM removal applies"),
+@@ -359,6 +361,7 @@ async fn a_signed_fedora_source_syncs_and_installs_exact_rpms(_app: laravel::App
+         recipe: None,
+         selection: None,
+         update_check: None,
++        update: None,
+     };
+     assert_eq!(
+         provider.apply(&install_plan).await.expect("the Fedora offer installs"),
+@@ -436,6 +439,7 @@ async fn a_signed_fedora_source_syncs_and_installs_exact_rpms(_app: laravel::App
+         recipe: None,
+         selection: None,
+         update_check: None,
++        update: None,
+     };
+     assert_eq!(
+         provider.apply(&removal).await.expect("the Fedora removal applies"),
+@@ -587,6 +591,7 @@ async fn install_local_rpm(
+         recipe: None,
+         selection: None,
+         update_check: None,
++        update: None,
+     };
+     assert_eq!(
+         provider.apply(&install_plan).await.expect("the RPM install applies"),
+@@ -724,6 +729,7 @@ async fn paired_gtk_qt_and_noarch_images_launch_and_remove_independently(
+             recipe: None,
+             selection: None,
+             update_check: None,
++            update: None,
+         };
+         assert_eq!(provider.apply(&removal).await.unwrap(), Observation::Absent);
+     }
+@@ -768,6 +774,7 @@ async fn paired_gtk_qt_and_noarch_images_launch_and_remove_independently(
+         recipe: None,
+         selection: None,
+         update_check: None,
++        update: None,
+     };
+     assert_eq!(provider.apply(&removal).await.unwrap(), Observation::Absent);
+     Ok(())
+diff --git a/tests/installations_http.rs b/tests/installations_http.rs
+index f7d21d5..e9151ec 100644
+--- a/tests/installations_http.rs
++++ b/tests/installations_http.rs
+@@ -533,6 +533,7 @@ async fn a_deb_target_choice_renders_and_persists_through_the_review_pages(app:
+             recipe: None,
+             selection: None,
+             update_check: None,
++            update: None,
+         })
+         .await
+         .expect("the Ubuntu installation removes");
+@@ -648,6 +649,7 @@ async fn a_local_rpm_reaches_review_and_installs_through_the_queue(app: Applicat
+             recipe: None,
+             selection: None,
+             update_check: None,
++            update: None,
+         })
+         .await
+         .expect("the Fedora removal applies");
+@@ -766,6 +768,7 @@ async fn a_local_arch_package_reaches_review_and_installs_through_the_queue(app:
+             recipe: None,
+             selection: None,
+             update_check: None,
++            update: None,
+         })
+         .await
+         .expect("the Arch removal applies");
+@@ -882,6 +885,7 @@ async fn a_local_alpine_package_reaches_review_and_installs_through_the_queue(ap
+             recipe: None,
+             selection: None,
+             update_check: None,
++            update: None,
+         })
+         .await
+         .expect("the Alpine removal applies");
+@@ -998,6 +1002,7 @@ async fn a_local_void_package_reaches_review_and_installs_through_the_queue(app:
+             recipe: None,
+             selection: None,
+             update_check: None,
++            update: None,
+         })
+         .await
+         .expect("the Void removal applies");
+@@ -1119,6 +1124,7 @@ async fn a_local_slackware_package_reaches_review_and_installs_through_the_queue
+             recipe: None,
+             selection: None,
+             update_check: None,
++            update: None,
+         })
+         .await
+         .expect("the Slackware removal applies");
+@@ -1250,6 +1256,7 @@ async fn an_aur_snapshot_reaches_recipe_review_and_builds_after_acknowledgement(
+             recipe: None,
+             selection: None,
+             update_check: None,
++            update: None,
+         })
+         .await
+         .expect("the AUR removal applies");
+diff --git a/tests/operations.rs b/tests/operations.rs
+index 6c43d7a..d9ef504 100644
+--- a/tests/operations.rs
++++ b/tests/operations.rs
+@@ -232,6 +232,7 @@ async fn manager_counts_are_projected_for_the_shell(app: Application) -> laravel
+         recipe: None,
+         selection: None,
+         update_check: None,
++        update: None,
+     };
+     Operation::factory()
+         .needs_repair(&serde_json::to_string(&plan).unwrap())
+@@ -273,6 +274,7 @@ async fn confirmations_must_match_required_acknowledgements(_app: Application) -
+         recipe: None,
+         selection: None,
+         update_check: None,
++        update: None,
+     };
+     let plan_json = serde_json::to_string(&plan).unwrap();
+     let digest = sha256_hex(plan_json.as_bytes());
+diff --git a/tests/pacman.rs b/tests/pacman.rs
+index aeb7f39..1771fa9 100644
+--- a/tests/pacman.rs
++++ b/tests/pacman.rs
+@@ -160,6 +160,7 @@ async fn a_local_arch_package_moves_through_plan_apply_observe_and_remove(
+         recipe: None,
+         selection: None,
+         update_check: None,
++        update: None,
+     };
+     let provider = AppImageProvider::new(data.path(), applications.path());
+     assert_eq!(
+@@ -226,6 +227,7 @@ async fn a_local_arch_package_moves_through_plan_apply_observe_and_remove(
+         recipe: None,
+         selection: None,
+         update_check: None,
++        update: None,
+     };
+     assert_eq!(
+         provider.apply(&removal).await.expect("the Arch removal applies"),
+@@ -416,6 +418,7 @@ async fn a_signed_arch_source_syncs_and_installs_an_exact_package(_app: laravel:
+         recipe: None,
+         selection: None,
+         update_check: None,
++        update: None,
+     };
+     assert_eq!(
+         provider.apply(&install_plan).await.expect("the Arch offer installs"),
+@@ -486,6 +489,7 @@ async fn a_signed_arch_source_syncs_and_installs_an_exact_package(_app: laravel:
+         recipe: None,
+         selection: None,
+         update_check: None,
++        update: None,
+     };
+     assert_eq!(
+         provider.apply(&removal).await.expect("the Arch removal applies"),
+@@ -698,6 +702,7 @@ async fn install_local_pacman(
+         recipe: None,
+         selection: None,
+         update_check: None,
++        update: None,
+     };
+     assert_eq!(
+         provider.apply(&install_plan).await.expect("the Arch install applies"),
+@@ -838,6 +843,7 @@ async fn paired_gtk_qt_and_any_images_launch_and_remove_independently(
+             recipe: None,
+             selection: None,
+             update_check: None,
++            update: None,
+         };
+         assert_eq!(provider.apply(&removal).await.unwrap(), Observation::Absent);
+     }
+@@ -882,6 +888,7 @@ async fn paired_gtk_qt_and_any_images_launch_and_remove_independently(
+         recipe: None,
+         selection: None,
+         update_check: None,
++        update: None,
+     };
+     assert_eq!(provider.apply(&removal).await.unwrap(), Observation::Absent);
+     Ok(())
+diff --git a/tests/recovery.rs b/tests/recovery.rs
+index 28c89a6..d925bac 100644
+--- a/tests/recovery.rs
++++ b/tests/recovery.rs
+@@ -40,6 +40,7 @@ async fn planning_and_queued_apply_are_cleared_on_restart(_app: Application) ->
+         recipe: None,
+         selection: None,
+         update_check: None,
++        update: None,
+     }
+     .to_json();
+ 
+@@ -99,6 +100,7 @@ async fn an_interrupted_apply_becomes_repair_and_reconciles(_app: Application) -
+         recipe: None,
+         selection: None,
+         update_check: None,
++        update: None,
+     }
+     .to_json();
+ 
+diff --git a/tests/slackware.rs b/tests/slackware.rs
+index 0c8f6b8..b3f6ad2 100644
+--- a/tests/slackware.rs
++++ b/tests/slackware.rs
+@@ -235,6 +235,7 @@ async fn a_local_slackware_package_moves_through_plan_apply_observe_and_remove(
+         recipe: None,
+         selection: None,
+         update_check: None,
++        update: None,
+     };
+     let provider = AppImageProvider::new(data.path(), applications.path());
+     assert_eq!(
+@@ -307,6 +308,7 @@ async fn a_local_slackware_package_moves_through_plan_apply_observe_and_remove(
+         recipe: None,
+         selection: None,
+         update_check: None,
++        update: None,
+     };
+     assert_eq!(
+         provider.apply(&removal).await.expect("the Slackware removal applies"),
+@@ -372,6 +374,7 @@ async fn a_signed_slackware_tree_syncs_and_installs_an_exact_package(
+         recipe: None,
+         selection: None,
+         update_check: None,
++        update: None,
+     };
+     assert_eq!(
+         provider
+@@ -427,6 +430,7 @@ async fn a_signed_slackware_tree_syncs_and_installs_an_exact_package(
+         recipe: None,
+         selection: None,
+         update_check: None,
++        update: None,
+     };
+     assert_eq!(
+         provider.apply(&removal).await.expect("the Slackware removal applies"),
+@@ -542,6 +546,7 @@ async fn install_local_slack(
+         recipe: None,
+         selection: None,
+         update_check: None,
++        update: None,
+     };
+     assert_eq!(
+         provider
+@@ -669,6 +674,7 @@ async fn paired_slackware_tgz_gtk_qt_and_noarch_images_launch_and_remove_indepen
+             recipe: None,
+             selection: None,
+             update_check: None,
++            update: None,
+         };
+         assert_eq!(provider.apply(&removal).await.unwrap(), Observation::Absent);
+     }
+@@ -712,6 +718,7 @@ async fn paired_slackware_tgz_gtk_qt_and_noarch_images_launch_and_remove_indepen
+         recipe: None,
+         selection: None,
+         update_check: None,
++        update: None,
+     };
+     assert_eq!(provider.apply(&removal).await.unwrap(), Observation::Absent);
+     Ok(())
+diff --git a/tests/update_operation.rs b/tests/update_operation.rs
+new file mode 100644
+index 0000000..1d9a4e8
+--- /dev/null
++++ b/tests/update_operation.rs
+@@ -0,0 +1,792 @@
++//! The shared update operation, driven by a provider that exists only in this file.
++
++use std::fs;
++use std::path::{Path, PathBuf};
++use std::sync::Arc;
++
++use app::models::{Installation, InstallationUpdate, Operation};
++use app::services::installations::{AppImageProvider, plan_check, plan_remove};
++use app::services::launch::{LaunchRecord, launch_record};
++use app::services::library::{
++    DesktopPaths, Locator, Receipt, ReceiptIdentity, ReceiptOrigin, app_lock, generate_key, read_receipt_in,
++    receipt_digest, sha256_hex, write_receipt_in,
++};
++use app::services::operations::{self, Failure, Intent, KIND_UPDATE, Observation, OperationProvider, Plan};
++use app::services::update_operation::{UpdateDetails, UpdateObservation, UpdatePlan, UpdateRequest, UpdatedCopy};
++use laravel::db;
++use laravel::testing::prelude::*;
++use laravel_rust_tauri::testing::TauriFake;
++use tempfile::{TempDir, tempdir};
++use tokio::sync::Notify;
++
++const OLD: &str = "1.0.0";
++const NEW: &str = "2.0.0";
++
++/// Where the test provider stops, as if the whole app was killed there.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++enum Stop {
++    BeforePrepare,
++    AfterPrepare,
++    BeforeEffect,
++    AfterEffect,
++    BeforeRetire,
++    AfterRetire,
++    BeforeDiscard,
++    AfterDiscard,
++}
++
++/// Keeps the "installed" version in one file, like a package manager would.
++#[derive(Clone)]
++struct Store {
++    data: PathBuf,
++    root: PathBuf,
++    stop: Option<Stop>,
++    stopped: Arc<Notify>,
++    fail_apply: Option<Failure>,
++    offline: bool,
++    change_on_prepare: Option<&'static str>,
++    cancel_on_prepare: bool,
++}
++
++impl Store {
++    fn new(temp: &TempDir) -> Self {
++        let root = temp.path().join("provider");
++        fs::create_dir_all(&root).unwrap();
++        let store = Self {
++            data: temp.path().join("data"),
++            root,
++            stop: None,
++            stopped: Arc::new(Notify::new()),
++            fail_apply: None,
++            offline: false,
++            change_on_prepare: None,
++            cancel_on_prepare: false,
++        };
++        store.install(OLD);
++        store
++    }
++
++    fn install(&self, version: &str) {
++        fs::write(self.root.join("installed"), version).unwrap();
++    }
++
++    fn installed(&self) -> String {
++        fs::read_to_string(self.root.join("installed")).unwrap_or_default()
++    }
++
++    fn effects(&self) -> usize {
++        fs::read_to_string(self.root.join("effects")).map_or(0, |text| text.lines().count())
++    }
++
++    async fn at(&self, stop: Stop) {
++        if self.stop == Some(stop) {
++            self.stopped.notify_one();
++            std::future::pending::<()>().await;
++        }
++    }
++
++    fn paths(&self) -> DesktopPaths {
++        DesktopPaths::from_data_dir(&self.data)
++    }
++
++    /// Run until idle, or until the chosen stop drops everything.
++    async fn run(&self) {
++        tokio::select! {
++            result = operations::run_until_idle(self, 8) => { result.unwrap(); }
++            () = self.stopped.notified() => {}
++        }
++    }
++}
++
++fn locator(version: &str) -> Locator {
++    Locator::Flatpak {
++        scope: "user".to_owned(),
++        reference: "app/org.example.Clock/x86_64/stable".to_owned(),
++        origin: "example".to_owned(),
++        commit: sha256_hex(version),
++    }
++}
++
++impl OperationProvider for Store {
++    async fn apply(&self, _plan: &Plan) -> Result<Observation, Failure> {
++        Err(Failure::Known("unsupported_operation".to_owned()))
++    }
++
++    async fn observe(&self, _plan: &Plan) -> Observation {
++        Observation::Unknown
++    }
++
++    async fn plan_update(&self, _request: &UpdateRequest) -> Result<UpdateDetails, Failure> {
++        Ok(UpdateDetails {
++            permission_changes: vec!["Adds: network".to_owned()],
++            dependency_changes: vec!["Adds: example-runtime 2".to_owned()],
++            download_bytes: Some(1_500_000),
++            disk_bytes: Some(4_000_000),
++            required_acknowledgements: vec!["new_permissions".to_owned()],
++            warnings: vec!["This version asks for network access.".to_owned()],
++        })
++    }
++
++    async fn prepare_update(&self, plan: &UpdatePlan) -> Result<(), Failure> {
++        self.at(Stop::BeforePrepare).await;
++        fs::write(self.root.join("prepared"), &plan.candidate_version).unwrap();
++        if let Some(version) = self.change_on_prepare {
++            self.install(version);
++        }
++        if self.cancel_on_prepare {
++            let operation = find(&plan.operation_key).await;
++            operations::cancel(&operation.public_key, operation.revision, None)
++                .await
++                .unwrap();
++        }
++        self.at(Stop::AfterPrepare).await;
++        Ok(())
++    }
++
++    async fn apply_update(&self, plan: &UpdatePlan) -> Result<(), Failure> {
++        self.at(Stop::BeforeEffect).await;
++        let log = self.root.join("effects");
++        let seen = fs::read_to_string(&log).unwrap_or_default();
++        fs::write(log, format!("{seen}{}\n", plan.operation_key)).unwrap();
++        if let Some(Failure::Known(code)) = &self.fail_apply {
++            return Err(Failure::Known(code.clone()));
++        }
++        fs::write(self.root.join("leftover"), &plan.current_version).unwrap();
++        self.install(&plan.candidate_version);
++        self.at(Stop::AfterEffect).await;
++        self.fail_apply.clone().map_or(Ok(()), Err)
++    }
++
++    async fn observe_update(&self, plan: &UpdatePlan) -> UpdateObservation {
++        if self.offline {
++            return UpdateObservation::Unavailable("test_offline");
++        }
++        match self.installed() {
++            found if found == plan.current_version => UpdateObservation::Old,
++            found if found == plan.candidate_version => UpdateObservation::New(UpdatedCopy {
++                locator: locator(&found),
++                inventory_digest: None,
++                exports: Vec::new(),
++            }),
++            _ => UpdateObservation::Changed("changed_outside"),
++        }
++    }
++
++    async fn discard_update(&self, _plan: &UpdatePlan) -> Result<(), Failure> {
++        self.at(Stop::BeforeDiscard).await;
++        let _ = fs::remove_file(self.root.join("prepared"));
++        self.at(Stop::AfterDiscard).await;
++        Ok(())
++    }
++
++    async fn retire_update(&self, _plan: &UpdatePlan) -> Result<(), Failure> {
++        self.at(Stop::BeforeRetire).await;
++        let _ = fs::remove_file(self.root.join("leftover"));
++        let _ = fs::remove_file(self.root.join("prepared"));
++        self.at(Stop::AfterRetire).await;
++        Ok(())
++    }
++
++    fn workspace(&self) -> Option<&Path> {
++        Some(&self.data)
++    }
++
++    fn applications(&self) -> Option<&Path> {
++        Some(&self.root)
++    }
++}
++
++async fn find(key: &str) -> Operation {
++    Operation::query()
++        .filter(Operation::public_key.eq(key))
++        .first()
++        .await
++        .unwrap()
++        .unwrap()
++}
++
++async fn row(key: &str) -> Installation {
++    Installation::query()
++        .filter(Installation::public_key.eq(key))
++        .first()
++        .await
++        .unwrap()
++        .unwrap()
++}
++
++/// An installed app with a receipt on disk and one fresh update candidate.
++async fn installed_app(store: &Store) -> (Installation, String) {
++    let key = generate_key();
++    let receipt = Receipt {
++        receipt_version: 1,
++        installation_key: key.clone(),
++        operation_key: generate_key(),
++        generation: 1,
++        provider: "flatpak".to_owned(),
++        profile: "flatpak-user".to_owned(),
++        identity: ReceiptIdentity {
++            native_id: "org.example.Clock".to_owned(),
++            version: OLD.to_owned(),
++            arch: "x86_64".to_owned(),
++            channel: "stable".to_owned(),
++        },
++        origin: ReceiptOrigin {
++            kind: "repository".to_owned(),
++            label: "Example".to_owned(),
++            source_key: None,
++        },
++        artifact_pin: sha256_hex(OLD),
++        inventory_digest: None,
++        locator: locator(OLD),
++        exports: Vec::new(),
++    };
++    let digest = receipt_digest(&receipt).unwrap();
++    write_receipt_in(&store.paths().app_dir(&key), &receipt).unwrap();
++    let json = serde_json::to_string(&receipt).unwrap();
++    let locator_json = serde_json::to_string(&receipt.locator).unwrap();
++    let installation = Installation::factory()
++        .named("Clock")
++        .state({
++            let digest = digest.clone();
++            move |installation, _| {
++                installation
++                    .public_key(key.clone())
++                    .provider("flatpak".to_owned())
++                    .profile("flatpak-user".to_owned())
++                    .native_id("org.example.Clock".to_owned())
++                    .version(OLD.to_owned())
++                    .channel("stable".to_owned())
++                    .artifact_pin(sha256_hex(OLD))
++                    .locator_json(Some(locator_json.clone()))
++                    .receipt_json(Some(json.clone()))
++                    .receipt_digest(Some(digest.clone()))
++            }
++        })
++        .create()
++        .await
++        .unwrap();
++    let candidate = sha256_hex(format!("decision:{}", installation.public_key));
++    let expires = laravel::now().timestamp().as_second() + 3600;
++    InstallationUpdate::factory()
++        .state({
++            let key = installation.public_key.clone();
++            let candidate = candidate.clone();
++            move |update, _| {
++                update
++                    .installation_key(key.clone())
++                    .receipt_digest(Some(digest.clone()))
++                    .valid_until(Some(laravel::time::Timestamp::from_second(expires).unwrap()))
++                    .status("available".to_owned())
++                    .candidate_version(Some(NEW.to_owned()))
++                    .artifact_pin(Some(sha256_hex(NEW)))
++                    .decision_digest(Some(candidate.clone()))
++            }
++        })
++        .create()
++        .await
++        .unwrap();
++    (installation, candidate)
++}
++
++async fn reviewed<P: OperationProvider>(provider: &P, installation: &Installation, candidate: &str) -> Operation {
++    let intent = Intent {
++        marker: "update".to_owned(),
++        installation_key: Some(installation.public_key.clone()),
++        expected_revision: Some(installation.revision),
++        candidate_digest: Some(candidate.to_owned()),
++        ..Intent::default()
++    };
++    let operation = operations::submit(&generate_key(), KIND_UPDATE, "Clock", intent)
++        .await
++        .unwrap();
++    operations::run_until_idle(provider, 8).await.unwrap();
++    find(&operation.public_key).await
++}
++
++async fn confirm(operation: &Operation) -> Result<Operation, operations::OperationError> {
++    operations::confirm(
++        &operation.public_key,
++        operation.revision,
++        operation.plan_digest.as_deref().unwrap_or_default(),
++        &["new_permissions".to_owned()],
++    )
++    .await
++}
++
++/// Restart the manager twice, then press "Check again".
++async fn restart_twice_and_check(store: &Store, operation_key: &str) {
++    let store = Store {
++        stop: None,
++        ..store.clone()
++    };
++    for _ in 0..2 {
++        operations::recover_pending(Some(&store.data)).await.unwrap();
++        store.run().await;
++    }
++    let operation = find(operation_key).await;
++    if operation.state == "needs_repair" {
++        operations::reconcile(operation_key, operation.revision).await.unwrap();
++        store.run().await;
++    }
++}
++
++fn assert_receipt_matches(store: &Store, row: &Installation) -> Receipt {
++    let (bytes, receipt) = read_receipt_in(&store.paths().app_dir(&row.public_key)).unwrap();
++    assert_eq!(row.receipt_digest.as_deref(), Some(sha256_hex(bytes).as_str()));
++    assert_eq!(receipt.identity.version, row.version);
++    receipt
++}
++
++async fn assert_new_version(store: &Store, before: &Installation, operation_key: &str) {
++    let after = row(&before.public_key).await;
++    assert_eq!((after.state.as_str(), after.version.as_str()), ("installed", NEW));
++    assert_eq!(after.installed_at, before.installed_at);
++    assert_eq!(after.created_by_operation_key, before.created_by_operation_key);
++    assert_eq!(after.artifact_pin, sha256_hex(NEW));
++    assert_eq!(assert_receipt_matches(store, &after).generation, 2);
++    assert_eq!(find(operation_key).await.state, "succeeded");
++    assert_eq!(store.installed(), NEW);
++    assert_eq!(store.effects(), 1);
++    assert!(!store.root.join("leftover").exists());
++}
++
++async fn assert_old_version(store: &Store, before: &Installation, operation_key: &str, code: &str) {
++    let after = row(&before.public_key).await;
++    assert_eq!((after.state.as_str(), after.version.as_str()), ("installed", OLD));
++    assert_eq!(after.receipt_digest, before.receipt_digest);
++    assert_eq!(assert_receipt_matches(store, &after).generation, 1);
++    let operation = find(operation_key).await;
++    assert_eq!(operation.state, "failed");
++    assert_eq!(operation.error_code.as_deref(), Some(code));
++    assert!(!store.root.join("prepared").exists());
++}
++
++#[laravel::test]
++async fn an_update_changes_the_same_copy_once_after_a_double_confirm(_app: Application) -> laravel::Result<()> {
++    let temp = tempdir().unwrap();
++    let store = Store::new(&temp);
++    let (installation, candidate) = installed_app(&store).await;
++    let review = reviewed(&store, &installation, &candidate).await;
++    assert_eq!(review.state, "awaiting_review");
++    assert_eq!(store.effects(), 0);
++    let plan: Plan = serde_json::from_str(review.plan_json.as_deref().unwrap()).unwrap();
++    let update = plan.update.unwrap();
++    assert_eq!(update.current_version, OLD);
++    assert_eq!(update.candidate_version, NEW);
++
++    let (first, second) = tokio::join!(confirm(&review), confirm(&review));
++    assert_eq!(usize::from(first.is_ok()) + usize::from(second.is_ok()), 1);
++    store.run().await;
++    store.run().await;
++
++    assert_new_version(&store, &installation, &review.public_key).await;
++    assert_eq!(Installation::query().count().await?, 1);
++    assert_eq!(InstallationUpdate::query().count().await?, 0);
++    Ok(())
++}
++
++#[laravel::test]
++async fn an_update_is_refused_when_its_facts_are_not_current(_app: Application) -> laravel::Result<()> {
++    let temp = tempdir().unwrap();
++    let store = Store::new(&temp);
++    let (installation, candidate) = installed_app(&store).await;
++
++    let mut stale = row(&installation.public_key).await;
++    stale.revision += 1;
++    let refused = reviewed(&store, &stale, &candidate).await;
++    assert_eq!(refused.error_code.as_deref(), Some("changed"));
++
++    let refused = reviewed(&store, &installation, &"0".repeat(64)).await;
++    assert_eq!(refused.error_code.as_deref(), Some("candidate_changed"));
++
++    let real = AppImageProvider::new(&store.data, temp.path().join("applications"));
++    let refused = reviewed(&real, &installation, &candidate).await;
++    assert_eq!(refused.state, "failed");
++    assert_eq!(refused.error_code.as_deref(), Some("provider_not_wired"));
++
++    let review = reviewed(&store, &installation, &candidate).await;
++    let key = review.public_key.clone();
++    db::query!("UPDATE operations SET expires_at = '2020-01-01 00:00:00' WHERE public_key = {key}")
++        .update()
++        .await?;
++    assert!(confirm(&review).await.is_err());
++
++    let review = reviewed(&store, &installation, &candidate).await;
++    confirm(&review).await.unwrap();
++    db::query!("UPDATE installation_updates SET valid_until = '2020-01-01 00:00:00'")
++        .update()
++        .await?;
++    store.run().await;
++    assert_old_version(&store, &installation, &review.public_key, "candidate_changed").await;
++    assert_eq!(store.effects(), 0);
++    Ok(())
++}
++
++#[laravel::test]
++async fn a_copy_changed_after_the_review_is_left_alone(_app: Application) -> laravel::Result<()> {
++    let temp = tempdir().unwrap();
++    let store = Store::new(&temp);
++    let (installation, candidate) = installed_app(&store).await;
++    let review = reviewed(&store, &installation, &candidate).await;
++    confirm(&review).await.unwrap();
++    store.install("1.5.0");
++    store.run().await;
++    assert_old_version(&store, &installation, &review.public_key, "changed").await;
++    assert_eq!((store.effects(), store.installed().as_str()), (0, "1.5.0"));
++
++    store.install(OLD);
++    let review = reviewed(&store, &row(&installation.public_key).await, &candidate).await;
++    confirm(&review).await.unwrap();
++    let racing = Store {
++        change_on_prepare: Some(NEW),
++        ..store.clone()
++    };
++    racing.run().await;
++    assert_old_version(&store, &installation, &review.public_key, "changed").await;
++    assert_eq!(store.effects(), 0);
++    Ok(())
++}
++
++#[laravel::test]
++async fn an_updating_app_refuses_every_other_action(app: Application) -> laravel::Result<()> {
++    let temp = tempdir().unwrap();
++    let mut store = Store::new(&temp);
++    let (installation, candidate) = installed_app(&store).await;
++    let review = reviewed(&store, &installation, &candidate).await;
++    confirm(&review).await.unwrap();
++    store.stop = Some(Stop::BeforeEffect);
++    store.run().await;
++
++    let busy = row(&installation.public_key).await;
++    assert_eq!(busy.state, "updating");
++    let paths = store.paths();
++    let key = busy.public_key.clone();
++    let record = LaunchRecord::from(row(&key).await);
++    assert_eq!(
++        launch_record(&paths, &store.root, &record).unwrap_err().code,
++        "not_installed"
++    );
++    let check = plan_check(&paths, &store.root, &key, busy.revision).await.unwrap_err();
++    assert_eq!(check.code, "busy");
++    for mode in ["remove", "missing_entry", "forget"] {
++        assert!(
++            plan_remove(&paths, &store.root, &key, &generate_key(), busy.revision, mode)
++                .await
++                .is_err()
++        );
++    }
++    let fake = TauriFake::new().with_data_dir(&store.data);
++    let _tauri = app.swap(fake.handle());
++    let before = Operation::query().count().await?;
++    let revision = busy.revision.to_string();
++    for (url, fields) in [
++        (format!("/installations/{key}/launches"), vec![]),
++        (format!("/installations/{key}/checks"), vec![]),
++        ("/removal-plans".to_owned(), vec![("mode", "remove".to_owned())]),
++        (
++            "/update-plans".to_owned(),
++            vec![("candidate_digest", candidate.clone())],
++        ),
++    ] {
++        let mut form = vec![
++            ("request_key", generate_key()),
++            ("installation_key", key.clone()),
++            ("revision", revision.clone()),
++        ];
++        form.extend(fields);
++        app.post(&url).form(form).await.assert_redirect();
++    }
++    assert_eq!(Operation::query().count().await?, before);
++
++    let page = app.get("/installed").await;
++    page.assert_ok();
++    let shown = page.assert_inertia();
++    assert_eq!(
++        shown
++            .prop("installations.data.0.openUpdateKey")
++            .and_then(|v| v.as_str()),
++        Some(review.public_key.as_str())
++    );
++    for action in ["canOpen", "canCheck", "canRemove", "canUpdateCheck", "canRemoveMissing"] {
++        assert_eq!(
++            shown
++                .prop(&format!("installations.data.0.{action}"))
++                .and_then(|v| v.as_bool()),
++            Some(false),
++            "{action}"
++        );
++    }
++    Ok(())
++}
++
++#[laravel::test]
++async fn a_stop_at_any_step_ends_as_the_old_or_the_new_version(_app: Application) -> laravel::Result<()> {
++    for (stop, updated) in [
++        (Stop::BeforePrepare, false),
++        (Stop::AfterPrepare, false),
++        (Stop::BeforeEffect, false),
++        (Stop::AfterEffect, true),
++        (Stop::BeforeRetire, true),
++        (Stop::AfterRetire, true),
++    ] {
++        let temp = tempdir().unwrap();
++        let mut store = Store::new(&temp);
++        let (installation, candidate) = installed_app(&store).await;
++        let review = reviewed(&store, &installation, &candidate).await;
++        confirm(&review).await.unwrap();
++        store.stop = Some(stop);
++        store.run().await;
++        assert_eq!(row(&installation.public_key).await.state, "updating", "{stop:?}");
++
++        restart_twice_and_check(&store, &review.public_key).await;
++        if updated {
++            assert_new_version(&store, &installation, &review.public_key).await;
++        } else {
++            assert_old_version(&store, &installation, &review.public_key, "interrupted_update").await;
++            assert_eq!(store.effects(), 0, "{stop:?}");
++        }
++    }
++    Ok(())
++}
++
++#[laravel::test]
++async fn a_stop_while_undoing_or_finishing_can_be_repeated(_app: Application) -> laravel::Result<()> {
++    for stop in [
++        Stop::BeforeDiscard,
++        Stop::AfterDiscard,
++        Stop::BeforeRetire,
++        Stop::AfterRetire,
++    ] {
++        let temp = tempdir().unwrap();
++        let mut store = Store::new(&temp);
++        let (installation, candidate) = installed_app(&store).await;
++        let review = reviewed(&store, &installation, &candidate).await;
++        confirm(&review).await.unwrap();
++        let undoing = matches!(stop, Stop::BeforeDiscard | Stop::AfterDiscard);
++        store.stop = Some(if undoing { Stop::BeforeEffect } else { Stop::AfterEffect });
++        store.run().await;
++
++        // The first recovery is interrupted as well.
++        operations::recover_pending(Some(&store.data)).await.unwrap();
++        let operation = find(&review.public_key).await;
++        operations::reconcile(&operation.public_key, operation.revision)
++            .await
++            .unwrap();
++        store.stop = Some(stop);
++        store.run().await;
++        assert_eq!(find(&review.public_key).await.state, "reconciling", "{stop:?}");
++
++        restart_twice_and_check(&store, &review.public_key).await;
++        if undoing {
++            assert_old_version(&store, &installation, &review.public_key, "interrupted_update").await;
++        } else {
++            assert_new_version(&store, &installation, &review.public_key).await;
++        }
++    }
++    Ok(())
++}
++
++#[laravel::test]
++async fn a_lost_result_is_read_back_and_never_repeated(_app: Application) -> laravel::Result<()> {
++    let temp = tempdir().unwrap();
++    let mut store = Store::new(&temp);
++    let (installation, candidate) = installed_app(&store).await;
++    let review = reviewed(&store, &installation, &candidate).await;
++    confirm(&review).await.unwrap();
++    store.fail_apply = Some(Failure::Unknown("lost".to_owned()));
++    store.run().await;
++    assert_eq!(find(&review.public_key).await.state, "needs_repair");
++
++    store.offline = true;
++    restart_twice_and_check(&store, &review.public_key).await;
++    assert_eq!(find(&review.public_key).await.state, "needs_repair");
++    assert_eq!(row(&installation.public_key).await.state, "updating");
++
++    store.offline = false;
++    restart_twice_and_check(&store, &review.public_key).await;
++    assert_new_version(&store, &installation, &review.public_key).await;
++    Ok(())
++}
++
++#[laravel::test]
++async fn a_failed_save_after_the_receipt_was_written_goes_either_way(_app: Application) -> laravel::Result<()> {
++    for rolled_back in [false, true] {
++        let temp = tempdir().unwrap();
++        let store = Store::new(&temp);
++        let (installation, candidate) = installed_app(&store).await;
++        let review = reviewed(&store, &installation, &candidate).await;
++        confirm(&review).await.unwrap();
++        db::query!(
++            "CREATE TRIGGER fail_save BEFORE UPDATE OF receipt_digest ON installations
++             BEGIN SELECT RAISE(ABORT, 'disk full'); END"
++        )
++        .statement()
++        .await?;
++        store.run().await;
++        let (_, receipt) = read_receipt_in(&store.paths().app_dir(&installation.public_key)).unwrap();
++        assert_eq!(receipt.generation, 2);
++        assert_eq!(row(&installation.public_key).await.version, OLD);
++        assert_eq!(find(&review.public_key).await.state, "needs_repair");
++
++        db::query!("DROP TRIGGER fail_save").statement().await?;
++        if rolled_back {
++            store.install(OLD);
++        }
++        restart_twice_and_check(&store, &review.public_key).await;
++        if rolled_back {
++            assert_old_version(&store, &installation, &review.public_key, "interrupted_update").await;
++        } else {
++            assert_new_version(&store, &installation, &review.public_key).await;
++        }
++    }
++    Ok(())
++}
++
++#[laravel::test]
++async fn an_app_changed_by_another_tool_meanwhile_can_be_checked_again(_app: Application) -> laravel::Result<()> {
++    for (stop, recorded) in [(Stop::AfterEffect, OLD), (Stop::BeforeRetire, NEW)] {
++        let temp = tempdir().unwrap();
++        let mut store = Store::new(&temp);
++        let (installation, candidate) = installed_app(&store).await;
++        let review = reviewed(&store, &installation, &candidate).await;
++        confirm(&review).await.unwrap();
++        store.stop = Some(stop);
++        store.run().await;
++        store.install("3.0.0");
++        restart_twice_and_check(&store, &review.public_key).await;
++
++        let after = row(&installation.public_key).await;
++        assert_eq!(
++            (after.state.as_str(), after.version.as_str()),
++            ("needs_repair", recorded)
++        );
++        assert_eq!(after.problem_code.as_deref(), Some("changed_outside"));
++        assert_eq!(after.removal_mode(), Some("remove"));
++        assert_receipt_matches(&store, &after);
++        let operation = find(&review.public_key).await;
++        assert_eq!(operation.state, "failed");
++        assert_eq!(operation.error_code.as_deref(), Some("changed_during_update"));
++        assert_eq!(store.effects(), 1);
++    }
++    Ok(())
++}
++
++#[laravel::test]
++async fn cancel_failure_and_a_running_app_keep_the_old_version(_app: Application) -> laravel::Result<()> {
++    let temp = tempdir().unwrap();
++    let store = Store::new(&temp);
++    let (installation, candidate) = installed_app(&store).await;
++
++    let review = reviewed(&store, &installation, &candidate).await;
++    confirm(&review).await.unwrap();
++    let running = app_lock(&store.paths(), &installation.public_key, false, false).unwrap();
++    store.run().await;
++    drop(running);
++    assert_old_version(&store, &installation, &review.public_key, "in_use").await;
++    assert_eq!(row(&installation.public_key).await.revision, installation.revision);
++
++    let review = reviewed(&store, &installation, &candidate).await;
++    confirm(&review).await.unwrap();
++    let failing = Store {
++        fail_apply: Some(Failure::Known("test_refused".to_owned())),
++        ..store.clone()
++    };
++    failing.run().await;
++    assert_old_version(&store, &installation, &review.public_key, "test_refused").await;
++
++    let review = reviewed(&store, &row(&installation.public_key).await, &candidate).await;
++    confirm(&review).await.unwrap();
++    let cancelling = Store {
++        cancel_on_prepare: true,
++        ..store.clone()
++    };
++    cancelling.run().await;
++    assert_eq!(find(&review.public_key).await.state, "cancelled");
++    assert_eq!(row(&installation.public_key).await.state, "installed");
++    assert_eq!(store.installed(), OLD);
++    Ok(())
++}
++
++#[laravel::test]
++async fn an_updating_app_without_an_operation_is_released_at_startup(_app: Application) -> laravel::Result<()> {
++    let app = Installation::factory()
++        .state(|installation, _| installation.state("updating".to_owned()))
++        .create()
++        .await?;
++    operations::recover_pending(None).await.unwrap();
++    let released = row(&app.public_key).await;
++    assert_eq!(released.state, "needs_repair");
++    assert_eq!(released.problem_code.as_deref(), Some("interrupted_update"));
++    Ok(())
++}
++
++#[laravel::test]
++async fn the_update_review_and_route_work_without_enabling_a_real_format(app: Application) -> laravel::Result<()> {
++    let temp = tempdir().unwrap();
++    let store = Store::new(&temp);
++    let (installation, candidate) = installed_app(&store).await;
++    let form = [
++        ("request_key", generate_key()),
++        ("installation_key", installation.public_key.clone()),
++        ("revision", installation.revision.to_string()),
++        ("candidate_digest", candidate),
++    ];
++    app.post("/update-plans").form(form.clone()).await.assert_not_found();
++
++    let fake = TauriFake::new().with_data_dir(&store.data);
++    let _tauri = app.swap(fake.handle());
++    let response = app.post("/update-plans").form(form.clone()).await;
++    response.assert_redirect();
++    let location = response.header("location").unwrap().to_owned();
++    let again = app.post("/update-plans").form(form).await;
++    assert_eq!(again.header("location"), Some(location.as_str()));
++    store.run().await;
++
++    let page = app.get(&location).await;
++    page.assert_ok();
++    let shown = page.assert_inertia();
++    let text = |path: &str| shown.prop(path).and_then(|value| value.as_str()).map(str::to_owned);
++    assert_eq!(text("operation.review.update.currentVersion").as_deref(), Some(OLD));
++    assert_eq!(text("operation.review.update.candidateVersion").as_deref(), Some(NEW));
++    assert_eq!(text("operation.review.update.sourceLabel").as_deref(), Some("Example"));
++    assert_eq!(
++        text("operation.review.update.details.permissionChanges.0").as_deref(),
++        Some("Adds: network")
++    );
++    assert_eq!(
++        text("operation.review.requiredAcknowledgements.0").as_deref(),
++        Some("new_permissions")
++    );
++
++    let page = app.get("/installed").await;
++    assert_eq!(
++        page.assert_inertia()
++            .prop("installations.data.0.update.canPlan")
++            .and_then(|value| value.as_bool()),
++        Some(false)
++    );
++    Ok(())
++}
++
++#[laravel::test]
++async fn open_uses_the_record_read_under_the_lock(_app: Application) -> laravel::Result<()> {
++    let temp = tempdir().unwrap();
++    let store = Store::new(&temp);
++    let (installation, _) = installed_app(&store).await;
++    let paths = store.paths();
++    let saved = rusqlite::Connection::open(&paths.database).unwrap();
++    saved
++        .execute_batch("CREATE TABLE installations (public_key, provider, state, receipt_json, receipt_digest)")
++        .unwrap();
++    saved
++        .execute(
++            "INSERT INTO installations VALUES (?1, 'flatpak', 'updating', NULL, NULL)",
++            [&installation.public_key],
++        )
++        .unwrap();
++    let read_earlier = LaunchRecord::from(installation);
++    assert_eq!(read_earlier.state, "installed");
++    let refused = launch_record(&paths, &store.root, &read_earlier).unwrap_err();
++    assert_eq!(refused.code, "not_installed");
++    Ok(())
++}
+diff --git a/tests/xbps.rs b/tests/xbps.rs
+index ab20a28..9726677 100644
+--- a/tests/xbps.rs
++++ b/tests/xbps.rs
+@@ -203,6 +203,7 @@ async fn a_local_void_package_moves_through_plan_apply_observe_and_remove(
+         recipe: None,
+         selection: None,
+         update_check: None,
++        update: None,
+     };
+     let provider = AppImageProvider::new(data.path(), applications.path());
+     assert_eq!(
+@@ -264,6 +265,7 @@ async fn a_local_void_package_moves_through_plan_apply_observe_and_remove(
+         recipe: None,
+         selection: None,
+         update_check: None,
++        update: None,
+     };
+     assert_eq!(
+         provider.apply(&removal).await.expect("the Void removal applies"),
+@@ -518,6 +520,7 @@ async fn a_signed_void_source_syncs_and_installs_an_exact_package(_app: laravel:
+         recipe: None,
+         selection: None,
+         update_check: None,
++        update: None,
+     };
+     assert_eq!(
+         provider.apply(&install_plan).await.expect("the Void offer installs"),
+@@ -596,6 +599,7 @@ async fn a_signed_void_source_syncs_and_installs_an_exact_package(_app: laravel:
+         recipe: None,
+         selection: None,
+         update_check: None,
++        update: None,
+     };
+     assert_eq!(
+         provider.apply(&removal).await.expect("the Void removal applies"),
+@@ -737,6 +741,7 @@ async fn install_local_xbps(
+         recipe: None,
+         selection: None,
+         update_check: None,
++        update: None,
+     };
+     assert_eq!(
+         provider.apply(&install_plan).await.expect("the Void install applies"),
+@@ -873,6 +878,7 @@ async fn paired_void_gtk_qt_and_noarch_images_launch_and_remove_independently(
+             recipe: None,
+             selection: None,
+             update_check: None,
++            update: None,
+         };
+         assert_eq!(provider.apply(&removal).await.unwrap(), Observation::Absent);
+     }
+@@ -908,6 +914,7 @@ async fn paired_void_gtk_qt_and_noarch_images_launch_and_remove_independently(
+                 recipe: None,
+                 selection: None,
+                 update_check: None,
++                update: None,
+             })
+             .await,
+         Observation::Exact
+@@ -946,6 +953,7 @@ async fn paired_void_gtk_qt_and_noarch_images_launch_and_remove_independently(
+         recipe: None,
+         selection: None,
+         update_check: None,
++        update: None,
+     };
+     assert_eq!(provider.apply(&removal).await.unwrap(), Observation::Absent);
+     Ok(())

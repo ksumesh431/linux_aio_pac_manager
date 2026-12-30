@@ -13,10 +13,10 @@ A **card** says what must be true. A **guide** says exactly how to get there: wh
 | S27.d | [S27.d.md](S27.d.md) | Done, see [S27-10](../evidence.md#s27-10--changed-portable-apps-open-again-s27d-done). |
 | S27.b | [S27.b.md](S27.b.md) | Done. `v0.1.1` published. |
 | S27.c | [S27.c.md](S27.c.md) | Done. |
-| S28.a | [notes below](#notes-for-the-s28a-guide) | **Guide needed**, after S27.c. |
-| All later cards | none | **Guide needed**, one card ahead. |
+| S28.a | [S28.a.md](S28.a.md) | **Ready.** Built and replayed on a clean copy. |
+| S29 and later | none | **Guide needed**, one card ahead. Facts for S29 are at the end of the S28.a guide. |
 
-Later guides are not written early on purpose: S27.a, S27.d and S27.c move and change the code those guides must quote.
+Later guides are not written early on purpose: each card moves and changes the code the next guide must quote.
 
 ## Rules while following a guide
 
@@ -43,9 +43,12 @@ test -f .env || cp .env.example .env
 
 ```sh
 cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked --no-run && sync
 cargo test --locked --no-fail-fast 2>&1 | tee /tmp/aio-test.log | grep -E '^test .*FAILED|^error'
 awk '/^test result/ {p+=$4; f+=$6; i+=$8} END {print p " passed, " f " failed, " i " ignored"}' /tmp/aio-test.log
 ```
+
+**Two failures that can come from the machine and not from the change:** `timed out waiting for a database connection` (a busy disk; `sync` above lets it settle) and `in_use` in `tests/installations.rs` (a known defect). If **every** failure has one of these two messages, wait a minute and run the fast check once more. Record both results. Continue only if the second run shows the expected totals. Stop at any other failure.
 
 **Full check**, before a card is finished:
 
@@ -69,11 +72,14 @@ Expected test totals. Run them as a normal user, not as root: three tests check 
 | S27.a finished, with the Fedora fix | 254 | 0 | 71 |
 | S27.d step 1 | 260 | 0 | 71 |
 | S27.d step 3 | 263 | 0 | 71 |
-| S27.c | 263 | 0 | 71 |
+| S27.c, as the guide was written | 263 | 0 | 71 |
+| `v0.1.1` and S27.c as finished | 279 | 0 | 72 |
+| S28.a step 1 | 280 | 0 | 72 |
+| S28.a steps 2 and 3 | 293 | 0 | 72 |
 
 ## Applying a patch
 
-The files in [`patches/`](patches) are complete, tested changes made against `0a532cf`. They are applied in the order the guides give.
+The files in [`patches/`](patches) are complete, tested changes. S27 patches were made against `0a532cf`, S28.a patches against `9159e6d`. They are applied in the order the guides give.
 
 ```sh
 P=docs/plan/guides/patches/NAME.patch
@@ -91,13 +97,3 @@ git apply --check "$P" && git apply --index "$P" && git diff --cached --stat
 3. Use this outline: **Before you start** (commands and expected results), **Steps** (goal, files, exact change, test, command, expected, commit message), **Do not**, **If it goes wrong**, **Finish** (gate, ledger, handoff).
 4. Keep each step small enough to check with one command.
 5. Update the table above and link the guide from the card.
-
-### Notes for the S28.a guide
-
-Not a guide. These are facts found while testing S27.a to S27.c, to save time.
-
-- `src/services/operations.rs` needs the new kind in: the `KIND_*` constants, the list `submit` accepts, `Intent`, `Plan` (every new field needs `#[serde(default)]`), `Plan::installation_key()`, both places that build a `Plan { … }`, the plan branch in `plan_operation`, `agrees`, `recover_pending`, and `reconcile_operation`.
-- `reconcile_operation` calls `restore` only when `observe` returns `Exact` for a removal or `Absent` for an install. An update needs its own rule.
-- The installation state `updating` must be refused by `verify_*_record` in `services/launch.rs`, by all removal and check planners, and by `Installation::removal_mode`. The Installed page lists only `installed` and `needs_repair`, so an `updating` row would disappear unless the query in `http/handlers/installations.rs` changes.
-- `library::replace_receipt_in` already replaces a receipt in one step. Write the file first and SQL second, as `save_record` in `services/installations/outside.rs` does.
-- `src/testing.rs` has a `TestProvider`; extend it for the stop-before and stop-after tests.

@@ -1,12 +1,13 @@
 # AIO PAC Manager — current handoff
 
-**Updated:** 2026-12-30 · **Active card:** [S28.a](docs/plan/work/06-updates.md#s28a), guide not written · **Released:** `v0.1.1` (tag on `6c46001`), `v0.1.0` · **Limit:** 12 KB; move finished detail to the [ledger](docs/plan/evidence.md).
+**Updated:** 2026-12-30 · **Active card:** [S28.a](docs/plan/work/06-updates.md#s28a), guide ready, code not started · **Released:** `v0.1.1` (tag on `6c46001`), `v0.1.0` · **Limit:** 12 KB; move finished detail to the [ledger](docs/plan/evidence.md).
 
 Everything this page held before 2026-12-27 is in the [handoff archive](docs/plan/evidence.md#handoff-archive--2026-12-27).
 
 ## Next exact action
 
-1. **Write the S28.a guide** in a stronger session, from [these notes](docs/plan/guides/README.md#notes-for-the-s28a-guide), quoting the split files in `src/services/installations/`. Do not start S28.a without it.
+1. **Do S28.a** by following [its guide](docs/plan/guides/S28.a.md): three patches, then the gate. Nothing from it is in `src/` yet. Start when the owner says so.
+2. Then stop: S29 needs its own guide, written in a stronger session.
 
 ## Starting a new chat
 
@@ -15,7 +16,7 @@ Nothing needs to be explained again. Read this page, then the [guide](docs/plan/
 - **What the owner wants.** Most coding will be done by a cheaper, low-effort model, so documents must be detailed, tested and step by step (D47). A stronger session writes the next guide just before it is needed. Explain things to the owner in plain language and be clear about what was not tested.
 - **What happened on 2026-12-27.** The whole plan was reviewed; the owner approved the new order, six working rules and the guides. The fixes for S27.a and S27.d and the S27.c split were built and tested in a separate Linux copy, then stored as patches and a script in `docs/plan/guides/`. S27, S27.a and S27.d were then closed.
 - **Waiting for the owner.** Q16, before S33. Required reviewers stay off until the project is almost complete (D50): a tag signs and publishes at once. Remind the owner before S36.
-- **History.** Decisions D41–D52 are in the [decision record](docs/plan/02-architecture.md#decision-record); findings and test results are in S27-02 to [S27-17](docs/plan/evidence.md#s27-17--installationsrs-split-by-app-format).
+- **History.** Decisions D41–D53 are in the [decision record](docs/plan/02-architecture.md#decision-record); findings and test results are in S27-02 to [S27-17](docs/plan/evidence.md#s27-17--installationsrs-split-by-app-format).
 
 ## Read in this order
 
@@ -49,6 +50,7 @@ Nothing needs to be explained again. Read this page, then the [guide](docs/plan/
 - **Published `v0.1.0` only:** apps changed outside the manager get stuck. Fixed on `main` by S27.a and S27.d.
 - **`tests/installations.rs` fails in about 2% of parallel runs** with `in_use`; removing a damaged guest record leaves its image on disk ([S27-09](docs/plan/evidence.md#s27-09--s27d-steps-1-and-2-done-q17-open)).
 - **Update checks reach few real apps.** Flatpak, host, guest and downloaded portable apps all report that no check is available until their cards land.
+- **Pressing Cancel while an install or removal is running leaves it at "applying" until the app restarts.** In `v0.1.1` and on `main`; step 1 of the S28.a guide fixes it ([S28-01](docs/plan/evidence.md#s28-01--s28a-guide-written-and-replayed)).
 - Slackware guest packages do not resolve missing dependencies.
 - **AUR recipes cannot be built on users' computers:** the builder image is not published.
 

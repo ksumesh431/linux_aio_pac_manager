@@ -2119,7 +2119,30 @@ The guide expects 263 passed and 71 ignored; S27.b added tests since. One lifecy
 
 **Not tested:** Fedora, Arch and guest installs with the split build (the code is unchanged), Orca.
 
-**Next:** S28.a has no guide. Write it first, from the notes in the [guide index](guides/README.md#notes-for-the-s28a-guide).
+**Next:** S28.a has no guide. Write it first, from the notes in the [guide index](guides/README.md).
+
+### S28-01 · S28.a guide written and replayed
+
+**Date:** 2026-12-30 · **Base:** `9159e6d` · **Card:** S28.a, not started. No file in `src/`, `resources/` or `tests/` changed in this repository.
+
+The change was built in a separate copy, cut into three patches and replayed on a clean clone with the commands of [the guide](guides/S28.a.md).
+
+| Check on the clean clone | Result |
+|---|---|
+| Full suite after step 1 | first run 270 passed, 10 failed; repeated 280 passed, 0 failed, 72 ignored |
+| Full suite after step 2 | first run 287 passed, 6 failed, 72 ignored |
+| Full suite after step 3 | 293 passed, 0 failed, 72 ignored |
+| fmt, clippy with and without `flatpak`, types, frontend check and build | clean |
+| `tests/e2e/update_review.py`, real window, keys sent through WebDriver, PikaOS Plasma Wayland | 15 passed, 0 failed |
+| Six deliberate breaks of the recovery code, in the working copy | all caught by `tests/update_operation.rs`. One was missed at first; its test was extended. |
+
+**The first-run failures:** 15 of 16 were `timed out waiting for a database connection`, raised before any app code ran; one was the known `in_use` failure. Different tests failed each time, while the disk was stalled 20 to 40% of the time. The same code passed when the disk was left to settle after the build. This points to disk load but does not prove it. The fast check in the guide index now builds first and says what to do.
+
+**Found while building:** Cancel during an apply leaves the operation at `applying` until a restart. This is in published `v0.1.1`; step 1 fixes it. Open read the app record before taking the app lock; step 2 fixes it. D53 records how an app changed by another tool during an update is handed back to **Check**.
+
+**Not run:** the S28.a gate on the three test machines, the memory and launch budget, the Flatpak suite with this change, Orca, and any real format (none is enabled).
+
+**Next:** S28.a, following the guide, when the owner says so.
 
 ### Handoff archive · 2026-12-27
 

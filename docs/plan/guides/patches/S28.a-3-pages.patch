@@ -1,0 +1,399 @@
+diff --git a/resources/js/pages/Activity/Show.tsx b/resources/js/pages/Activity/Show.tsx
+index aa14687..6b04e7d 100644
+--- a/resources/js/pages/Activity/Show.tsx
++++ b/resources/js/pages/Activity/Show.tsx
+@@ -3,7 +3,7 @@ import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
+ 
+ import ManagerLayout from '../../layouts/ManagerLayout';
+ import { requestKey } from '../../lib/request';
+-import type { OperationDetail } from '../../types/operation';
++import type { OperationDetail, UpdatePlan } from '../../types/operation';
+ 
+ interface Props {
+     operation: OperationDetail;
+@@ -24,7 +24,9 @@ function statusText(operation: OperationDetail, state: string, phase: string | n
+                   ? 'Preparing check…'
+                   : kind === 'update_check'
+                     ? 'Preparing update check…'
+-                    : 'Preparing package…';
++                    : kind === 'update'
++                      ? 'Preparing update…'
++                      : 'Preparing package…';
+         case 'awaiting_review':
+             return 'Ready to review';
+         case 'awaiting_choice':
+@@ -45,6 +47,9 @@ function statusText(operation: OperationDetail, state: string, phase: string | n
+             if (kind === 'update_check') {
+                 return 'Checking for updates…';
+             }
++            if (kind === 'update') {
++                return 'Updating…';
++            }
+             if (
+                 operation.deb?.mode === 'native' ||
+                 operation.dnf?.mode === 'native' ||
+@@ -56,7 +61,11 @@ function statusText(operation: OperationDetail, state: string, phase: string | n
+             }
+             return 'Installing…';
+         case 'verifying':
+-            return kind === 'remove' ? 'Verifying removal…' : 'Verifying installation…';
++            return kind === 'remove'
++                ? 'Verifying removal…'
++                : kind === 'update'
++                  ? 'Verifying update…'
++                  : 'Verifying installation…';
+         case 'publishing':
+             return kind === 'remove' ? 'Finishing removal…' : 'Finishing…';
+         case 'needs_repair':
+@@ -72,7 +81,9 @@ function statusText(operation: OperationDetail, state: string, phase: string | n
+                     ? 'Check complete'
+                     : kind === 'update_check'
+                       ? 'Update check complete'
+-                      : stateLabel(state);
++                      : kind === 'update'
++                        ? 'Updated'
++                        : stateLabel(state);
+         case 'failed':
+             return 'Failed';
+         case 'cancelled':
+@@ -93,6 +104,46 @@ const activeStates = [
+     'reconciling',
+ ];
+ 
++function size(bytes: number | null) {
++    return bytes === null ? 'Not known' : `${(bytes / 1_000_000).toFixed(1)} MB`;
++}
++
++function UpdateDetails({ update }: { update: UpdatePlan }) {
++    const label = 'text-[#706f6c] dark:text-[#a1a09a]';
++    const changes = (items: string[]) => (items.length === 0 ? 'None' : items.join(', '));
++    return (
++        <section className="mb-6 rounded-xl border border-[#e3e3e0] bg-white p-5 dark:border-[#2a2a27] dark:bg-[#161615]">
++            <h2 className="text-base font-medium">Update details</h2>
++            <dl className="mt-3 grid grid-cols-[9rem_1fr] gap-y-1 text-sm">
++                <dt className={label}>App</dt>
++                <dd>{update.displayName}</dd>
++                <dt className={label}>Installed copy</dt>
++                <dd>
++                    {update.provider} · {update.profile} · {update.installationKey.slice(0, 8)}
++                </dd>
++                <dt className={label}>Version</dt>
++                <dd>
++                    {update.currentVersion} → {update.candidateVersion}
++                </dd>
++                <dt className={label}>Source</dt>
++                <dd>{update.sourceLabel}</dd>
++                <dt className={label}>Permissions</dt>
++                <dd>{changes(update.details.permissionChanges)}</dd>
++                <dt className={label}>Other packages</dt>
++                <dd>{changes(update.details.dependencyChanges)}</dd>
++                <dt className={label}>Download</dt>
++                <dd>{size(update.details.downloadBytes)}</dd>
++                <dt className={label}>Free space needed</dt>
++                <dd>{size(update.details.diskBytes)}</dd>
++                <dt className={label}>Your data</dt>
++                <dd>{update.retainedDataLabel}</dd>
++                <dt className={label}>New file</dt>
++                <dd className="break-all font-mono text-xs">{update.candidatePin}</dd>
++            </dl>
++        </section>
++    );
++}
++
+ function ActivityShow({ operation }: Props) {
+     const { review } = operation;
+     const [liveState, setLiveState] = useState(operation.state);
+@@ -202,15 +253,17 @@ function ActivityShow({ operation }: Props) {
+                   : 'Run check'
+               : review?.kind === 'update_check'
+                 ? 'Check for updates'
+-                : review?.kind === 'source_change'
+-                  ? 'Apply source change'
+-                  : review?.kind === 'directory_sync'
+-                    ? 'Refresh directory'
+-                    : missingEntry
+-                      ? 'Remove missing entry'
+-                      : removal
+-                        ? 'Remove'
+-                        : 'Confirm';
++                : review?.kind === 'update'
++                  ? 'Update'
++                  : review?.kind === 'source_change'
++                    ? 'Apply source change'
++                    : review?.kind === 'directory_sync'
++                      ? 'Refresh directory'
++                      : missingEntry
++                        ? 'Remove missing entry'
++                        : removal
++                          ? 'Remove'
++                          : 'Confirm';
+     const reviewEffects =
+         review?.install?.effects ??
+         review?.tar?.effects ??
+@@ -228,6 +281,7 @@ function ActivityShow({ operation }: Props) {
+         review?.catalog?.effects ??
+         review?.directory?.effects ??
+         review?.updateCheck?.effects ??
++        review?.update?.effects ??
+         [];
+     const reviewWarnings =
+         review?.install?.warnings ??
+@@ -246,6 +300,7 @@ function ActivityShow({ operation }: Props) {
+         review?.catalog?.warnings ??
+         review?.directory?.warnings ??
+         review?.updateCheck?.warnings ??
++        review?.update?.warnings ??
+         [];
+ 
+     useEffect(() => {
+@@ -592,6 +647,8 @@ function ActivityShow({ operation }: Props) {
+                     </section>
+                 )}
+ 
++                {operation.review?.update && <UpdateDetails update={operation.review.update} />}
++
+                 {operation.review?.directory && (
+                     <section className="mb-6 rounded-xl border border-[#e3e3e0] bg-white p-5 dark:border-[#2a2a27] dark:bg-[#161615]">
+                         <h2 className="text-base font-medium">Popular directory details</h2>
+diff --git a/resources/js/pages/Installed/Index.tsx b/resources/js/pages/Installed/Index.tsx
+index 1c45d1c..e3f459d 100644
+--- a/resources/js/pages/Installed/Index.tsx
++++ b/resources/js/pages/Installed/Index.tsx
+@@ -321,6 +321,19 @@ function Installed({ installations, updateFilter, updateCount }: Props) {
+                                             <p className="mt-0.5 truncate text-xs text-[#706f6c] dark:text-[#a1a09a]">
+                                                 {row.version} · {row.providerLocation} · {row.sourceLabel}
+                                             </p>
++                                            {row.state === 'updating' && (
++                                                <p className="mt-1 text-xs text-[#1d4ed8] dark:text-[#93b4ff]">
++                                                    This app is being updated.{' '}
++                                                    {row.openUpdateKey && (
++                                                        <Link
++                                                            href={`/activity/${row.openUpdateKey}`}
++                                                            className="font-medium underline"
++                                                        >
++                                                            Open the update
++                                                        </Link>
++                                                    )}
++                                                </p>
++                                            )}
+                                             {row.problemCode && (
+                                                 <p className="mt-1 text-xs text-[#7a2e1f] dark:text-[#f0b9a9]">
+                                                     Needs attention: {row.problemCode.replaceAll('_', ' ')}
+diff --git a/resources/js/types/installation.ts b/resources/js/types/installation.ts
+index bf41e4a..8fa4ee7 100644
+--- a/resources/js/types/installation.ts
++++ b/resources/js/types/installation.ts
+@@ -35,6 +35,7 @@ export interface InstallationRow {
+     canUpdateCheck: boolean;
+     canRemoveMissing: boolean;
+     removalMode: 'remove' | 'missing_entry' | 'forget' | null;
++    openUpdateKey: string | null;
+     update: UpdateView;
+ }
+ 
+diff --git a/resources/js/types/operation.ts b/resources/js/types/operation.ts
+index 79cd011..c51f888 100644
+--- a/resources/js/types/operation.ts
++++ b/resources/js/types/operation.ts
+@@ -546,6 +546,27 @@ export interface UpdateCheckPlan {
+     warnings: string[];
+ }
+ 
++export interface UpdatePlan {
++    installationKey: string;
++    displayName: string;
++    provider: string;
++    profile: string;
++    sourceLabel: string;
++    currentVersion: string;
++    candidateVersion: string;
++    currentPin: string;
++    candidatePin: string;
++    retainedDataLabel: string;
++    details: {
++        permissionChanges: string[];
++        dependencyChanges: string[];
++        downloadBytes: number | null;
++        diskBytes: number | null;
++    };
++    effects: string[];
++    warnings: string[];
++}
++
+ export interface UpdateCheckResult {
+     installationKey: string;
+     revision: number;
+@@ -585,6 +606,7 @@ export interface OperationReview {
+     directory: DirectorySyncPlan | null;
+     selection: SelectionEvidence | null;
+     updateCheck: UpdateCheckPlan | null;
++    update: UpdatePlan | null;
+ }
+ 
+ export interface InstallationAction {
+@@ -622,6 +644,7 @@ export interface OperationDetail extends OperationRow {
+     directory: DirectorySyncPlan | null;
+     selection: SelectionEvidence | null;
+     updateCheck: UpdateCheckPlan | null;
++    update: UpdatePlan | null;
+     updateResults: UpdateCheckResult[];
+     installation: InstallationAction | null;
+     events: OperationEventRow[];
+diff --git a/tests/e2e/update_review.py b/tests/e2e/update_review.py
+new file mode 100644
+index 0000000..0a1ab9b
+--- /dev/null
++++ b/tests/e2e/update_review.py
+@@ -0,0 +1,152 @@
++#!/usr/bin/env python3
++"""The update review and an app that is being updated, in the real window.
++
++No real format can be updated yet, so a saved review stands in for one.
++Everything is used by keyboard only. Uses its own data folder.
++"""
++import hashlib
++import json
++import shutil
++import sqlite3
++import sys
++import tempfile
++import time
++from pathlib import Path
++
++sys.path.insert(0, str(Path(__file__).parent))
++import selection_live as live
++
++UPDATING, REVIEWED = "a" * 32, "b" * 32
++INTERRUPTED, REVIEW = "c" * 32, "d" * 32
++TAB, ENTER, SPACE, SHIFT = "\ue004", "\ue007", " ", "\ue008"
++failed = []
++
++
++def check(ok, what, detail=""):
++    print(("PASS " if ok else "FAIL ") + what, detail, flush=True)
++    if not ok:
++        failed.append(what)
++
++
++def plan(operation, installation, name):
++    return {
++        "operationKey": operation, "kind": "update", "marker": name,
++        "requiredAcknowledgements": ["new_permissions"],
++        "update": {
++            "installationKey": installation, "operationKey": operation, "revision": 1,
++            "receiptDigest": "0" * 64, "candidateDigest": "1" * 64, "displayName": name,
++            "provider": "flatpak", "profile": "flatpak-user", "sourceLabel": "Example source",
++            "sourceRevision": None, "offerKey": None, "currentVersion": "1.0.0", "candidateVersion": "2.0.0",
++            "currentPin": "2" * 64, "candidatePin": "3" * 64, "retainedDataLabel": "App data is kept",
++            "details": {"permissionChanges": ["Adds: network"], "dependencyChanges": [],
++                        "downloadBytes": 1500000, "diskBytes": None},
++            "effects": ["Replace version 1.0.0 with 2.0.0 in this copy only"],
++            "warnings": ["This version asks for network access."],
++        },
++    }
++
++
++def seed(database):
++    now = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime())
++    later = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(time.time() + 900))
++    with sqlite3.connect(database, timeout=30) as db:
++        for key, name, state in [(UPDATING, "Clock", "updating"), (REVIEWED, "Notes", "installed")]:
++            digest = hashlib.sha256(key.encode()).hexdigest()
++            db.execute(
++                """INSERT INTO installations (public_key, ownership_key, app_key, provider, profile, native_id,
++                version, arch, channel, display_name, state, revision, origin_json, artifact_pin,
++                created_by_operation_key, installed_at, created_at, updated_at)
++                VALUES (?, ?, ?, 'flatpak', 'flatpak-user', ?, '1.0.0', 'x86_64', 'stable', ?, ?, 1,
++                '{"kind":"repository","label":"Example source"}', ?, ?, ?, ?, ?)""",
++                (key, digest, digest, "org.example." + name, name, state, digest, key, now, now, now))
++        for key, app, name, state in [(INTERRUPTED, UPDATING, "Clock", "needs_repair"),
++                                      (REVIEW, REVIEWED, "Notes", "awaiting_review")]:
++            text = json.dumps(plan(key, app, name), separators=(",", ":"))
++            db.execute(
++                """INSERT INTO operations (public_key, request_key, request_digest, kind, state, revision,
++                cancel_requested, installation_key, display_label, intent_json, plan_json, plan_digest,
++                expires_at, created_at, updated_at)
++                VALUES (?, ?, ?, 'update', ?, 1, 0, ?, ?, '{"marker":"update"}', ?, ?, ?, ?, ?)""",
++                (key, key, key, state, app, name, text, hashlib.sha256(text.encode()).hexdigest(), later, now, now))
++
++
++def main():
++    root = Path(tempfile.mkdtemp(prefix="aio-update-review-", dir=Path.home() / ".cache"))
++    ca = "/etc/ssl/certs/ca-certificates.crt"
++    session = live.start_driver(str(root), ca)
++    live.stop_driver(*session)
++    seed(root / "data/com.kp.aiopacmanager/aio-pac-manager.sqlite")
++    process, port, session = live.start_driver(str(root), ca)
++
++    def key(value, shift=False):
++        steps = [{"type": "keyDown", "value": value}, {"type": "keyUp", "value": value}]
++        if shift:
++            steps = [{"type": "keyDown", "value": SHIFT}, *steps, {"type": "keyUp", "value": SHIFT}]
++        live.request(port, "POST", f"/session/{session}/actions",
++                     {"actions": [{"type": "key", "id": "keyboard", "actions": steps}]})
++
++    def focused():
++        return live.execute(port, session, """const e = document.activeElement;
++            if (!e || e === document.body) return null;
++            const c = getComputedStyle(e);
++            return {text: (e.closest('label') || e).textContent.trim(),
++                    ring: e.matches(':focus-visible') && c.outlineStyle !== 'none' && parseFloat(c.outlineWidth) >= 1};""")
++
++    def tab_to(text):
++        for _ in range(40):
++            key(TAB)
++            now = focused()
++            if now and now["text"] == text:
++                return now
++        return None
++
++    def go(path, text):
++        live.execute(port, session, f"location.href = '{path}'; return true;")
++        time.sleep(1)
++        live.wait_for_text(port, session, text)
++
++    try:
++        go("/installed", "This app is being updated.")
++        link = tab_to("Open the update")
++        check(bool(link) and link["ring"], "the updating app links to its update, with visible focus", link)
++        rows = live.execute(port, session, """return [...document.querySelectorAll('li')]
++            .filter(e => e.textContent.includes('being updated')).map(e => [...e.querySelectorAll('button')]
++            .map(b => b.textContent.trim()))""")
++        check(rows == [[]], "the updating app offers no other action", rows)
++        key(ENTER)
++        live.wait_for_text(port, session, "This operation needs a check")
++        button = tab_to("Check again")
++        check(bool(button) and button["ring"], "the interrupted update offers Check again", button)
++
++        go(f"/activity/{REVIEW}", "Update details")
++        text = live.body_text(port, session)
++        for part in ["Notes", "1.0.0 → 2.0.0", "Example source", "Adds: network", "1.5 MB", "Not known",
++                     "App data is kept", "This version asks for network access."]:
++            check(part in text, f"the review shows: {part}")
++        live.note(port, session, "update-review.png")
++        box = tab_to("new permissions")
++        check(bool(box) and box["ring"], "the checkbox can be reached, with visible focus", box)
++        button = tab_to("Update")
++        check(bool(button) and button["ring"], "the Update button can be reached, with visible focus", button)
++        key(ENTER)
++        time.sleep(1)
++        check("Review the plan" in live.body_text(port, session), "nothing starts without the checkbox")
++        for _ in range(40):
++            now = focused()
++            if now and now["text"] == "new permissions":
++                break
++            key(TAB, shift=True)
++        key(SPACE)
++        tab_to("Update")
++        key(ENTER)
++        live.wait_for_text(port, session, "Failed")
++        check(True, "without a real provider the update ends as failed")
++    finally:
++        live.stop_driver(process, port, session)
++        shutil.rmtree(root, ignore_errors=True)
++    print(f"{len(failed)} failed")
++    return 1 if failed else 0
++
++
++if __name__ == "__main__":
++    sys.exit(main())
