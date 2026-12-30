@@ -1,12 +1,12 @@
 # AIO PAC Manager — current handoff
 
-**Updated:** 2026-12-30 · **Active card:** [S27.c](docs/plan/work/06-updates.md#s27c) · **Released:** `v0.1.1` (tag on `6c46001`), `v0.1.0` · **Limit:** 12 KB; move finished detail to the [ledger](docs/plan/evidence.md).
+**Updated:** 2026-12-30 · **Active card:** [S28.a](docs/plan/work/06-updates.md#s28a), guide not written · **Released:** `v0.1.1` (tag on `6c46001`), `v0.1.0` · **Limit:** 12 KB; move finished detail to the [ledger](docs/plan/evidence.md).
 
 Everything this page held before 2026-12-27 is in the [handoff archive](docs/plan/evidence.md#handoff-archive--2026-12-27).
 
 ## Next exact action
 
-1. **S27.c** ([guide](docs/plan/guides/S27.c.md)), then stop and write the S28.a guide in a stronger session.
+1. **Write the S28.a guide** in a stronger session, from [these notes](docs/plan/guides/README.md#notes-for-the-s28a-guide), quoting the split files in `src/services/installations/`. Do not start S28.a without it.
 
 ## Starting a new chat
 
@@ -15,7 +15,7 @@ Nothing needs to be explained again. Read this page, then the [guide](docs/plan/
 - **What the owner wants.** Most coding will be done by a cheaper, low-effort model, so documents must be detailed, tested and step by step (D47). A stronger session writes the next guide just before it is needed. Explain things to the owner in plain language and be clear about what was not tested.
 - **What happened on 2026-12-27.** The whole plan was reviewed; the owner approved the new order, six working rules and the guides. The fixes for S27.a and S27.d and the S27.c split were built and tested in a separate Linux copy, then stored as patches and a script in `docs/plan/guides/`. S27, S27.a and S27.d were then closed.
 - **Waiting for the owner.** Q16, before S33. Required reviewers stay off until the project is almost complete (D50): a tag signs and publishes at once. Remind the owner before S36.
-- **History.** Decisions D41–D49 are in the [decision record](docs/plan/02-architecture.md#decision-record); findings and test results are in S27-02 to [S27-15](docs/plan/evidence.md#s27-15--guest-installs-match-a-terminal-final-v011-candidate).
+- **History.** Decisions D41–D52 are in the [decision record](docs/plan/02-architecture.md#decision-record); findings and test results are in S27-02 to [S27-17](docs/plan/evidence.md#s27-17--installationsrs-split-by-app-format).
 
 ## Read in this order
 
@@ -35,7 +35,7 @@ Nothing needs to be explained again. Read this page, then the [guide](docs/plan/
 | S27.a | Done. Host packages and Flatpaks changed outside the manager always have a next step ([S27-08](docs/plan/evidence.md#s27-08--both-defects-fixed-s27a-done)). |
 | S27.d | Done. AppImage, archive and guest apps always have a next step, and a changed portable app opens again after the user accepts ([S27-10](docs/plan/evidence.md#s27-10--changed-portable-apps-open-again-s27d-done)). |
 | S27.b | Done. `v0.1.1` published and verified ([S27-16](docs/plan/evidence.md#s27-16--v011-published-and-verified-s27b-done)). |
-| S27.c | Next. Guide ready. |
+| S27.c | Done. `installations.rs` split into 15 files, no behavior change ([S27-17](docs/plan/evidence.md#s27-17--installationsrs-split-by-app-format)). |
 | Order after that | S28.a → S29 → S28.b → S29.a → S29.b (`v0.2.0`) → S35 → S34 → S34.a → S30–S30.c → S31 → S32 → S33 → S34.b → S36 |
 | Deferred | S30.d–S30.f until after S36; Snap S24–S26 (Q11 open); S18 Popular last, with the owner as publisher. |
 

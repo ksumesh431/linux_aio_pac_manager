@@ -11,8 +11,8 @@ A **card** says what must be true. A **guide** says exactly how to get there: wh
 | S27 | [S27.md](S27.md) | **Done** ([S27-06](../evidence.md#s27-06--focus-defect-fixed-s27-done)). |
 | S27.a | [S27.a.md](S27.a.md) | Done, see [S27-08](../evidence.md#s27-08--both-defects-fixed-s27a-done). |
 | S27.d | [S27.d.md](S27.d.md) | Done, see [S27-10](../evidence.md#s27-10--changed-portable-apps-open-again-s27d-done). |
-| S27.b | [S27.b.md](S27.b.md) | Ready. Needs the owner for GitHub and go/no-go. |
-| S27.c | [S27.c.md](S27.c.md) | Ready. Tested script. |
+| S27.b | [S27.b.md](S27.b.md) | Done. `v0.1.1` published. |
+| S27.c | [S27.c.md](S27.c.md) | Done. |
 | S28.a | [notes below](#notes-for-the-s28a-guide) | **Guide needed**, after S27.c. |
 | All later cards | none | **Guide needed**, one card ahead. |
 

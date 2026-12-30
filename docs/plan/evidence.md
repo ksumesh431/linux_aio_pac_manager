@@ -2099,6 +2099,28 @@ Hosted CI passed on `6c46001` (run `52783259699`). The release run `52784201253`
 
 The published key file lacks the repository copy's final line break, as in `v0.1.0`; the key is the same. The published packages were not installed; the VM checks used local packages of the same code (`81db276`).
 
+### S27-17 · `installations.rs` split by app format
+
+**Date:** 2026-12-30 · **Commit:** `9cddc1f` · **Card:** S27.c · **Guide:** followed as written; the script ran on the code after `v0.1.1` with no manual fix.
+
+`src/services/installations/` has 15 files; the longest is `portable.rs` with 1,233 lines. A comparison of all statements before and after, ignoring visibility and layout, found no change except the first import line.
+
+| Check | Before (`v0.1.1` code) | After |
+|---|---|---|
+| Test names | 351 | the same 351; no test file changed |
+| `cargo test --locked` | 279 passed, 0 failed, 72 ignored | 279 passed, 0 failed, 72 ignored |
+| fmt, clippy with and without `flatpak` | clean | clean |
+| Stripped release binary | 56,555,632 bytes | 56,460,144 bytes |
+| Launch p95 cold, two runs of 20 | 1.346 and 1.255 s | 1.287 and 1.228 s |
+| Launch p95 warm, two runs of 20 | 1.205 and 1.245 s | 1.220 and 1.218 s |
+| Packaged lifecycle, Ubuntu 24.04 VM (published `.deb` with the split program inside) | not repeated | pass: install, update check, remove, reinstall with data kept, remove the app |
+
+The guide expects 263 passed and 71 ignored; S27.b added tests since. One lifecycle run is not counted: the VM had no virtual screen, so the app could not start.
+
+**Not tested:** Fedora, Arch and guest installs with the split build (the code is unchanged), Orca.
+
+**Next:** S28.a has no guide. Write it first, from the notes in the [guide index](guides/README.md#notes-for-the-s28a-guide).
+
 ### Handoff archive · 2026-12-27
 
 **Historical. Not current.** This is the full text of `AGENT_CONTEXT.md` before it was shortened. Only its headings and link paths were adapted to this file. For the current state read [AGENT_CONTEXT.md](../../AGENT_CONTEXT.md).
