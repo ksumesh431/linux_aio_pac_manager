@@ -95,12 +95,25 @@ def drop(port, session, path):
     run("wmctrl", "-ic", source)
 
 
+def page_ready(port, session):
+    # The old page still shows the button while the new one loads.
+    try:
+        return fl.execute(
+            port,
+            session,
+            """return !window.__leaving && [...document.querySelectorAll('button')]
+                .some((button) => button.textContent.trim() === 'Open package…');""",
+        )
+    except Exception:
+        return False
+
+
 def choose(port, session, path):
     if os.environ.get("AIO_FLATPAK_DROP") == "1":
         drop(port, session, path)
         return
-    fl.execute(port, session, "location.href = '/';")
-    fl.wait_for_text(port, session, "Open package…", time.time() + 30)
+    fl.execute(port, session, "window.__leaving = true; location.href = '/';")
+    wait_for(lambda: page_ready(port, session), 30)
     existing = {row[0] for row in windows()}
     fl.click_button(port, session, "Open package…", exact=True)
     dialog = wait_for(lambda: next((row for row in windows() if row[0] not in existing), None))

@@ -1972,6 +1972,34 @@ M1, M3 and M4 ran a binary built inside the Ubuntu 24.04 VM, in logged-in and un
 
 **Lab.** `~/.cache/aio-lab/gate-seq.sh fedora arch ubuntu` runs the VM part, one system at a time, and deletes each disk. `DISKS=<folder>` puts the disks elsewhere; the owner allowed the folder `aio-lab-vms` on the 1 TB disk, which must be mounted first. `disk-guard.sh` freezes the VMs below 4 GB free. The build VM's disk was deleted; a new build needs a fresh overlay on `vm-s27/built.qcow2` with Node copied in.
 
+### S27-13 · `v0.1.1` candidate passes the gate
+
+**Date:** 2026-12-30 · **Candidate:** `4f17d91`, same files as [S27-12](#s27-12--both-guest-defects-fixed-final-checks-paused-part-way); later commits change only docs, release text and test scripts · **Card:** S27.b, waiting for the owner's "go".
+
+This closes the "Still to do" list of S27-12. All rows use the installed package in disposable VMs unless stated.
+
+| Check | Result |
+|---|---|
+| Ubuntu 26.04 `hosts.py main` (E27.a) | pass, 24 |
+| Ubuntu 26.04 `hosts.py e27a`: killed during install, removal and Check; unreadable package database; duplicate `v0.1.0` record | pass, 19 |
+| Ubuntu 26.04 `hosts.py portable` and `accept` (E27.d, D48) | pass, 52 and 48 |
+| Ubuntu 26.04 packaged lifecycle: install, uninstall with data kept, reinstall, Check, Open, Remove | pass |
+| Flathub app changed outside, upgrade, recovery, Open, Remove | pass on Ubuntu 26.04 (30), Fedora 43 (24), Arch (30) |
+| E27.d guests, real Podman on M2, **debug build of the same code** | Fedora guest 18, Arch guest 20 (Ubuntu guest 20 in S27-12) |
+| Launch, release binary on M2, 20 each | cold median 1.091 s, p95 1.231 s (limit 3.0); warm median 1.138 s, p95 1.208 s (limit 1.5) |
+| Idle, release binary on M2, 5 min | no growth over `v0.1.0`; the absolute 220 MiB aim is not met here, see note. CPU 0.0202% of one core |
+
+**Idle memory note.** The five-minute series on M2 is flat at 389,614 kB median (380.5 MiB), p95 389,748 kB. The roughly 200 MiB recorded for `v0.1.0` came from fresh sessions in VMs, so it is not comparable. The published `v0.1.0` binary measured the same way on M2 (20 s settle, 5 s sample, one run each) gives 392,677 kB against 392,557 kB for this candidate. The fresh-session VM series was **not rerun**.
+
+**First runs that failed, all from the test scripts:**
+
+- **Flathub rows** stopped at the last host-package step with "button not found: Open package…". `choose` in `tests/e2e/flatpak_intake.py` saw the button on the old page and clicked while the new one loaded. It now waits for the new page. The three rows were rerun in full. The same stop on Ubuntu 24.04 (S27-12) was not rerun; all its Flathub rows had passed.
+- **`e27a`** looked for a file named `*receipt*`; the app writes `manifest.json`. The mode was rerun in full.
+
+**Finding, not fixed: slow Applications page with Flathub.** Each visit asks the remote for its whole list and draws every app: 3,607 on this date. On M2 the page opens in 1.34 to 1.46 s instead of 0.13 s (57,322 page elements, 1.7 MB); in the VMs it took 1.5 to 2.4 s. `flatpak_offers` in `src/http/handlers/catalog.rs` has no paging and is not part of the search. `v0.1.0` has the same code. Stated as a known limitation; needs its own card.
+
+**Not run on this version:** Orca; the administrator password prompt (the VMs grant permission automatically); keyboard use on M2 and with the packaged build; native GNOME and Plasma sessions with the packaged build; the popular-app matrix; the 50-cycle soaks; memory after long use.
+
 ### Handoff archive · 2026-12-27
 
 **Historical. Not current.** This is the full text of `AGENT_CONTEXT.md` before it was shortened. Only its headings and link paths were adapted to this file. For the current state read [AGENT_CONTEXT.md](../../AGENT_CONTEXT.md).

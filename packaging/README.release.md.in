@@ -114,23 +114,35 @@ schema backups. An incompatible newer database is refused rather than rewritten.
   Slackware packages are accepted but not officially supported.
 - The first start of a guest app can take up to about a minute and a half on Ubuntu and Fedora,
   because Podman copies the guest image once. Later starts take about a second.
+- With Flathub added, the Applications page lists every Flathub app at once and takes about one
+  to three seconds to open.
 - AUR recipes cannot be built from this release: they need a builder image that is not published.
 - Slackware guest packages do not automatically resolve missing dependencies (the pkgtools
   format has no solver); other package families resolve from pinned official repositories.
 
 ## Tested matrix for this release
 
-- Clean Ubuntu 24.04.5 and Ubuntu 26.04.1 LTS x86_64 VMs: package install, first migration,
-  offline menu/working-directory launch, packaged lifecycle, diagnostics, package
-  uninstall/reinstall retention and reconciliation.
-- Fedora 43 x86_64 and Arch rolling x86_64: packaged lifecycle, menu launch without the
-  manager, Check/Open and removal; GTK/Qt desktop journeys and clean package checks.
-- Native host matrix M1/M2/M3; M4 Plasma Xorg cells are recorded in the ledger, with the
-  existing Plasma Xorg owner exception applying only to cards that record a skip.
-- Formats and real applications: native host installs and guest-backed package families,
-  AppImage, portable tar, and Flatpak bundle/ref/repo flows; Discord, Neovim, VS Code and
-  Obsidian install → remove → reinstall checks across the recorded deb/RPM/Arch/tar/AppImage
-  and Flathub paths.
+Tested with packages of this version on x86_64 test machines:
+
+- Ubuntu 24.04.5, Ubuntu 26.04.1, Fedora 43 and Arch: upgrade over the published `0.1.0` with
+  existing apps and history, clean install, and installing, opening and removing a system
+  package, an AppImage, a portable tar app and a guest app.
+- The same four systems: a Flathub app that another tool had changed can be checked, opened and
+  removed.
+- Ubuntu 26.04.1, Fedora 43 and Arch: system packages updated, downgraded, removed or
+  reinstalled by another tool.
+- Ubuntu 26.04.1: the manager killed during installs, removals and checks; portable apps with
+  changed files; uninstalling and reinstalling the manager with its data kept.
+- Ubuntu 24.04.5: the update check against a signed index.
+
+Not tested again for this version:
+
+- The administrator password dialog. The test machines grant permission automatically.
+- GNOME and KDE desktop sessions with the packaged build. Keyboard use was checked on GNOME
+  Wayland, GNOME Xorg and Plasma Xorg with an earlier build of this version.
+- The Orca screen reader.
+- The well-known apps (Discord, Neovim, VS Code, Obsidian) and the long repeat tests done for
+  `0.1.0`.
 
 ## Provenance and SBOM
 
