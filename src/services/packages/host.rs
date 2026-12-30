@@ -680,7 +680,6 @@ pub async fn resolve(
                 "/usr/bin/apt-get",
                 &[
                     "-s".to_owned(),
-                    "--no-install-recommends".to_owned(),
                     "-o".to_owned(),
                     "Debug::NoLocking=1".to_owned(),
                     "install".to_owned(),
@@ -716,7 +715,6 @@ pub async fn resolve(
                 &[
                     format!("--setopt=cachedir={}", scratch.join("cache").display()),
                     format!("--setopt=persistdir={}", scratch.join("tmp").display()),
-                    "--setopt=install_weak_deps=False".to_owned(),
                     "--setopt=localpkg_gpgcheck=0".to_owned(),
                     "-y".to_owned(),
                     "install".to_owned(),
@@ -725,7 +723,7 @@ pub async fn resolve(
                     format!("--store={}", txn.display()),
                     payload_text.clone(),
                 ],
-                Duration::from_secs(300),
+                Duration::from_secs(900),
             )
             .await?;
             if code != 0 {
@@ -835,13 +833,8 @@ pub async fn install(
         HostManager::Apt { .. } => {
             run_privileged(
                 "/usr/bin/apt-get",
-                &[
-                    "-y".to_owned(),
-                    "--no-install-recommends".to_owned(),
-                    "install".to_owned(),
-                    payload_text,
-                ],
-                Duration::from_secs(600),
+                &["-y".to_owned(), "install".to_owned(), payload_text],
+                Duration::from_secs(1800),
                 authorized_marker,
                 log_path,
             )
@@ -851,13 +844,12 @@ pub async fn install(
             run_privileged(
                 "/usr/bin/dnf5",
                 &[
-                    "--setopt=install_weak_deps=False".to_owned(),
                     "--setopt=localpkg_gpgcheck=0".to_owned(),
                     "-y".to_owned(),
                     "install".to_owned(),
                     payload_text,
                 ],
-                Duration::from_secs(600),
+                Duration::from_secs(1800),
                 authorized_marker,
                 log_path,
             )

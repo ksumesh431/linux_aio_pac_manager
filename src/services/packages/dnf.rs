@@ -1018,7 +1018,7 @@ fn dnf_options() -> Vec<String> {
         "--setopt=reposdir=/home/ubuntu/aio/repos",
         "--setopt=cachedir=/home/ubuntu/aio/cache",
         "--setopt=persistdir=/home/ubuntu/aio/tmp",
-        "--setopt=install_weak_deps=False",
+        "--setopt=install_weak_deps=True",
         "--setopt=clean_requirements_on_remove=False",
         "--setopt=skip_if_unavailable=False",
         "--setopt=optional_metadata_types=",
@@ -1133,10 +1133,12 @@ pub fn parse_transaction(text: &str) -> Result<DnfPlan, DnfError> {
             if nevra.is_empty() {
                 continue;
             }
-            if action.eq_ignore_ascii_case("install") {
-                plan.install.push(nevra.to_owned());
-            } else {
-                plan.other.push(format!("{action}:{nevra}"));
+            // An app may need a newer version of a library that the guest image already has.
+            // `Replaced` is the old side of that upgrade.
+            match action.to_ascii_lowercase().as_str() {
+                "install" | "upgrade" => plan.install.push(nevra.to_owned()),
+                "replaced" | "reason change" => {}
+                _ => plan.other.push(format!("{action}:{nevra}")),
             }
         }
     };
@@ -1205,7 +1207,7 @@ pub async fn resolve_transaction(request: &RpmResolveRequest<'_>) -> Result<DnfP
             request.local_path.unwrap_or(request.nevra).to_owned(),
         ]);
         let output =
-            crate::services::packages::guest::exec_container(&container, with_locale(args), Duration::from_secs(300))
+            crate::services::packages::guest::exec_container(&container, with_locale(args), Duration::from_secs(900))
                 .await
                 .map_err(|error| DnfError::new(error.code, error.message))?;
         if output.code != Some(0) {
@@ -1389,7 +1391,7 @@ pub async fn install_transaction(
         let output = crate::services::packages::guest::exec_container_with_log(
             &container,
             with_locale(args),
-            Duration::from_secs(600),
+            Duration::from_secs(1800),
             request.log_path,
         )
         .await
@@ -1555,6 +1557,11 @@ mod tests {
     use super::*;
 
     #[test]
+    fn guests_install_weak_dependencies_like_a_terminal() {
+        assert!(super::dnf_options().contains(&"--setopt=install_weak_deps=True".to_owned()));
+    }
+
+    #[test]
     fn epochs_and_architectures_are_typed() {
         let package = RpmPackage {
             name: "desk-clock".to_owned(),
@@ -1613,6 +1620,17 @@ mod tests {
         assert!(clean.approved(&["a-1.0-1.x86_64".to_owned()]));
         let stored = parse_transaction(r#"{"rpms":[{"action":"Install","nevra":"a-2:1.0-1.x86_64"}]}"#).unwrap();
         assert_eq!(stored.install, vec!["a-2:1.0-1.x86_64"]);
+    }
+
+    #[test]
+    fn transaction_json_accepts_upgrades_of_guest_libraries() {
+        let plan = parse_transaction(
+            r#"{"rpms":[{"action":"Upgrade","nevra":"lib-0:2.0-1.x86_64"},{"action":"Replaced","nevra":"lib-0:1.0-1.x86_64"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(plan.install, vec!["lib-0:2.0-1.x86_64"]);
+        assert!(plan.other.is_empty());
+        assert!(!plan.approved(&[]));
     }
 
     #[test]

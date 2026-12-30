@@ -1478,16 +1478,13 @@ fn apt_options() -> Vec<String> {
         "APT::Get::AllowUnauthenticated=false",
         "-o",
         "Acquire::https::CaInfo=/home/ubuntu/aio/ca-certificates.crt",
+        // The same packages as a normal install in a terminal.
         "-o",
-        "Dir::Etc::preferences=/home/ubuntu/aio/preferences",
+        "APT::Install-Recommends=true",
     ]
     .map(str::to_owned)
     .to_vec()
 }
-
-/// Ubuntu 24.04 lets this incomplete stand-in satisfy `libasound2`, and APT picks
-/// it over the real library. Apps then stop with missing ALSA symbols.
-const PREFERENCES: &str = "Package: liboss4-salsa-asound2\nPin: version *\nPin-Priority: -1\n";
 
 const HOST_CERTIFICATES: [&str; 2] = ["/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt"];
 
@@ -1532,8 +1529,6 @@ pub fn prepare_scratch(scratch: &Path, deb822: &str, public_key: &str, key_id: &
     std::fs::write(scratch.join("keyrings").join(format!("{key_id}.asc")), public_key)
         .map_err(|error| AptError::new("storage_failed", error.to_string()))?;
     std::fs::write(scratch.join("sources/aio.sources"), deb822)
-        .map_err(|error| AptError::new("storage_failed", error.to_string()))?;
-    std::fs::write(scratch.join("preferences"), PREFERENCES)
         .map_err(|error| AptError::new("storage_failed", error.to_string()))?;
     std::fs::write(scratch.join("empty.list"), b"")
         .map_err(|error| AptError::new("storage_failed", error.to_string()))?;
@@ -1642,14 +1637,13 @@ pub async fn install_exact(
         args.extend([
             "-y".to_owned(),
             "-q".to_owned(),
-            "--no-install-recommends".to_owned(),
             "install".to_owned(),
             format!("{package}={version}"),
         ]);
         let output = crate::services::packages::guest::exec_container(
             &container,
             entry_args("/usr/bin/apt-get", &args),
-            Duration::from_secs(300),
+            Duration::from_secs(1800),
         )
         .await
         .map_err(|error| AptError::new(error.code, error.message))?;
@@ -1697,8 +1691,6 @@ pub fn prepare_offline_scratch(scratch: &Path) -> Result<(), AptError> {
         std::fs::create_dir_all(scratch.join(path))
             .map_err(|error| AptError::new("storage_failed", error.to_string()))?;
     }
-    std::fs::write(scratch.join("preferences"), PREFERENCES)
-        .map_err(|error| AptError::new("storage_failed", error.to_string()))?;
     std::fs::write(scratch.join("empty.list"), b"")
         .map_err(|error| AptError::new("storage_failed", error.to_string()))?;
     std::fs::write(scratch.join("sources/empty.sources"), b"")
@@ -1808,14 +1800,13 @@ pub async fn install_staged(
         args.extend([
             "-y".to_owned(),
             "-q".to_owned(),
-            "--no-install-recommends".to_owned(),
             "install".to_owned(),
             request.artifact_path.to_owned(),
         ]);
         let output = crate::services::packages::guest::exec_container(
             &container,
             entry_args("/usr/bin/apt-get", &args),
-            Duration::from_secs(600),
+            Duration::from_secs(1800),
         )
         .await
         .map_err(|error| AptError::new(error.code, error.message))?;
@@ -1981,6 +1972,11 @@ pub async fn observe_image(image_id: &str, package: &str) -> Result<InstalledObs
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn guests_install_recommended_packages_like_a_terminal() {
+        assert!(super::apt_options().contains(&"APT::Install-Recommends=true".to_owned()));
+    }
 
     #[test]
     fn a_read_only_certificate_list_can_be_placed_twice() {

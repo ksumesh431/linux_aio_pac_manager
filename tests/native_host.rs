@@ -31,6 +31,7 @@ esac
 "#;
 
 const APT_GET: &str = r#"#!/bin/sh
+case "$*" in *no-install-recommends*|*install_weak_deps=False*) echo "a terminal install keeps recommended packages" >&2; exit 9;; esac
 echo "$*" >> "$AIO_HOST_ROOT/calls"
 case "$*" in
   "-s "*) echo "Inst desk-clock (1.0-1 local [amd64])" ;;
@@ -561,6 +562,7 @@ async fn a_receipt_file_that_was_written_before_a_stop_is_finished_by_check(_app
 
 /// Like dnf5 5.2.17 on Fedora 43: without root it only plans a transaction it will not run.
 const DNF5: &str = r#"#!/bin/sh
+case "$*" in *no-install-recommends*|*install_weak_deps=False*) echo "a terminal install keeps recommended packages" >&2; exit 9;; esac
 case "$*" in
   *--downloadonly*) ;;
   *) echo "The requested operation requires superuser privileges." >&2; exit 1 ;;

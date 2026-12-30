@@ -27,6 +27,7 @@ pub const ARCH_KEYRING_FILES: [(&str, &str); 3] = [
     ),
 ];
 
+const FEDORA_UPDATES: &str = "https://dl.fedoraproject.org/pub/fedora/linux/updates/43/Everything/x86_64/";
 const ARCH_MIRROR: &str = "https://geo.mirror.pkgbuild.com/";
 
 #[must_use]
@@ -36,7 +37,9 @@ pub fn apt_source(profile: &GuestProfile) -> Option<apt::NormalizedAptSource> {
             "https://archive.ubuntu.com/ubuntu/",
             "ubuntu-archive",
             UBUNTU_KEY,
-            vec!["main".to_owned(), "universe".to_owned()],
+            ["main", "universe", "restricted", "multiverse"]
+                .map(str::to_owned)
+                .to_vec(),
         ),
         "debian" => (
             "https://deb.debian.org/debian/",
@@ -96,7 +99,13 @@ pub fn dnf_source() -> Option<dnf::NormalizedDnfSource> {
             architectures: vec!["x86_64".to_owned()],
         },
     };
-    dnf::normalize(&definition).ok()
+    let mut source = dnf::normalize(&definition).ok()?;
+    // A normal Fedora system reads the updates repository too. It is signed with the same key.
+    source.repo_file.push_str(&format!(
+        "\n[updates]\nname=AIO Official Fedora updates\nbaseurl={FEDORA_UPDATES}\nenabled=1\ngpgcheck=1\nrepo_gpgcheck=0\nskip_if_unavailable=0\ngpgkey=file://{}\nmetadata_expire=0\n",
+        source.key_path
+    ));
+    Some(source)
 }
 
 #[must_use]
@@ -169,6 +178,7 @@ mod tests {
     fn official_sources_are_pinned_and_parse() {
         let ubuntu = apt_source(crate::services::packages::guest::apt_profile("ubuntu").unwrap()).unwrap();
         assert_eq!(ubuntu.key_id, "ubuntu-archive");
+        assert_eq!(ubuntu.components, ["main", "multiverse", "restricted", "universe"]);
         assert!(ubuntu.public_key.contains("BEGIN PGP PUBLIC KEY BLOCK"));
         assert_eq!(ubuntu.suite, "noble");
         let suites = apt_guest_suites(&ubuntu.profile, &ubuntu.suite);
@@ -185,6 +195,9 @@ mod tests {
         assert_eq!(fedora.key_id, "fedora-43-primary");
         assert_eq!(fedora.release, "43");
         assert!(fedora.public_key.contains("BEGIN PGP PUBLIC KEY BLOCK"));
+        assert_eq!(fedora.repo_file.matches("gpgcheck=1\n").count(), 2);
+        assert!(fedora.repo_file.contains("[fedora]\n"));
+        assert!(fedora.repo_file.contains("[updates]\n"));
         let arch = pacman_source().unwrap();
         assert!(arch.official);
         assert_eq!(arch.trust, pacman::TRUST_OFFICIAL);
