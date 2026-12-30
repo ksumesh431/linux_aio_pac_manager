@@ -91,6 +91,7 @@ async fn a_local_deb_moves_through_plan_apply_launch_check_and_remove(_app: Appl
         recipe: None,
         selection: None,
         update_check: None,
+        update: None,
     };
     let observed = provider.apply(&install_plan).await.expect("the Debian install applies");
     assert_eq!(observed, Observation::Exact);
@@ -194,6 +195,7 @@ async fn a_local_deb_moves_through_plan_apply_launch_check_and_remove(_app: Appl
         recipe: None,
         selection: None,
         update_check: None,
+        update: None,
     };
     assert_eq!(
         provider.apply(&removal).await.expect("the guest removal applies"),

@@ -235,6 +235,7 @@ async fn a_local_slackware_package_moves_through_plan_apply_observe_and_remove(
         recipe: None,
         selection: None,
         update_check: None,
+        update: None,
     };
     let provider = AppImageProvider::new(data.path(), applications.path());
     assert_eq!(
@@ -307,6 +308,7 @@ async fn a_local_slackware_package_moves_through_plan_apply_observe_and_remove(
         recipe: None,
         selection: None,
         update_check: None,
+        update: None,
     };
     assert_eq!(
         provider.apply(&removal).await.expect("the Slackware removal applies"),
@@ -372,6 +374,7 @@ async fn a_signed_slackware_tree_syncs_and_installs_an_exact_package(
         recipe: None,
         selection: None,
         update_check: None,
+        update: None,
     };
     assert_eq!(
         provider
@@ -427,6 +430,7 @@ async fn a_signed_slackware_tree_syncs_and_installs_an_exact_package(
         recipe: None,
         selection: None,
         update_check: None,
+        update: None,
     };
     assert_eq!(
         provider.apply(&removal).await.expect("the Slackware removal applies"),
@@ -542,6 +546,7 @@ async fn install_local_slack(
         recipe: None,
         selection: None,
         update_check: None,
+        update: None,
     };
     assert_eq!(
         provider
@@ -669,6 +674,7 @@ async fn paired_slackware_tgz_gtk_qt_and_noarch_images_launch_and_remove_indepen
             recipe: None,
             selection: None,
             update_check: None,
+            update: None,
         };
         assert_eq!(provider.apply(&removal).await.unwrap(), Observation::Absent);
     }
@@ -712,6 +718,7 @@ async fn paired_slackware_tgz_gtk_qt_and_noarch_images_launch_and_remove_indepen
         recipe: None,
         selection: None,
         update_check: None,
+        update: None,
     };
     assert_eq!(provider.apply(&removal).await.unwrap(), Observation::Absent);
     Ok(())

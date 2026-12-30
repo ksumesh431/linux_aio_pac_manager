@@ -193,6 +193,7 @@ async fn a_local_alpine_package_moves_through_plan_apply_observe_and_remove(
         recipe: None,
         selection: None,
         update_check: None,
+        update: None,
     };
     let provider = AppImageProvider::new(data.path(), applications.path());
     assert_eq!(
@@ -254,6 +255,7 @@ async fn a_local_alpine_package_moves_through_plan_apply_observe_and_remove(
         recipe: None,
         selection: None,
         update_check: None,
+        update: None,
     };
     assert_eq!(
         provider.apply(&removal).await.expect("the Alpine removal applies"),
@@ -463,6 +465,7 @@ async fn a_signed_alpine_source_syncs_and_installs_an_exact_package(_app: larave
         recipe: None,
         selection: None,
         update_check: None,
+        update: None,
     };
     assert_eq!(
         provider.apply(&install_plan).await.expect("the Alpine offer installs"),
@@ -529,6 +532,7 @@ async fn a_signed_alpine_source_syncs_and_installs_an_exact_package(_app: larave
         recipe: None,
         selection: None,
         update_check: None,
+        update: None,
     };
     assert_eq!(
         provider.apply(&removal).await.expect("the Alpine removal applies"),
@@ -667,6 +671,7 @@ async fn install_local_alpine(
         recipe: None,
         selection: None,
         update_check: None,
+        update: None,
     };
     assert_eq!(
         provider.apply(&install_plan).await.expect("the Alpine install applies"),
@@ -803,6 +808,7 @@ async fn paired_alpine_gtk_qt_and_noarch_images_launch_and_remove_independently(
             recipe: None,
             selection: None,
             update_check: None,
+            update: None,
         };
         assert_eq!(provider.apply(&removal).await.unwrap(), Observation::Absent);
     }
@@ -846,6 +852,7 @@ async fn paired_alpine_gtk_qt_and_noarch_images_launch_and_remove_independently(
         recipe: None,
         selection: None,
         update_check: None,
+        update: None,
     };
     assert_eq!(provider.apply(&removal).await.unwrap(), Observation::Absent);
     Ok(())

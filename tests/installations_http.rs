@@ -533,6 +533,7 @@ async fn a_deb_target_choice_renders_and_persists_through_the_review_pages(app: 
             recipe: None,
             selection: None,
             update_check: None,
+            update: None,
         })
         .await
         .expect("the Ubuntu installation removes");
@@ -648,6 +649,7 @@ async fn a_local_rpm_reaches_review_and_installs_through_the_queue(app: Applicat
             recipe: None,
             selection: None,
             update_check: None,
+            update: None,
         })
         .await
         .expect("the Fedora removal applies");
@@ -766,6 +768,7 @@ async fn a_local_arch_package_reaches_review_and_installs_through_the_queue(app:
             recipe: None,
             selection: None,
             update_check: None,
+            update: None,
         })
         .await
         .expect("the Arch removal applies");
@@ -882,6 +885,7 @@ async fn a_local_alpine_package_reaches_review_and_installs_through_the_queue(ap
             recipe: None,
             selection: None,
             update_check: None,
+            update: None,
         })
         .await
         .expect("the Alpine removal applies");
@@ -998,6 +1002,7 @@ async fn a_local_void_package_reaches_review_and_installs_through_the_queue(app:
             recipe: None,
             selection: None,
             update_check: None,
+            update: None,
         })
         .await
         .expect("the Void removal applies");
@@ -1119,6 +1124,7 @@ async fn a_local_slackware_package_reaches_review_and_installs_through_the_queue
             recipe: None,
             selection: None,
             update_check: None,
+            update: None,
         })
         .await
         .expect("the Slackware removal applies");
@@ -1250,6 +1256,7 @@ async fn an_aur_snapshot_reaches_recipe_review_and_builds_after_acknowledgement(
             recipe: None,
             selection: None,
             update_check: None,
+            update: None,
         })
         .await
         .expect("the AUR removal applies");

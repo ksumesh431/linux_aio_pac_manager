@@ -260,7 +260,7 @@ fn reconcile_after_restore(
     let mut tracked_keys = std::collections::BTreeSet::new();
     for (key, state, receipt_digest) in &rows {
         tracked_keys.insert(key.clone());
-        if !matches!(state.as_str(), "installed" | "pending") {
+        if !matches!(state.as_str(), "installed" | "pending" | "updating") {
             restored_installations.push(InstallationReview {
                 installation_key: key.clone(),
                 state: state.clone(),

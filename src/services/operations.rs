@@ -14,6 +14,7 @@ use tokio::sync::Notify;
 
 use crate::models::Operation;
 use crate::services::library::{DesktopPaths, generate_key, require_public_key, sha256_hex};
+use crate::services::update_operation::{self, UpdateDetails, UpdateObservation, UpdatePlan, UpdateRequest};
 
 pub const KIND_INSTALL: &str = "install";
 pub const KIND_REMOVE: &str = "remove";
@@ -22,6 +23,7 @@ pub const KIND_SOURCE_CHANGE: &str = "source_change";
 pub const KIND_DIRECTORY_SYNC: &str = "directory_sync";
 pub const KIND_CATALOG_SYNC: &str = "catalog_sync";
 pub const KIND_UPDATE_CHECK: &str = "update_check";
+pub const KIND_UPDATE: &str = "update";
 
 pub const STATE_QUEUED_PLAN: &str = "queued_plan";
 pub const STATE_PLANNING: &str = "planning";
@@ -112,6 +114,8 @@ pub struct Intent {
     pub selection: Option<crate::services::selection::SelectionEvidence>,
     #[serde(default)]
     pub update_targets: Vec<crate::services::updates::UpdateTarget>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidate_digest: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -160,6 +164,8 @@ pub struct Plan {
     pub selection: Option<crate::services::selection::SelectionEvidence>,
     #[serde(default)]
     pub update_check: Option<crate::services::updates::UpdateCheckPlan>,
+    #[serde(default)]
+    pub update: Option<UpdatePlan>,
 }
 
 impl Plan {
@@ -178,6 +184,7 @@ impl Plan {
             .or_else(|| self.recipe.as_ref().map(|plan| plan.installation_key.as_str()))
             .or_else(|| self.removal.as_ref().map(|plan| plan.installation_key.as_str()))
             .or_else(|| self.check.as_ref().map(|plan| plan.installation_key.as_str()))
+            .or_else(|| self.update.as_ref().map(|plan| plan.installation_key.as_str()))
     }
 }
 
@@ -242,6 +249,39 @@ pub trait OperationProvider {
     /// Restore an interrupted change when the effect provably did not take place.
     fn restore(&self, _plan: &Plan) -> impl std::future::Future<Output = Result<(), Failure>> + Send {
         async { Ok(()) }
+    }
+
+    /// Build the update review. Changes nothing.
+    fn plan_update(
+        &self,
+        _request: &UpdateRequest,
+    ) -> impl std::future::Future<Output = Result<UpdateDetails, Failure>> + Send {
+        async { Err(Failure::Known("provider_not_wired".to_owned())) }
+    }
+
+    /// Get the new version ready without touching the installed one.
+    fn prepare_update(&self, _plan: &UpdatePlan) -> impl std::future::Future<Output = Result<(), Failure>> + Send {
+        async { Err(Failure::Known("provider_not_wired".to_owned())) }
+    }
+
+    /// Change the app. Called at most once for an operation.
+    fn apply_update(&self, _plan: &UpdatePlan) -> impl std::future::Future<Output = Result<(), Failure>> + Send {
+        async { Err(Failure::Known("provider_not_wired".to_owned())) }
+    }
+
+    /// Read what is installed now. Changes nothing.
+    fn observe_update(&self, _plan: &UpdatePlan) -> impl std::future::Future<Output = UpdateObservation> + Send {
+        async { UpdateObservation::Unavailable("provider_not_wired") }
+    }
+
+    /// Delete what `prepare_update` made. Must also succeed when nothing is there.
+    fn discard_update(&self, _plan: &UpdatePlan) -> impl std::future::Future<Output = Result<(), Failure>> + Send {
+        async { Err(Failure::Known("provider_not_wired".to_owned())) }
+    }
+
+    /// Delete what is left of the old version. Must also succeed when nothing is there.
+    fn retire_update(&self, _plan: &UpdatePlan) -> impl std::future::Future<Output = Result<(), Failure>> + Send {
+        async { Err(Failure::Known("provider_not_wired".to_owned())) }
     }
 
     /// The private workspace this provider plans staged local files from.
@@ -336,6 +376,7 @@ pub async fn submit(request_key: &str, kind: &str, label: &str, intent: Intent) 
             | KIND_CATALOG_SYNC
             | KIND_DIRECTORY_SYNC
             | KIND_UPDATE_CHECK
+            | KIND_UPDATE
     ) {
         return Err(OperationError::Invalid("unsupported operation kind".to_owned()));
     }
@@ -611,7 +652,7 @@ pub async fn run_once<P: OperationProvider>(provider: &P) -> Result<bool, Operat
         match state {
             STATE_QUEUED_APPLY => Box::pin(apply_operation(operation, provider)).await?,
             STATE_QUEUED_RECONCILE => Box::pin(reconcile_operation(operation, provider)).await?,
-            _ => Box::pin(plan_operation(operation, workspace, provider.applications())).await?,
+            _ => Box::pin(plan_operation(operation, provider)).await?,
         }
         if owns_offer_stage && let Some(workspace) = workspace {
             let operation = load(&key).await?;
@@ -712,6 +753,15 @@ pub async fn recover_pending(workspace: Option<&Path>) -> Result<(), OperationEr
             .await?;
         }
     }
+
+    // An app without a running update must never stay closed as "updating".
+    db::query!(
+        "UPDATE installations SET state = 'needs_repair', problem_code = 'interrupted_update', revision = revision + 1, updated_at = CURRENT_TIMESTAMP \
+         WHERE state = 'updating' AND NOT EXISTS (SELECT 1 FROM operations WHERE operations.installation_key = installations.public_key \
+         AND operations.kind = 'update' AND operations.state NOT IN ('succeeded', 'failed', 'cancelled'))"
+    )
+    .update()
+    .await?;
 
     if let Some(workspace) = workspace {
         recover_terminal_offer_staging(workspace).await?;
@@ -1169,11 +1219,9 @@ async fn plan_recipe_branch(
     }
 }
 
-async fn plan_operation(
-    operation: Operation,
-    workspace: Option<&std::path::Path>,
-    applications: Option<&std::path::Path>,
-) -> Result<(), OperationError> {
+async fn plan_operation<P: OperationProvider>(operation: Operation, provider: &P) -> Result<(), OperationError> {
+    let workspace = provider.workspace();
+    let applications = provider.applications();
     if !transition(
         &operation,
         STATE_QUEUED_PLAN,
@@ -1224,6 +1272,7 @@ async fn plan_operation(
             recipe: None,
             selection: None,
             update_check: None,
+            update: None,
         };
         finish_choice(&operation, &plan).await?;
         return Ok(());
@@ -1253,6 +1302,7 @@ async fn plan_operation(
         recipe: None,
         selection: None,
         update_check: None,
+        update: None,
     };
     plan.selection = intent.selection.clone();
 
@@ -1652,6 +1702,27 @@ async fn plan_operation(
         }
     }
 
+    if operation.kind == KIND_UPDATE {
+        match update_operation::plan(&operation.public_key, &intent, provider).await {
+            Ok(update) => {
+                plan.marker = update.display_name.clone();
+                plan.required_acknowledgements = update.details.required_acknowledgements.clone();
+                plan.update = Some(update);
+            }
+            Err((code, message)) => {
+                finish(
+                    &operation,
+                    STATE_FAILED,
+                    Some(&code),
+                    None,
+                    json!({ "reason": message }),
+                )
+                .await?;
+                return Ok(());
+            }
+        }
+    }
+
     if operation.kind == KIND_CATALOG_SYNC {
         match Box::pin(crate::services::catalog::plan_sync(&intent)).await {
             Ok(catalog) => {
@@ -1803,6 +1874,10 @@ async fn apply_operation<P: OperationProvider>(operation: Operation, provider: &
         return Ok(());
     }
     let plan = plan_for(&operation)?;
+
+    if operation.kind == KIND_UPDATE {
+        return update_operation::apply(&operation, &plan, provider).await;
+    }
 
     if operation.kind == KIND_UPDATE_CHECK {
         let (Some(workspace), Some(applications)) = (provider.workspace(), provider.applications()) else {
@@ -2001,6 +2076,9 @@ async fn reconcile_operation<P: OperationProvider>(operation: Operation, provide
     }
     let operation = load(&operation.public_key).await?;
     let plan = plan_for(&operation)?;
+    if operation.kind == KIND_UPDATE {
+        return update_operation::reconcile(&operation, &plan, provider).await;
+    }
     let observed = if operation.kind == KIND_SOURCE_CHANGE {
         provider.observe_source(&plan).await
     } else if operation.kind == KIND_CATALOG_SYNC {
@@ -2122,33 +2200,43 @@ fn agrees(kind: &str, observation: Observation) -> bool {
     }
 }
 
-async fn finish(
+pub(crate) async fn finish(
     operation: &Operation,
     state: &str,
     error: Option<&str>,
     progress: Option<i64>,
     checkpoint: Value,
 ) -> Result<(), OperationError> {
-    let public_key = operation.public_key.clone();
-    let previous_state = &operation.state;
-    let checkpoint = serde_json::to_string(&checkpoint)?;
-    db::transaction(async |_| {
-        let updated = db::query!(
-            "UPDATE operations SET state = {state}, phase = NULL, error_code = {error}, progress_permille = {progress}, checkpoint_json = {checkpoint}, finished_at = CURRENT_TIMESTAMP, revision = revision + 1, updated_at = CURRENT_TIMESTAMP \
-             WHERE public_key = {public_key} AND state = {previous_state}"
-        )
-        .update()
-        .await?;
-        if updated > 0 {
-            append_event(operation.id, state, state, None, json!({})).await?;
-        }
-        Ok::<(), laravel::Error>(())
-    })
-    .await?;
+    db::transaction(async |_| finish_now(operation, state, error, progress, &checkpoint).await).await?;
     Ok(())
 }
 
-async fn transition(
+/// End an operation inside the caller's transaction.
+pub(crate) async fn finish_now(
+    operation: &Operation,
+    state: &str,
+    error: Option<&str>,
+    progress: Option<i64>,
+    checkpoint: &Value,
+) -> laravel::Result<()> {
+    let public_key = operation.public_key.clone();
+    let previous_state = &operation.state;
+    let checkpoint = checkpoint.to_string();
+    let updated = db::query!(
+        "UPDATE operations SET state = {state}, phase = NULL, error_code = {error}, progress_permille = {progress}, checkpoint_json = {checkpoint}, finished_at = CURRENT_TIMESTAMP, revision = revision + 1, updated_at = CURRENT_TIMESTAMP \
+         WHERE public_key = {public_key} AND state = {previous_state}"
+    )
+    .update()
+    .await?;
+    if updated > 0 {
+        append_event(operation.id, state, state, None, json!({}))
+            .await
+            .map_err(|error| laravel::Error::msg(error.to_string()))?;
+    }
+    Ok(())
+}
+
+pub(crate) async fn transition(
     operation: &Operation,
     from: &str,
     to: &str,
@@ -2175,7 +2263,7 @@ async fn transition(
     Ok(updated > 0)
 }
 
-async fn append_event(
+pub(crate) async fn append_event(
     operation_id: u64,
     event: &str,
     state: &str,
@@ -2204,7 +2292,7 @@ async fn first_in_state(state: &str) -> Result<Option<Operation>, OperationError
         .await?)
 }
 
-async fn load(public_key: &str) -> Result<Operation, OperationError> {
+pub(crate) async fn load(public_key: &str) -> Result<Operation, OperationError> {
     Operation::query()
         .filter(Operation::public_key.eq(public_key))
         .first()
@@ -2320,6 +2408,24 @@ pub async fn unresolved_for_installation(installation_key: &str) -> Result<Optio
         .order_by(Operation::id.desc())
         .first()
         .await?)
+}
+
+/// The open update operation of each given installation.
+pub async fn open_updates(
+    installation_keys: Vec<String>,
+) -> Result<std::collections::HashMap<String, String>, OperationError> {
+    if installation_keys.is_empty() {
+        return Ok(std::collections::HashMap::new());
+    }
+    Ok(Operation::query()
+        .filter(Operation::kind.eq(KIND_UPDATE))
+        .filter(Operation::installation_key.is_in(installation_keys))
+        .filter(Operation::state.is_in(nonterminal_states()))
+        .get()
+        .await?
+        .into_iter()
+        .filter_map(|operation| Some((operation.installation_key?, operation.public_key)))
+        .collect())
 }
 
 /// Cancel an unapplied pending plan for this installation so a new action can

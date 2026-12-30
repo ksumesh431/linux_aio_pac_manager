@@ -160,6 +160,7 @@ async fn a_local_arch_package_moves_through_plan_apply_observe_and_remove(
         recipe: None,
         selection: None,
         update_check: None,
+        update: None,
     };
     let provider = AppImageProvider::new(data.path(), applications.path());
     assert_eq!(
@@ -226,6 +227,7 @@ async fn a_local_arch_package_moves_through_plan_apply_observe_and_remove(
         recipe: None,
         selection: None,
         update_check: None,
+        update: None,
     };
     assert_eq!(
         provider.apply(&removal).await.expect("the Arch removal applies"),
@@ -416,6 +418,7 @@ async fn a_signed_arch_source_syncs_and_installs_an_exact_package(_app: laravel:
         recipe: None,
         selection: None,
         update_check: None,
+        update: None,
     };
     assert_eq!(
         provider.apply(&install_plan).await.expect("the Arch offer installs"),
@@ -486,6 +489,7 @@ async fn a_signed_arch_source_syncs_and_installs_an_exact_package(_app: laravel:
         recipe: None,
         selection: None,
         update_check: None,
+        update: None,
     };
     assert_eq!(
         provider.apply(&removal).await.expect("the Arch removal applies"),
@@ -698,6 +702,7 @@ async fn install_local_pacman(
         recipe: None,
         selection: None,
         update_check: None,
+        update: None,
     };
     assert_eq!(
         provider.apply(&install_plan).await.expect("the Arch install applies"),
@@ -838,6 +843,7 @@ async fn paired_gtk_qt_and_any_images_launch_and_remove_independently(
             recipe: None,
             selection: None,
             update_check: None,
+            update: None,
         };
         assert_eq!(provider.apply(&removal).await.unwrap(), Observation::Absent);
     }
@@ -882,6 +888,7 @@ async fn paired_gtk_qt_and_any_images_launch_and_remove_independently(
         recipe: None,
         selection: None,
         update_check: None,
+        update: None,
     };
     assert_eq!(provider.apply(&removal).await.unwrap(), Observation::Absent);
     Ok(())

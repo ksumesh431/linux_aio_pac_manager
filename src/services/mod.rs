@@ -18,4 +18,5 @@ pub mod search;
 pub mod selection;
 pub mod sources;
 pub mod support;
+pub mod update_operation;
 pub mod updates;

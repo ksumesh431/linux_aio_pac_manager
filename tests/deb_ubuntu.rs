@@ -148,6 +148,7 @@ async fn apply(
             recipe: None,
             selection: None,
             update_check: None,
+            update: None,
         })
         .await
         .expect("the Debian operation applies")

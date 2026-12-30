@@ -921,6 +921,20 @@ async fn resolve_binding(installation: &Installation) -> Result<UpdateBinding, B
     Ok(binding)
 }
 
+/// The stored update stream after a finished update: the same stream, the new file.
+pub(crate) fn binding_after_update(
+    installation: &Installation,
+    plan: &crate::services::update_operation::UpdatePlan,
+) -> Option<String> {
+    let mut binding = parse_binding(installation.update_binding_json.as_deref()?)?;
+    binding.artifact_pin.clone_from(&plan.candidate_pin);
+    binding.offer_key.clone_from(&plan.offer_key);
+    if let Some(revision) = plan.source_revision {
+        binding.source_revision = revision;
+    }
+    serde_json::to_string(&binding).ok()
+}
+
 fn installed_receipt(installation: &Installation, binding: &UpdateBinding) -> Result<Receipt, &'static str> {
     let stored = installation.receipt_json.as_deref().ok_or(REASON_INVALID_RECEIPT)?;
     let receipt: Receipt = serde_json::from_str(stored).map_err(|_| REASON_INVALID_RECEIPT)?;

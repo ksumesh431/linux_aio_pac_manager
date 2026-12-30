@@ -83,6 +83,7 @@ pub struct Review {
     pub directory: Option<crate::services::directory::DirectorySyncPlan>,
     pub selection: Option<crate::services::selection::SelectionEvidence>,
     pub update_check: Option<crate::services::updates::UpdateCheckPlan>,
+    pub update: Option<crate::services::update_operation::UpdatePlan>,
 }
 
 #[derive(Debug, Serialize)]
@@ -126,6 +127,7 @@ pub struct OperationDetail {
     pub directory: Option<crate::services::directory::DirectorySyncPlan>,
     pub selection: Option<crate::services::selection::SelectionEvidence>,
     pub update_check: Option<crate::services::updates::UpdateCheckPlan>,
+    pub update: Option<crate::services::update_operation::UpdatePlan>,
     pub update_results: Vec<crate::services::updates::UpdateCheckResult>,
     pub installation: Option<InstallationAction>,
     pub events: Vec<OperationEventRow>,
@@ -187,6 +189,7 @@ pub async fn show(Params(key): Params<OperationKey>) -> laravel::Result<Page> {
             directory: plan.directory.clone(),
             selection: plan.selection.clone(),
             update_check: plan.update_check.clone(),
+            update: plan.update.clone(),
         })
     } else {
         None
@@ -208,6 +211,7 @@ pub async fn show(Params(key): Params<OperationKey>) -> laravel::Result<Page> {
     let directory = plan.as_ref().and_then(|plan| plan.directory.clone());
     let selection = plan.as_ref().and_then(|plan| plan.selection.clone());
     let update_check = plan.as_ref().and_then(|plan| plan.update_check.clone());
+    let update = plan.as_ref().and_then(|plan| plan.update.clone());
     let update_results = if operation.kind == operations::KIND_UPDATE_CHECK {
         operation
             .checkpoint_json
@@ -233,7 +237,8 @@ pub async fn show(Params(key): Params<OperationKey>) -> laravel::Result<Page> {
         .or_else(|| slackware.as_ref().map(|plan| plan.installation_key.clone()))
         .or_else(|| recipe.as_ref().map(|plan| plan.installation_key.clone()))
         .or_else(|| removal.as_ref().map(|plan| plan.installation_key.clone()))
-        .or_else(|| check.as_ref().map(|plan| plan.installation_key.clone()));
+        .or_else(|| check.as_ref().map(|plan| plan.installation_key.clone()))
+        .or_else(|| update.as_ref().map(|plan| plan.installation_key.clone()));
 
     let installation = match installation_key {
         Some(key) => Installation::query()
@@ -278,6 +283,7 @@ pub async fn show(Params(key): Params<OperationKey>) -> laravel::Result<Page> {
         directory,
         selection,
         update_check,
+        update,
         update_results,
         installation,
         events: events.into_iter().map(OperationEventRow::from).collect(),

@@ -33,6 +33,9 @@ pub async fn store(Valid(input): Valid<RemovalPlanInput>) -> laravel::Result<Red
     if installation.revision != input.revision {
         return Ok(Redirect::back().with("status", "The installation changed; reload it."));
     }
+    if installation.state == "updating" {
+        return Ok(Redirect::back().with("status", "This application is being updated right now."));
+    }
     if installation.removal_mode() != Some(input.mode.as_str()) {
         let message = if input.mode == "remove" {
             "This application is not installed."

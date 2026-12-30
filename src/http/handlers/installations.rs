@@ -6,6 +6,7 @@ use laravel::prelude::*;
 use serde::Serialize;
 
 use crate::models::{Installation, InstallationUpdate, Source};
+use crate::services::operations;
 use crate::services::updates::{self, UpdateView};
 
 #[derive(Debug, Serialize)]
@@ -33,6 +34,7 @@ pub struct InstallationRow {
     pub can_update_check: bool,
     pub can_remove_missing: bool,
     pub removal_mode: Option<&'static str>,
+    pub open_update_key: Option<String>,
     pub update: UpdateView,
 }
 
@@ -63,7 +65,7 @@ pub async fn index(Query(query): Query<InstalledQuery>) -> laravel::Result<Page>
     .collect();
     let update_count = available_keys.len() as u64;
     let mut installations_query = Installation::query()
-        .filter(Installation::state.is_in(["installed".to_owned(), "needs_repair".to_owned()].to_vec()));
+        .filter(Installation::state.is_in(["installed", "needs_repair", "updating"].map(str::to_owned).to_vec()));
     if update_filter == "available" {
         if available_keys.is_empty() {
             installations_query = installations_query.filter(Installation::public_key.eq("__none__"));
@@ -107,13 +109,23 @@ pub async fn index(Query(query): Query<InstalledQuery>) -> laravel::Result<Page>
             .map(|source| (source.public_key.clone(), source))
             .collect()
     };
+    let updating: Vec<String> = page
+        .items()
+        .iter()
+        .filter(|installation| installation.state == "updating")
+        .map(|installation| installation.public_key.clone())
+        .collect();
+    let mut open_updates = operations::open_updates(updating)
+        .await
+        .map_err(|error| laravel::Error::msg(error.to_string()))?;
     let installations = page.map(|installation| {
         let row = updates_by_key.get(&installation.public_key);
         let source = row
             .and_then(|row| row.source_key.as_deref())
             .and_then(|key| sources_by_key.get(key));
         let view = updates::view_for(&installation, row, source);
-        InstallationRow::from_installation(installation, view)
+        let open_update_key = open_updates.remove(&installation.public_key);
+        InstallationRow::from_installation(installation, view, open_update_key)
     });
 
     Ok(inertia::render(
@@ -123,7 +135,7 @@ pub async fn index(Query(query): Query<InstalledQuery>) -> laravel::Result<Page>
 }
 
 impl InstallationRow {
-    fn from_installation(installation: Installation, update: UpdateView) -> Self {
+    fn from_installation(installation: Installation, update: UpdateView, open_update_key: Option<String>) -> Self {
         let removal_mode = installation.removal_mode();
         let can_accept_changes = installation.can_accept_changes();
         let Installation {
@@ -177,6 +189,7 @@ impl InstallationRow {
             can_update_check: installed,
             can_remove_missing: matches!(removal_mode, Some("missing_entry" | "forget")),
             removal_mode,
+            open_update_key,
             update,
         }
     }

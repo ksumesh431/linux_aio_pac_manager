@@ -99,6 +99,19 @@ fn launch_with_arguments(
     if arguments.iter().any(|part| part.chars().any(char::is_control)) {
         return Err(LaunchError::new("invalid_argument", "a file argument is invalid"));
     }
+    // Read the record only under the lock: an update may have finished since the caller read it.
+    let lock = app_lock(paths, &record.installation_key, false, false).map_err(|error| match error {
+        crate::services::library::LibraryError::InUse => {
+            LaunchError::new("in_use", "this installation is being changed right now")
+        }
+        other => LaunchError::new("lock_failed", other.to_string()),
+    })?;
+    let current = if paths.database.is_file() {
+        load_record(&paths.database, &record.installation_key)?
+    } else {
+        record.clone()
+    };
+    let record = &current;
     let receipt = verify_record(paths, applications, record)?;
     if record.provider == guest::PROVIDER {
         let crate::services::library::Locator::Guest {
@@ -118,12 +131,6 @@ fn launch_with_arguments(
                 "profile_changed",
                 "the guest profile changed since this app was installed",
             )
-        })?;
-        let lock = app_lock(paths, &record.installation_key, false, false).map_err(|error| match error {
-            crate::services::library::LibraryError::InUse => {
-                LaunchError::new("in_use", "this installation is being changed right now")
-            }
-            other => LaunchError::new("lock_failed", other.to_string()),
         })?;
         let spec = guest::LaunchSpec {
             image_id: image_id.clone(),
@@ -150,12 +157,6 @@ fn launch_with_arguments(
         let program = executable
             .first()
             .ok_or_else(|| LaunchError::new("invalid_locator", "the native executable is missing"))?;
-        let lock = app_lock(paths, &record.installation_key, false, false).map_err(|error| match error {
-            crate::services::library::LibraryError::InUse => {
-                LaunchError::new("in_use", "this installation is being changed right now")
-            }
-            other => LaunchError::new("lock_failed", other.to_string()),
-        })?;
         let mut command = Command::new(crate::services::packages::host::host_path(program));
         command
             .args(&executable[1..])
@@ -189,12 +190,6 @@ fn launch_with_arguments(
                     "the recorded entry is not a Flatpak ref",
                 ));
             };
-            let lock = app_lock(paths, &record.installation_key, false, false).map_err(|error| match error {
-                crate::services::library::LibraryError::InUse => {
-                    LaunchError::new("in_use", "this installation is being changed right now")
-                }
-                other => LaunchError::new("lock_failed", other.to_string()),
-            })?;
             let child = crate::services::packages::flatpak::launch(reference)
                 .map_err(|error| LaunchError::new(error.code, error.message))?;
             return Ok(Launched { child, _lock: lock });
@@ -211,12 +206,6 @@ fn launch_with_arguments(
             "FUSE is not available, so this AppImage cannot start. Nothing was extracted or substituted.",
         ));
     }
-    let lock = app_lock(paths, &record.installation_key, false, false).map_err(|error| match error {
-        crate::services::library::LibraryError::InUse => {
-            LaunchError::new("in_use", "this installation is being changed right now")
-        }
-        other => LaunchError::new("lock_failed", other.to_string()),
-    })?;
 
     let app_dir = paths.app_dir(&record.installation_key);
     let (entry, working_dir) = match &receipt.locator {

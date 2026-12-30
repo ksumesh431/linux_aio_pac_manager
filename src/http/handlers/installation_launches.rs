@@ -29,6 +29,9 @@ pub async fn store(
     if installation.revision != input.revision {
         return Ok(Redirect::back().with("status", "The installation changed; reload it."));
     }
+    if installation.state == "updating" {
+        return Ok(Redirect::back().with("status", "This application is being updated right now."));
+    }
     if installation.state != "installed" {
         return Ok(Redirect::back().with("status", "This application is not installed."));
     }
