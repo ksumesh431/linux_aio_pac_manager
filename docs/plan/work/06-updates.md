@@ -53,7 +53,7 @@ Start S27 only at the recorded [Phase 2 entry gate](../README.md#phase-2). Follo
 
 **Guide:** [S27.b](../guides/S27.b.md). **Read:** [release procedure](../../RELEASING.md), [interim release gate](../14-delivery.md#release-decision-and-support), [E27.b](../13-scenarios.md#e27b).
 
-1. The owner enables **Required reviewers** on the `release` environment. Confirm it in GitHub before tagging. Set the version. Correct `packaging/README.release.md.in`: it still says this is the first installable release with nothing to upgrade from. State that update checks cover only portable apps from a signed index.
+1. **Required reviewers** on the `release` environment is postponed by the owner ([D50](../02-architecture.md#decision-record)); hosted CI on `main` must be green before tagging. Set the version. Correct `packaging/README.release.md.in`: it still says this is the first installable release with nothing to upgrade from. State that update checks cover only portable apps from a signed index.
 2. Upgrade from the published `v0.1.0` package on each supported host with real apps in every officially supported format, one stuck row and one duplicate host package pair. Verify the backup, the migration, unchanged apps and working recovery.
 3. Re-run E27, E27.a, E27.d, the packaged lifecycle and the launch and idle budgets on the exact candidate. List what was not re-run.
 4. Record the owner's go/no-go, tag, and verify the published files and signatures. Never replace a `v0.1.0` file.

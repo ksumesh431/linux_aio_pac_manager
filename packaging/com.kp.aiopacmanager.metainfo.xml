@@ -26,7 +26,7 @@
   <developer_name>AIO PAC Manager maintainers</developer_name>
   <content_rating type="oars-1.1"/>
   <releases>
-    <release version="0.1.1" date="2026-12-27">
+    <release version="0.1.1" date="2026-12-30">
       <description>
         <p>Apps that were updated or removed by another tool can be opened, checked and removed again.</p>
         <p>Local packages install on Fedora 43, and guest apps from other distributions install on Fedora and from Arch packages.</p>

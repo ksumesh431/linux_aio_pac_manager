@@ -114,6 +114,13 @@ schema backups. An incompatible newer database is refused rather than rewritten.
   Slackware packages are accepted but not officially supported.
 - The first start of a guest app can take up to about a minute and a half on Ubuntu and Fedora,
   because Podman copies the guest image once. Later starts take about a second.
+- Some Chromium-based apps, such as Obsidian 1.15.1 on Ubuntu 24.04, close at once when another
+  app has written a font cache with a newer version of the font library. This also happens
+  without the manager. Deleting `~/.cache/fontconfig` lets the app open.
+- Some AppImages, such as Obsidian 1.15.1, need the FUSE 2 library (`libfuse2t64` on Ubuntu
+  24.04). Without it the manager says so and does not open the app.
+- Discord's `.rpm` does not list a library it needs (`libX11-xcb`), so it installs as a guest app
+  on Ubuntu but does not open. Use Discord's `.deb` there.
 - AUR recipes cannot be built from this release: they need a builder image that is not published.
 - Slackware guest packages do not automatically resolve missing dependencies (the pkgtools
   format has no solver); other package families resolve from pinned official repositories.
