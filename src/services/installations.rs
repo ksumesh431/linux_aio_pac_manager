@@ -642,12 +642,17 @@ fn prepare_deb_mounts(
     let payload = root.join("payload.deb");
     link_or_copy(&staged, &payload).map_err(|error| PlanFailure::new("storage", error.to_string()))?;
     if let Some(source) = source {
+        let suites = if source.official {
+            crate::services::packages::official::apt_guest_suites(&source.profile, &source.suite)
+        } else {
+            source.suite.clone()
+        };
         crate::services::packages::apt::prepare_guest_source(
             &root,
             &crate::services::packages::apt::GuestSource {
                 key_id: &source.key_id,
                 base_url: &source.base_url,
-                suite: &source.suite,
+                suite: &suites,
                 components: &source.components,
                 architectures: &source.architectures,
                 public_key: &source.public_key,

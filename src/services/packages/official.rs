@@ -66,6 +66,17 @@ pub fn apt_source(profile: &GuestProfile) -> Option<apt::NormalizedAptSource> {
     apt::normalize(&definition).ok()
 }
 
+/// The suites a guest reads from the official archive. The pinned Ubuntu image already
+/// contains updated libraries, so the release suite alone cannot satisfy packages that
+/// need the matching version of one of them.
+#[must_use]
+pub fn apt_guest_suites(family: &str, suite: &str) -> String {
+    match family {
+        "ubuntu" => format!("{suite} {suite}-updates {suite}-security"),
+        _ => suite.to_owned(),
+    }
+}
+
 #[must_use]
 pub fn dnf_source() -> Option<dnf::NormalizedDnfSource> {
     let definition = dnf::DnfSource {
@@ -160,6 +171,16 @@ mod tests {
         assert_eq!(ubuntu.key_id, "ubuntu-archive");
         assert!(ubuntu.public_key.contains("BEGIN PGP PUBLIC KEY BLOCK"));
         assert_eq!(ubuntu.suite, "noble");
+        let suites = apt_guest_suites(&ubuntu.profile, &ubuntu.suite);
+        let deb822 = apt::guest_deb822(&apt::GuestSource {
+            key_id: &ubuntu.key_id,
+            base_url: &ubuntu.base_url,
+            suite: &suites,
+            components: &ubuntu.components,
+            architectures: &ubuntu.architectures,
+            public_key: &ubuntu.public_key,
+        });
+        assert!(deb822.contains("\nSuites: noble noble-updates noble-security\n"));
         let fedora = dnf_source().unwrap();
         assert_eq!(fedora.key_id, "fedora-43-primary");
         assert_eq!(fedora.release, "43");
