@@ -119,9 +119,8 @@ schema backups. An incompatible newer database is refused rather than rewritten.
   without the manager. Deleting `~/.cache/fontconfig` lets the app open.
 - Some AppImages, such as Obsidian 1.15.1, need the FUSE 2 library (`libfuse2t64` on Ubuntu
   24.04). Without it the manager says so and does not open the app.
-- Guest apps get only the libraries their package lists. Discord's `.rpm` leaves out
-  `libX11-xcb` and its Arch package leaves out `alsa-lib`, so as guest apps both install but do
-  not open. Use the package made for your system, or Discord's `.deb`.
+- Discord's Arch package does not list `alsa-lib`, which it needs. It installs as a guest app on
+  other systems but does not open. Use the package made for your system, or Discord's `.deb`.
 - On Ubuntu 24.04, Discord's `.tar.gz` shows its setup window but then stops, because Ubuntu blocks
   the sandbox of apps that bring no AppArmor profile. Discord's `.deb` brings one.
 - AUR recipes cannot be built from this release: they need a builder image that is not published.
@@ -142,6 +141,13 @@ Tested with packages of this version on x86_64 test machines:
 - Ubuntu 26.04.1: the manager killed during installs, removals and checks; portable apps with
   changed files; uninstalling and reinstalling the manager with its data kept.
 - Ubuntu 24.04.5: the update check against a signed index.
+- Real apps, installed, opened, checked and removed twice: Discord, VS Code and Neovim system
+  packages on Ubuntu 24.04.5, Fedora 43 and Arch; Obsidian and Neovim from Flathub on all three;
+  Obsidian's AppImage on Ubuntu 24.04.5.
+- The same steps for guest apps from other systems' packages: Discord, Mousepad and FeatherPad, in
+  `.deb`, `.rpm` and Arch form, on Ubuntu 24.04.5, Fedora 43 and Arch.
+- PikaOS 4 with KDE Plasma on Wayland, program not installed as a package: dragging files into the
+  window and apps to **Remove**, with an AppImage, a `.tar.gz` app and an Arch guest app.
 
 Not tested again for this version:
 
@@ -149,8 +155,7 @@ Not tested again for this version:
 - GNOME and KDE desktop sessions with the packaged build. Keyboard use was checked on GNOME
   Wayland, GNOME Xorg and Plasma Xorg with an earlier build of this version.
 - The Orca screen reader.
-- The well-known apps (Discord, Neovim, VS Code, Obsidian) and the long repeat tests done for
-  `0.1.0`.
+- The long repeat tests done for `0.1.0`.
 
 ## Provenance and SBOM
 

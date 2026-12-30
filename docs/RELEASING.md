@@ -45,6 +45,7 @@ and [the ledger](plan/evidence.md).
 The owner confirmed on 2026-12-15 that the three environment secrets were added.
 The first production workflow run (`50160055066`) published `v0.1.0` on 2026-12-17/18.
 Note: when checked during that release, the `release` environment's **Required reviewers** checkbox was unchecked; enable it before future releases.
+The owner postponed this until the project is almost complete ([D50](plan/02-architecture.md#decision-record)). Until then the signing and publishing jobs start by themselves, so push a tag only after hosted CI on `main` is green.
 
 ## The key directory
 
