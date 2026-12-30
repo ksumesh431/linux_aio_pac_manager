@@ -338,7 +338,6 @@ pub fn flatpak_definition_from_repo(
 }
 
 /// Remote name recorded for a stored Flatpak source.
-#[cfg(feature = "flatpak")]
 pub fn flatpak_remote_name(source: &Source) -> Option<String> {
     let config: serde_json::Value = serde_json::from_str(&source.config_json).ok()?;
     config.get("remote").and_then(|value| value.as_str()).map(str::to_owned)

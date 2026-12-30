@@ -188,9 +188,9 @@ def start_driver(root):
 
 
 def install_from_catalog(port, session):
-    fl.execute(port, session, "location.href = '/';")
-    fl.wait_for_text(port, session, "Flatpak applications", time.time() + 60)
     select = os.environ.get("AIO_FLATPAK_SELECT", "")
+    fl.execute(port, session, "location.href = '/?q=' + encodeURIComponent(arguments[0]);", [select])
+    fl.wait_for_text(port, session, "Flatpak applications", time.time() + 60)
     fl.execute(
         port,
         session,

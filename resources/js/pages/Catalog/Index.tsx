@@ -2,9 +2,12 @@ import { Form, Head, Link, router, usePage } from '@inertiajs/react';
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 
 import AppIcon from '../../components/AppIcon';
+import FlatpakOffers, { type FlatpakPage } from '../../components/FlatpakOffers';
+import Pager from '../../components/Pager';
 import SearchBox from '../../components/SearchBox';
 import ManagerLayout from '../../layouts/ManagerLayout';
 import { type CatalogFilters, catalogParams } from '../../lib/catalog';
+import { formatBytes } from '../../lib/format';
 import { requestKey } from '../../lib/request';
 import type { SharedProps } from '../../types/manager';
 
@@ -54,29 +57,6 @@ interface SourceFilter {
     offerCount: number;
 }
 
-interface FlatpakOfferRow {
-    sourceKey: string;
-    sourceRevision: number;
-    sourceLabel: string;
-    remote: string;
-    reference: string;
-    name: string;
-    arch: string;
-    branch: string;
-    commit: string;
-    downloadBytes: number;
-    installedBytes: number;
-    stale: boolean;
-}
-
-interface FlatpakSourceStatus {
-    sourceKey: string;
-    sourceLabel: string;
-    remote: string;
-    errorCode: string | null;
-    stale: boolean;
-}
-
 interface Props extends SharedProps {
     groups: CatalogGroup[];
     filters: CatalogFilters;
@@ -87,17 +67,10 @@ interface Props extends SharedProps {
     perPage: number;
     hasNext: boolean;
     notice: string | null;
-    flatpakOffers: FlatpakOfferRow[];
-    flatpakStatus: FlatpakSourceStatus[];
+    flatpak: FlatpakPage;
 }
 
 type DragOffer = CatalogOffer & { app_key: string };
-
-function formatBytes(bytes: number | null) {
-    if (bytes === null) return '';
-    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KiB`;
-    return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
-}
 
 function Catalog({
     groups,
@@ -109,8 +82,7 @@ function Catalog({
     perPage,
     hasNext,
     notice,
-    flatpakOffers,
-    flatpakStatus,
+    flatpak,
 }: Props) {
     const { props } = usePage<SharedProps>();
     const preview = props.manager?.mode === 'preview';
@@ -130,11 +102,6 @@ function Catalog({
             ),
         [catalogRevision, groups],
     );
-    const flatpakKeys = useMemo(
-        () => Object.fromEntries(flatpakOffers.map((offer) => [offer.reference, requestKey()])),
-        [catalogRevision, flatpakOffers],
-    );
-
     useEffect(() => {
         const dragOver = (event: DragEvent) => {
             if (event.dataTransfer?.types.includes('application/x-aio-offer')) {
@@ -297,7 +264,8 @@ function Catalog({
                             {filters.showSources ? 'Hide sources' : 'Show sources'}
                         </button>
                         <span className="text-xs text-[#706f6c] dark:text-[#a1a09a]">
-                            {total} {total === 1 ? 'application' : 'applications'} · catalog {catalogRevision}
+                            {total + flatpak.total} {total + flatpak.total === 1 ? 'application' : 'applications'} ·
+                            catalog {catalogRevision}
                         </span>
                     </div>
                 </section>
@@ -311,84 +279,11 @@ function Catalog({
                     </div>
                 )}
 
-                {flatpakStatus.filter((status) => status.errorCode).length > 0 && (
-                    <div
-                        role="status"
-                        className="mb-6 rounded-lg border border-[#e3b4a8] bg-[#fff8f5] p-4 text-sm text-[#7a2e1f] dark:border-[#5a2f27] dark:bg-[#1d100d] dark:text-[#f0b9a9]"
-                    >
-                        <p className="font-medium">A Flatpak repository is unavailable</p>
-                        <ul className="mt-1 list-inside list-disc text-xs">
-                            {flatpakStatus
-                                .filter((status) => status.errorCode)
-                                .map((status) => (
-                                    <li key={status.sourceKey}>
-                                        {status.sourceLabel} ({status.remote}): {status.errorCode}
-                                        {status.stale && ' · showing the last cached offers'}
-                                    </li>
-                                ))}
-                        </ul>
-                    </div>
-                )}
-
-                {flatpakOffers.length > 0 && (
-                    <section className="mb-6 rounded-xl border border-[#e3e3e0] bg-white p-5 dark:border-[#2a2a27] dark:bg-[#161615]">
-                        <h2 className="text-base font-medium">Flatpak applications</h2>
-                        <p className="mt-1 text-sm text-[#706f6c] dark:text-[#a1a09a]">
-                            Offers resolved from your signed user Flatpak remotes. Runtime-only results are hidden.
-                        </p>
-                        <ul className="mt-4 divide-y divide-[#e3e3e0] dark:divide-[#2a2a27]">
-                            {flatpakOffers.map((offer) => (
-                                <li key={`${offer.remote}-${offer.reference}`} className="py-3">
-                                    <div className="flex items-start justify-between gap-4">
-                                        <div className="min-w-0">
-                                            <p className="truncate text-sm font-medium">{offer.name}</p>
-                                            <p className="mt-0.5 text-xs text-[#706f6c] dark:text-[#a1a09a]">
-                                                {offer.branch} · {offer.arch} · {offer.sourceLabel}
-                                            </p>
-                                            <p className="mt-1 break-all font-mono text-[11px] text-[#706f6c] dark:text-[#a1a09a]">
-                                                {offer.reference} · {formatBytes(offer.downloadBytes)} download ·{' '}
-                                                {formatBytes(offer.installedBytes)} installed
-                                                {offer.stale && ' · cached'}
-                                            </p>
-                                        </div>
-                                        {!preview && (
-                                            <Form action="/flatpak-install-plans" method="post" className="shrink-0">
-                                                {({ processing }) => (
-                                                    <>
-                                                        <input
-                                                            type="hidden"
-                                                            name="request_key"
-                                                            value={flatpakKeys[offer.reference]}
-                                                        />
-                                                        <input
-                                                            type="hidden"
-                                                            name="source_key"
-                                                            value={offer.sourceKey}
-                                                        />
-                                                        <input
-                                                            type="hidden"
-                                                            name="source_revision"
-                                                            value={offer.sourceRevision}
-                                                        />
-                                                        <input type="hidden" name="remote" value={offer.remote} />
-                                                        <input type="hidden" name="reference" value={offer.reference} />
-                                                        <button
-                                                            type="submit"
-                                                            disabled={processing}
-                                                            className="rounded-md bg-[#1b1b18] px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50 dark:bg-[#ededec] dark:text-[#111110]"
-                                                        >
-                                                            Install…
-                                                        </button>
-                                                    </>
-                                                )}
-                                            </Form>
-                                        )}
-                                    </div>
-                                </li>
-                            ))}
-                        </ul>
-                    </section>
-                )}
+                <FlatpakOffers
+                    flatpak={flatpak}
+                    preview={preview}
+                    onPage={(next) => navigate({ flatpak_page: String(next) })}
+                />
 
                 <section
                     ref={resultsRef}
@@ -401,7 +296,7 @@ function Catalog({
                     data-searching="false"
                     data-result-count={total}
                 >
-                    {groups.length === 0 ? (
+                    {groups.length === 0 && flatpak.total > 0 ? null : groups.length === 0 ? (
                         <section className="rounded-xl border border-dashed border-[#d8d7d2] px-6 py-12 text-center dark:border-[#33332f]">
                             <h2 className="text-base font-medium">
                                 {filters.q
@@ -618,29 +513,13 @@ function Catalog({
                         </ul>
                     )}
 
-                    {(page > 1 || hasNext) && (
-                        <nav className="mt-6 flex items-center justify-between text-sm" aria-label="Catalog pages">
-                            <button
-                                type="button"
-                                disabled={page <= 1}
-                                onClick={() => navigate({ page: String(page - 1) })}
-                                className="rounded-md border border-[#1b1b18]/15 px-3 py-1.5 font-medium disabled:opacity-40 dark:border-white/20"
-                            >
-                                Previous
-                            </button>
-                            <span className="text-[#706f6c] dark:text-[#a1a09a]">
-                                Page {page} · {perPage} per page
-                            </span>
-                            <button
-                                type="button"
-                                disabled={!hasNext}
-                                onClick={() => navigate({ page: String(page + 1) })}
-                                className="rounded-md border border-[#1b1b18]/15 px-3 py-1.5 font-medium disabled:opacity-40 dark:border-white/20"
-                            >
-                                Next
-                            </button>
-                        </nav>
-                    )}
+                    <Pager
+                        label="Catalog pages"
+                        page={page}
+                        perPage={perPage}
+                        hasNext={hasNext}
+                        onPage={(next) => navigate({ page: String(next), flatpak_page: String(flatpak.page) })}
+                    />
                 </section>
             </div>
         </>

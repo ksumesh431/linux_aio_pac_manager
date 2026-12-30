@@ -1,6 +1,7 @@
 #![cfg(feature = "flatpak")]
 
 use app::models::Installation;
+use app::services::flatpak_offers::{FlatpakOffersState, FlatpakSource};
 use app::services::installations::AppImageProvider;
 use app::services::library::generate_key;
 use app::services::operations::{self, Intent, KIND_CHECK, KIND_INSTALL, KIND_REMOVE};
@@ -1268,16 +1269,31 @@ async fn cached_flatpak_offers_remain_visible_when_the_remote_is_offline(_app: A
     let temp = tempdir().unwrap();
     let data = temp.path().join("data");
     let repo = fixture_repo();
-    let cache = app::services::catalog::flatpak_offers_cached(Some(&data), "fixture");
-    assert!(!cache.stale);
+    let sources = [FlatpakSource {
+        key: "fixture".to_owned(),
+        revision: 1,
+        label: "Fixture".to_owned(),
+        remote: "fixture".to_owned(),
+    }];
+    let state = || {
+        FlatpakOffersState::new(Some(data.clone()), |remote| {
+            flatpak::remote_offers(remote).map_err(|error| error.code.to_owned())
+        })
+    };
+    let online = state();
+    online.refresh("fixture", 1).await.unwrap();
+    let cache = online.page(&sources, None, None, 1).await;
+    assert!(!cache.sources[0].stale);
     assert!(cache.offers.iter().any(|offer| offer.reference == REFERENCE));
 
     let moved = temp.path().join("repo-offline");
     std::fs::rename(&repo, &moved).unwrap();
     let _restore = RepoMove { from: repo, to: moved };
-    let offline = app::services::catalog::flatpak_offers_cached(Some(&data), "fixture");
-    assert!(offline.stale);
-    assert!(offline.error_code.is_some());
+    let restarted = state();
+    assert!(restarted.refresh("fixture", 1).await.is_err());
+    let offline = restarted.page(&sources, None, None, 1).await;
+    assert!(offline.sources[0].stale);
+    assert!(offline.sources[0].error_code.is_some());
     assert!(
         offline.offers.iter().any(|offer| offer.reference == REFERENCE),
         "the last cached offers were not retained"

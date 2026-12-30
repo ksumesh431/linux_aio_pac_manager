@@ -2000,6 +2000,39 @@ This closes the "Still to do" list of S27-12. All rows use the installed package
 
 **Not run on this version:** Orca; the administrator password prompt (the VMs grant permission automatically); keyboard use on M2 and with the packaged build; native GNOME and Plasma sessions with the packaged build; the popular-app matrix; the 50-cycle soaks; memory after long use.
 
+### S27-14 · Applications page fast with Flathub
+
+**Date:** 2026-12-30 · **Base:** `10466d2` plus this change · **Card:** S27.b, owner request before the "go" · **Decision:** [D49](02-architecture.md#decision-record).
+
+**Changed.** `src/services/flatpak_offers.rs` (new) keeps each remote's list in memory and on disk, refreshes it in the background and serves 30 apps at a time through the catalog's search index. `src/services/catalog_publish.rs` (new) replaces eight copies of the code that stores a repository's catalog and writes 500 rows per statement. The page has its own Flatpak pager.
+
+**Defects found and fixed on the way:** the saved offline copy was larger than its own read limit, so it never worked for Flathub; search did not filter Flatpak apps; **Refresh catalog…** on a Flatpak source failed with `unreachable` (reproduced with the `4f17d91` package).
+
+Real Flathub (4,404 entries in the page test), M2. "Before" is `4f17d91`.
+
+| Measure | Before | After |
+|---|---|---|
+| Applications page opens | 1.3 to 1.52 s | 0.14 s (0.39 s on the first visit) |
+| Server time for the page, median | 337 ms | 4 ms |
+| Page elements / bytes | 57,322 / 1,713,041 | 461 / 10,625 |
+| Memory after ten visits, whole app | 1,309 MiB | 477 MiB (about 435 MiB before Flathub is added, both builds) |
+| Refresh of a 20,000-app repository, debug build | 21.6 s | 6.0 s |
+
+| Check | Result |
+|---|---|
+| `cargo test --locked` | 272 passed, 0 failed, 72 ignored |
+| fmt, clippy with and without `flatpak`, frontend types and lint | pass |
+| Signed Flatpak lab tests | 16 passed, 1 failed: the GTK test app is not built in the lab, as before |
+| Real window with Flathub: paging, focus kept on Next and Previous, visible ring, search, Refresh | pass; keys sent through WebDriver, M2 only |
+| Real Flathub app: install, outside changes, Open, Check, Remove; other origin, branch and system copy | pass |
+| Search budget, 100,000 offers, release build | p95 37.88 ms |
+
+**Test-script notes.** `cargo test --release` replaces `target/release/desktop` with a build without Flatpak, so one memory result was discarded and repeated with the right build. A copied binary does not start, because it looks for its resources beside the build folder.
+
+**Not run on this change:** packages and VMs (the candidate files predate it), keyboard use on M1, M3 and M4, `tests/e2e/search_journey.py`, hosted CI, Orca.
+
+**Next:** rebuild the `v0.1.1` candidate, rerun the clean install, upgrade and Flathub rows, then ask the owner for "go".
+
 ### Handoff archive · 2026-12-27
 
 **Historical. Not current.** This is the full text of `AGENT_CONTEXT.md` before it was shortened. Only its headings and link paths were adapted to this file. For the current state read [AGENT_CONTEXT.md](../../AGENT_CONTEXT.md).

@@ -16,6 +16,7 @@ pub fn configure() -> ApplicationBuilder {
             services.instance(crate::services::operations::OperationsState::default());
             services.instance(crate::services::intake::IntakeRegistry::default());
             services.instance(crate::services::catalog::SearchIndexState::default());
+            services.instance(crate::services::flatpak_offers::FlatpakOffersState::default());
             services.instance(crate::services::selection::SelectionState::default());
         })
         .with_migrations(migrations())

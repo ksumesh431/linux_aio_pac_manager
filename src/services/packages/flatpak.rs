@@ -12,6 +12,8 @@ use base64::engine::general_purpose::STANDARD;
 use libflatpak::prelude::*;
 use serde::{Deserialize, Serialize};
 
+use crate::services::flatpak_offers::FlatpakOffer;
+
 pub const PROVIDER: &str = "flatpak";
 pub const PROFILE: &str = "flatpak-user";
 
@@ -200,19 +202,6 @@ pub struct FlatpakRemote {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-pub struct FlatpakOffer {
-    pub remote: String,
-    pub reference: String,
-    pub name: String,
-    pub arch: String,
-    pub branch: String,
-    pub commit: String,
-    pub download_size: u64,
-    pub installed_size: u64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
 pub struct FlatpakBundle {
     pub reference: String,
     pub name: String,
@@ -321,12 +310,7 @@ pub fn remote_offers(remote: &str) -> Result<Vec<FlatpakOffer>, FlatpakError> {
         .filter(|reference| reference.arch().as_deref() == Some(arch.as_str()))
         .filter_map(|reference| {
             Some(FlatpakOffer {
-                remote: reference.remote_name()?.to_string(),
                 reference: reference.format_ref()?.to_string(),
-                name: reference.name()?.to_string(),
-                arch: reference.arch()?.to_string(),
-                branch: reference.branch()?.to_string(),
-                commit: reference.commit()?.to_string(),
                 download_size: reference.download_size(),
                 installed_size: reference.installed_size(),
             })

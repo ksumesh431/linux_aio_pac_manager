@@ -1,5 +1,8 @@
 mod common;
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use ed25519_dalek::{Signer as _, SigningKey};
@@ -11,6 +14,7 @@ use tempfile::tempdir;
 
 use app::models::{Installation, Source};
 use app::services::catalog;
+use app::services::flatpak_offers::{FlatpakOffer, FlatpakOffersState};
 use app::services::installations::AppImageProvider;
 use app::services::library::{generate_key, sha256_hex};
 use app::services::operations::{self, Intent, KIND_CATALOG_SYNC, KIND_INSTALL, KIND_SOURCE_CHANGE};
@@ -584,5 +588,68 @@ async fn a_tar_offer_completes_the_common_journey(app: Application) -> laravel::
     assert_eq!(find_op(&removal.public_key).await.state, "succeeded");
     assert!(!app_dir.exists());
     let _ = app;
+    Ok(())
+}
+
+#[laravel::test]
+async fn refreshing_a_flatpak_source_fetches_its_list_again(app: Application) -> laravel::Result<()> {
+    let online = Arc::new(AtomicBool::new(true));
+    let reachable = Arc::clone(&online);
+    let _offers = app.swap(FlatpakOffersState::new(None, move |_| {
+        if reachable.load(Ordering::SeqCst) {
+            Ok(vec![FlatpakOffer {
+                reference: "app/org.example.Clock/x86_64/stable".to_owned(),
+                download_size: 1,
+                installed_size: 1,
+            }])
+        } else {
+            Err("remote_unreachable".to_owned())
+        }
+    }));
+    let source = Source::factory()
+        .state(|source, _| {
+            source
+                .kind("flatpak".to_owned())
+                .config_json(r#"{"schema":1,"base_url":"https://flatpak.example/","remote":"example"}"#.to_owned())
+        })
+        .create()
+        .await?;
+    let temp = tempdir().unwrap();
+    let provider = AppImageProvider::new(temp.path().join("data"), temp.path().join("applications"));
+
+    let refreshed = sync(&provider, &source).await;
+    assert_eq!(refreshed.state, "succeeded", "{:?}", refreshed.error_code);
+    let source = source.fresh().await?.unwrap();
+    assert!(source.last_success_at.is_some() && source.last_error_code.is_none());
+
+    online.store(false, Ordering::SeqCst);
+    let failed = sync(&provider, &source).await;
+    assert_eq!(failed.state, "failed");
+    assert_eq!(failed.error_code.as_deref(), Some("remote_unreachable"));
+    let source = source.fresh().await?.unwrap();
+    assert_eq!(source.last_error_code.as_deref(), Some("remote_unreachable"));
+    Ok(())
+}
+
+#[laravel::test]
+#[ignore = "budget: publishes a signed 20,000-app index"]
+async fn refresh_budget_20k(_app: Application) -> laravel::Result<()> {
+    let temp = tempdir().unwrap();
+    let provider = AppImageProvider::new(temp.path().join("data"), temp.path().join("applications"));
+    let (key, public) = signing();
+    let entries = (0..20_000)
+        .map(|number| {
+            let mut value = entry(&format!("App {number}"), "1.0.0", "artifacts/App.AppImage", b"app");
+            value["id"] = json!(format!("org.example.App{number}"));
+            value
+        })
+        .collect();
+    let _fake = client::fake().with("source.example/portable/index.json", envelope(&key, 1, entries));
+    let source = create_source(&provider, definition(&public, "https://source.example/portable/")).await;
+    let started = std::time::Instant::now();
+    let refreshed = sync(&provider, &source).await;
+    eprintln!("refresh_budget offers=20000 ms={}", started.elapsed().as_millis());
+    assert_eq!(refreshed.state, "succeeded", "{:?}", refreshed.error_code);
+    assert_eq!(app::models::Offer::query().count().await?, 20_000);
     Ok(())
 }

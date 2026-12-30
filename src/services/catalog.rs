@@ -1,20 +1,20 @@
 //! Verified portable catalog publication and reads.
 
-use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap};
 use std::os::unix::fs::OpenOptionsExt;
 use std::sync::Arc;
 
 use laravel::db;
 use laravel::http::client;
-use laravel::model::create;
 use laravel::time::ToSpan;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::models::{Installation, Offer, Source};
-use crate::services::library::{generate_key, sha256_hex};
+use crate::services::catalog_publish::{NewOffer, Publication};
+use crate::services::flatpak_offers::FlatpakOffersState;
+use crate::services::library::sha256_hex;
 use crate::services::operations::Failure;
 use crate::services::search;
 use crate::services::sources::{self, SourceFailure};
@@ -27,86 +27,6 @@ pub struct CatalogSyncPlan {
     pub label: String,
     pub effects: Vec<String>,
     pub warnings: Vec<String>,
-}
-
-#[cfg(feature = "flatpak")]
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct FlatpakOfferCache {
-    pub offers: Vec<crate::services::packages::flatpak::FlatpakOffer>,
-    pub stale: bool,
-    pub error_code: Option<String>,
-}
-
-#[cfg(feature = "flatpak")]
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct CachedFlatpakOffers {
-    remote: String,
-    cached_at: String,
-    offers: Vec<crate::services::packages::flatpak::FlatpakOffer>,
-}
-
-#[cfg(feature = "flatpak")]
-pub fn flatpak_offers_cached(data_dir: Option<&std::path::Path>, remote: &str) -> FlatpakOfferCache {
-    use std::io::Write as _;
-    use std::os::unix::fs::OpenOptionsExt as _;
-
-    let cache = data_dir.map(|data_dir| {
-        data_dir
-            .join("flatpak-offers")
-            .join(format!("{}.json", sha256_hex(remote.as_bytes())))
-    });
-    match crate::services::packages::flatpak::remote_offers(remote) {
-        Ok(offers) => {
-            if let Some(path) = cache.as_ref()
-                && let Some(parent) = path.parent()
-                && std::fs::create_dir_all(parent).is_ok()
-                && std::fs::set_permissions(parent, std::os::unix::fs::PermissionsExt::from_mode(0o700)).is_ok()
-                && let Ok(serialized) = serde_json::to_vec(&CachedFlatpakOffers {
-                    remote: remote.to_owned(),
-                    cached_at: laravel::now().to_string(),
-                    offers: offers.clone(),
-                })
-            {
-                let temp = parent.join(format!(".{}.{}.tmp", remote, &generate_key()[..8]));
-                let written = std::fs::OpenOptions::new()
-                    .write(true)
-                    .create(true)
-                    .truncate(true)
-                    .mode(0o600)
-                    .open(&temp)
-                    .and_then(|mut file| {
-                        file.write_all(&serialized)?;
-                        file.sync_all()?;
-                        std::fs::rename(&temp, path)
-                    });
-                if written.is_err() {
-                    let _ = std::fs::remove_file(&temp);
-                }
-            }
-            FlatpakOfferCache {
-                offers,
-                stale: false,
-                error_code: None,
-            }
-        }
-        Err(error) => {
-            let cached = cache
-                .as_ref()
-                .and_then(|path| std::fs::read(path).ok())
-                .filter(|bytes| bytes.len() <= 1024 * 1024)
-                .and_then(|bytes| serde_json::from_slice::<CachedFlatpakOffers>(&bytes).ok())
-                .filter(|cached| cached.remote == remote)
-                .map(|cached| cached.offers)
-                .unwrap_or_default();
-            FlatpakOfferCache {
-                offers: cached,
-                stale: true,
-                error_code: Some(error.code.to_owned()),
-            }
-        }
-    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -286,6 +206,11 @@ pub async fn plan_sync(intent: &crate::services::operations::Intent) -> Result<C
             "Record exact package tuples, locations and release hashes".to_owned(),
             "Publish the offers as a complete invisible generation, then swap it atomically".to_owned(),
         ]
+    } else if source.kind == sources::KIND_FLATPAK {
+        vec![
+            "Fetch the signed app list from this Flatpak remote".to_owned(),
+            "Keep the previous list if the remote cannot be reached".to_owned(),
+        ]
     } else {
         vec![
             "Fetch and verify the signed portable index".to_owned(),
@@ -311,6 +236,9 @@ pub async fn apply_sync(plan: &CatalogSyncPlan) -> Result<(), Failure> {
     }
     if source.revision != plan.source_revision {
         return Err(Failure::Known("stale".to_owned()));
+    }
+    if source.kind == sources::KIND_FLATPAK {
+        return refresh_flatpak(&source, plan).await;
     }
     let definition = sources::normalize(&sources::definition_from_row(&source))
         .map_err(|error| Failure::Known(error.code.to_owned()))?;
@@ -360,7 +288,7 @@ pub async fn apply_sync(plan: &CatalogSyncPlan) -> Result<(), Failure> {
         }
     }
 
-    let generation = generate_key();
+    let mut publication = Publication::new(&source, plan);
     let source_id = source.id;
     for entry in &verified.entries {
         let metadata = json!({
@@ -401,78 +329,56 @@ pub async fn apply_sync(plan: &CatalogSyncPlan) -> Result<(), Failure> {
             &entry.channel,
             &entry.sha256,
         ]);
-        if let Err(error) = create!(Offer {
-            source_id,
-            generation: generation.clone(),
-            offer_key,
-            app_key,
-            provider: entry.provider.clone(),
-            profile: "portable".to_owned(),
-            native_id: entry.id.clone(),
-            version: entry.version.clone(),
-            arch: entry.arch.clone(),
-            channel: entry.channel.clone(),
-            display_name: entry.name.clone(),
-            summary: if entry.summary.is_empty() {
-                None
-            } else {
-                Some(entry.summary.clone())
-            },
-            group_name: Some(identity.group_name.clone()),
-            group_summary: identity.group_summary.clone(),
-            canonical_id: identity.canonical_id.clone(),
-            edition: identity.edition.clone(),
-            release_line: identity.release_line.clone(),
-            auto_allowed: identity.auto_allowed,
-            group_registry_version: identity.registry_version,
-            aliases_json,
-            icon_digest: entry.icon_sha256.clone(),
-            artifact_pin: entry.sha256.clone(),
-            download_bytes: Some(entry.download_bytes),
-            installed_bytes: entry.installed_bytes,
-            metadata_json: metadata,
-            created_at: laravel::now(),
-        })
-        .await
-        {
-            let _ = delete_generation(source_id, &generation).await;
-            record_error(&plan.source_key, "offer_insert_failed").await;
-            return Err(Failure::Known(format!("database:{error}")));
-        }
+        publication
+            .push(NewOffer {
+                source_id,
+                generation: publication.generation.clone(),
+                offer_key,
+                app_key,
+                provider: entry.provider.clone(),
+                profile: "portable".to_owned(),
+                native_id: entry.id.clone(),
+                version: entry.version.clone(),
+                arch: entry.arch.clone(),
+                channel: entry.channel.clone(),
+                display_name: entry.name.clone(),
+                summary: if entry.summary.is_empty() {
+                    None
+                } else {
+                    Some(entry.summary.clone())
+                },
+                group_name: Some(identity.group_name.clone()),
+                group_summary: identity.group_summary.clone(),
+                canonical_id: identity.canonical_id.clone(),
+                edition: identity.edition.clone(),
+                release_line: identity.release_line.clone(),
+                auto_allowed: identity.auto_allowed,
+                group_registry_version: identity.registry_version,
+                aliases_json,
+                icon_digest: entry.icon_sha256.clone(),
+                artifact_pin: entry.sha256.clone(),
+                download_bytes: Some(entry.download_bytes),
+                installed_bytes: entry.installed_bytes,
+                metadata_json: metadata,
+                created_at: laravel::now().into(),
+            })
+            .await?;
     }
 
-    let source_key = plan.source_key.clone();
     let verification_json = with_validated_state(&source.verification_json, &verified);
-    let generation_for_update = generation.clone();
-    let revision = plan.source_revision;
-    let swapped = db::transaction(async |_| {
-        let updated = db::query!(
-            "UPDATE sources SET active_generation = {generation_for_update}, last_attempt_at = CURRENT_TIMESTAMP, \
-             last_success_at = CURRENT_TIMESTAMP, last_error_code = NULL, verification_json = {verification_json}, \
-             updated_at = CURRENT_TIMESTAMP \
-             WHERE public_key = {source_key} AND revision = {revision} AND enabled = TRUE AND retired_at IS NULL"
-        )
-        .update()
-        .await?;
-        if updated > 0 {
-            db::query!("UPDATE catalog_state SET revision = revision + 1, updated_at = CURRENT_TIMESTAMP WHERE id = 1")
-                .update()
-                .await?;
-            let generation = generation.clone();
-            db::query!("DELETE FROM offers WHERE source_id = {source_id} AND generation <> {generation}")
-                .update()
-                .await?;
-        }
-        Ok::<u64, laravel::Error>(updated)
-    })
-    .await
-    .map_err(|error| Failure::Known(format!("database:{error}")))?;
-    if swapped == 0 {
-        let _ = delete_generation(source_id, &generation).await;
-        record_error(&plan.source_key, "stale").await;
-        return Err(Failure::Known("stale".to_owned()));
+    publication.publish(Some(verification_json)).await
+}
+
+async fn refresh_flatpak(source: &Source, plan: &CatalogSyncPlan) -> Result<(), Failure> {
+    let state = laravel::resolve::<FlatpakOffersState>()
+        .await
+        .map_err(|_| Failure::Known("provider_unavailable".to_owned()))?;
+    let remote = sources::flatpak_remote_name(source).ok_or_else(|| Failure::Known("unsupported_source".to_owned()))?;
+    if let Err(code) = state.refresh(&remote, source.revision).await {
+        record_error(&plan.source_key, &code).await;
+        return Err(Failure::Known(code));
     }
-    Ok(())
+    Publication::new(source, plan).publish(None).await
 }
 
 async fn apply_dnf_sync(source: &Source, plan: &CatalogSyncPlan) -> Result<(), Failure> {
@@ -492,7 +398,7 @@ async fn apply_dnf_sync(source: &Source, plan: &CatalogSyncPlan) -> Result<(), F
         .filter(|offer| !matches!(offer.arch.as_str(), "src" | "nosrc"))
         .collect();
     let target = dnf::target(&native);
-    let generation = generate_key();
+    let mut publication = Publication::new(source, plan);
     let source_id = source.id;
     for entry in &offers {
         let metadata = json!({
@@ -534,75 +440,42 @@ async fn apply_dnf_sync(source: &Source, plan: &CatalogSyncPlan) -> Result<(), F
             &target.id,
             &entry.location,
         ]);
-        if let Err(error) = create!(Offer {
-            source_id,
-            generation: generation.clone(),
-            offer_key,
-            app_key,
-            provider: "dnf".to_owned(),
-            profile: "fedora".to_owned(),
-            native_id: entry.name.clone(),
-            version: entry.full_version(),
-            arch: entry.arch.clone(),
-            channel: target.id.clone(),
-            display_name: entry.name.clone(),
-            summary: if entry.summary.is_empty() {
-                None
-            } else {
-                Some(entry.summary.clone())
-            },
-            group_name: Some(identity.group_name.clone()),
-            group_summary: identity.group_summary.clone(),
-            canonical_id: identity.canonical_id.clone(),
-            edition: identity.edition.clone(),
-            release_line: identity.release_line.clone(),
-            auto_allowed: identity.auto_allowed,
-            group_registry_version: identity.registry_version,
-            aliases_json: "[]".to_owned(),
-            icon_digest: None,
-            artifact_pin: String::new(),
-            download_bytes: Some(entry.size),
-            installed_bytes: None,
-            metadata_json: metadata,
-            created_at: laravel::now(),
-        })
-        .await
-        {
-            let _ = delete_generation(source_id, &generation).await;
-            record_error(&plan.source_key, "offer_insert_failed").await;
-            return Err(Failure::Known(format!("database:{error}")));
-        }
+        publication
+            .push(NewOffer {
+                source_id,
+                generation: publication.generation.clone(),
+                offer_key,
+                app_key,
+                provider: "dnf".to_owned(),
+                profile: "fedora".to_owned(),
+                native_id: entry.name.clone(),
+                version: entry.full_version(),
+                arch: entry.arch.clone(),
+                channel: target.id.clone(),
+                display_name: entry.name.clone(),
+                summary: if entry.summary.is_empty() {
+                    None
+                } else {
+                    Some(entry.summary.clone())
+                },
+                group_name: Some(identity.group_name.clone()),
+                group_summary: identity.group_summary.clone(),
+                canonical_id: identity.canonical_id.clone(),
+                edition: identity.edition.clone(),
+                release_line: identity.release_line.clone(),
+                auto_allowed: identity.auto_allowed,
+                group_registry_version: identity.registry_version,
+                aliases_json: "[]".to_owned(),
+                icon_digest: None,
+                artifact_pin: String::new(),
+                download_bytes: Some(entry.size),
+                installed_bytes: None,
+                metadata_json: metadata,
+                created_at: laravel::now().into(),
+            })
+            .await?;
     }
-    let source_key = plan.source_key.clone();
-    let generation_for_update = generation.clone();
-    let revision = plan.source_revision;
-    let swapped = db::transaction(async |_| {
-        let updated = db::query!(
-            "UPDATE sources SET active_generation = {generation_for_update}, last_attempt_at = CURRENT_TIMESTAMP, \
-             last_success_at = CURRENT_TIMESTAMP, last_error_code = NULL, updated_at = CURRENT_TIMESTAMP \
-             WHERE public_key = {source_key} AND revision = {revision} AND enabled = TRUE AND retired_at IS NULL"
-        )
-        .update()
-        .await?;
-        if updated > 0 {
-            db::query!("UPDATE catalog_state SET revision = revision + 1, updated_at = CURRENT_TIMESTAMP WHERE id = 1")
-                .update()
-                .await?;
-            let generation = generation.clone();
-            db::query!("DELETE FROM offers WHERE source_id = {source_id} AND generation <> {generation}")
-                .update()
-                .await?;
-        }
-        Ok::<u64, laravel::Error>(updated)
-    })
-    .await
-    .map_err(|error| Failure::Known(format!("database:{error}")))?;
-    if swapped == 0 {
-        let _ = delete_generation(source_id, &generation).await;
-        record_error(&plan.source_key, "stale").await;
-        return Err(Failure::Known("stale".to_owned()));
-    }
-    Ok(())
+    publication.publish(None).await
 }
 
 async fn apply_pacman_sync(source: &Source, plan: &CatalogSyncPlan) -> Result<(), Failure> {
@@ -618,7 +491,7 @@ async fn apply_pacman_sync(source: &Source, plan: &CatalogSyncPlan) -> Result<()
         }
     };
     let target = pacman::target(&native);
-    let generation = generate_key();
+    let mut publication = Publication::new(source, plan);
     let source_id = source.id;
     for entry in &snapshot.offers {
         let metadata = json!({
@@ -664,75 +537,42 @@ async fn apply_pacman_sync(source: &Source, plan: &CatalogSyncPlan) -> Result<()
             &target.id,
             &entry.sha256,
         ]);
-        if let Err(error) = create!(Offer {
-            source_id,
-            generation: generation.clone(),
-            offer_key,
-            app_key,
-            provider: "pacman".to_owned(),
-            profile: "arch".to_owned(),
-            native_id: entry.name.clone(),
-            version: entry.full_version(),
-            arch: entry.arch.clone(),
-            channel: target.id.clone(),
-            display_name: entry.name.clone(),
-            summary: if entry.description.is_empty() {
-                None
-            } else {
-                Some(entry.description.clone())
-            },
-            group_name: Some(identity.group_name.clone()),
-            group_summary: identity.group_summary.clone(),
-            canonical_id: identity.canonical_id.clone(),
-            edition: identity.edition.clone(),
-            release_line: identity.release_line.clone(),
-            auto_allowed: identity.auto_allowed,
-            group_registry_version: identity.registry_version,
-            aliases_json: "[]".to_owned(),
-            icon_digest: None,
-            artifact_pin: entry.sha256.clone(),
-            download_bytes: Some(entry.size),
-            installed_bytes: Some(entry.installed_size),
-            metadata_json: metadata,
-            created_at: laravel::now(),
-        })
-        .await
-        {
-            let _ = delete_generation(source_id, &generation).await;
-            record_error(&plan.source_key, "offer_insert_failed").await;
-            return Err(Failure::Known(format!("database:{error}")));
-        }
+        publication
+            .push(NewOffer {
+                source_id,
+                generation: publication.generation.clone(),
+                offer_key,
+                app_key,
+                provider: "pacman".to_owned(),
+                profile: "arch".to_owned(),
+                native_id: entry.name.clone(),
+                version: entry.full_version(),
+                arch: entry.arch.clone(),
+                channel: target.id.clone(),
+                display_name: entry.name.clone(),
+                summary: if entry.description.is_empty() {
+                    None
+                } else {
+                    Some(entry.description.clone())
+                },
+                group_name: Some(identity.group_name.clone()),
+                group_summary: identity.group_summary.clone(),
+                canonical_id: identity.canonical_id.clone(),
+                edition: identity.edition.clone(),
+                release_line: identity.release_line.clone(),
+                auto_allowed: identity.auto_allowed,
+                group_registry_version: identity.registry_version,
+                aliases_json: "[]".to_owned(),
+                icon_digest: None,
+                artifact_pin: entry.sha256.clone(),
+                download_bytes: Some(entry.size),
+                installed_bytes: Some(entry.installed_size),
+                metadata_json: metadata,
+                created_at: laravel::now().into(),
+            })
+            .await?;
     }
-    let source_key = plan.source_key.clone();
-    let generation_for_update = generation.clone();
-    let revision = plan.source_revision;
-    let swapped = db::transaction(async |_| {
-        let updated = db::query!(
-            "UPDATE sources SET active_generation = {generation_for_update}, last_attempt_at = CURRENT_TIMESTAMP, \
-             last_success_at = CURRENT_TIMESTAMP, last_error_code = NULL, updated_at = CURRENT_TIMESTAMP \
-             WHERE public_key = {source_key} AND revision = {revision} AND enabled = TRUE AND retired_at IS NULL"
-        )
-        .update()
-        .await?;
-        if updated > 0 {
-            db::query!("UPDATE catalog_state SET revision = revision + 1, updated_at = CURRENT_TIMESTAMP WHERE id = 1")
-                .update()
-                .await?;
-            let generation = generation.clone();
-            db::query!("DELETE FROM offers WHERE source_id = {source_id} AND generation <> {generation}")
-                .update()
-                .await?;
-        }
-        Ok::<u64, laravel::Error>(updated)
-    })
-    .await
-    .map_err(|error| Failure::Known(format!("database:{error}")))?;
-    if swapped == 0 {
-        let _ = delete_generation(source_id, &generation).await;
-        record_error(&plan.source_key, "stale").await;
-        return Err(Failure::Known("stale".to_owned()));
-    }
-    Ok(())
+    publication.publish(None).await
 }
 
 async fn apply_apk_sync(source: &Source, plan: &CatalogSyncPlan) -> Result<(), Failure> {
@@ -748,7 +588,7 @@ async fn apply_apk_sync(source: &Source, plan: &CatalogSyncPlan) -> Result<(), F
         }
     };
     let target = apk::target(&native);
-    let generation = generate_key();
+    let mut publication = Publication::new(source, plan);
     let source_id = source.id;
     for entry in &snapshot.offers {
         let metadata = json!({
@@ -797,75 +637,42 @@ async fn apply_apk_sync(source: &Source, plan: &CatalogSyncPlan) -> Result<(), F
             &target.id,
             &entry.checksum,
         ]);
-        if let Err(error) = create!(Offer {
-            source_id,
-            generation: generation.clone(),
-            offer_key,
-            app_key,
-            provider: "apk".to_owned(),
-            profile: "alpine".to_owned(),
-            native_id: entry.name.clone(),
-            version: entry.version.clone(),
-            arch: entry.arch.clone(),
-            channel: target.id.clone(),
-            display_name: entry.name.clone(),
-            summary: if entry.description.is_empty() {
-                None
-            } else {
-                Some(entry.description.clone())
-            },
-            group_name: Some(identity.group_name.clone()),
-            group_summary: identity.group_summary.clone(),
-            canonical_id: identity.canonical_id.clone(),
-            edition: identity.edition.clone(),
-            release_line: identity.release_line.clone(),
-            auto_allowed: identity.auto_allowed,
-            group_registry_version: identity.registry_version,
-            aliases_json: "[]".to_owned(),
-            icon_digest: None,
-            artifact_pin: entry.checksum.clone(),
-            download_bytes: Some(entry.size),
-            installed_bytes: Some(entry.installed_size),
-            metadata_json: metadata,
-            created_at: laravel::now(),
-        })
-        .await
-        {
-            let _ = delete_generation(source_id, &generation).await;
-            record_error(&plan.source_key, "offer_insert_failed").await;
-            return Err(Failure::Known(format!("database:{error}")));
-        }
+        publication
+            .push(NewOffer {
+                source_id,
+                generation: publication.generation.clone(),
+                offer_key,
+                app_key,
+                provider: "apk".to_owned(),
+                profile: "alpine".to_owned(),
+                native_id: entry.name.clone(),
+                version: entry.version.clone(),
+                arch: entry.arch.clone(),
+                channel: target.id.clone(),
+                display_name: entry.name.clone(),
+                summary: if entry.description.is_empty() {
+                    None
+                } else {
+                    Some(entry.description.clone())
+                },
+                group_name: Some(identity.group_name.clone()),
+                group_summary: identity.group_summary.clone(),
+                canonical_id: identity.canonical_id.clone(),
+                edition: identity.edition.clone(),
+                release_line: identity.release_line.clone(),
+                auto_allowed: identity.auto_allowed,
+                group_registry_version: identity.registry_version,
+                aliases_json: "[]".to_owned(),
+                icon_digest: None,
+                artifact_pin: entry.checksum.clone(),
+                download_bytes: Some(entry.size),
+                installed_bytes: Some(entry.installed_size),
+                metadata_json: metadata,
+                created_at: laravel::now().into(),
+            })
+            .await?;
     }
-    let source_key = plan.source_key.clone();
-    let generation_for_update = generation.clone();
-    let revision = plan.source_revision;
-    let swapped = db::transaction(async |_| {
-        let updated = db::query!(
-            "UPDATE sources SET active_generation = {generation_for_update}, last_attempt_at = CURRENT_TIMESTAMP, \
-             last_success_at = CURRENT_TIMESTAMP, last_error_code = NULL, updated_at = CURRENT_TIMESTAMP \
-             WHERE public_key = {source_key} AND revision = {revision} AND enabled = TRUE AND retired_at IS NULL"
-        )
-        .update()
-        .await?;
-        if updated > 0 {
-            db::query!("UPDATE catalog_state SET revision = revision + 1, updated_at = CURRENT_TIMESTAMP WHERE id = 1")
-                .update()
-                .await?;
-            let generation = generation.clone();
-            db::query!("DELETE FROM offers WHERE source_id = {source_id} AND generation <> {generation}")
-                .update()
-                .await?;
-        }
-        Ok::<u64, laravel::Error>(updated)
-    })
-    .await
-    .map_err(|error| Failure::Known(format!("database:{error}")))?;
-    if swapped == 0 {
-        let _ = delete_generation(source_id, &generation).await;
-        record_error(&plan.source_key, "stale").await;
-        return Err(Failure::Known("stale".to_owned()));
-    }
-    Ok(())
+    publication.publish(None).await
 }
 
 async fn apply_xbps_sync(source: &Source, plan: &CatalogSyncPlan) -> Result<(), Failure> {
@@ -881,7 +688,7 @@ async fn apply_xbps_sync(source: &Source, plan: &CatalogSyncPlan) -> Result<(), 
         }
     };
     let target = xbps::target(&native);
-    let generation = generate_key();
+    let mut publication = Publication::new(source, plan);
     let source_id = source.id;
     for entry in &snapshot.offers {
         let metadata = json!({
@@ -930,75 +737,42 @@ async fn apply_xbps_sync(source: &Source, plan: &CatalogSyncPlan) -> Result<(), 
             &target.id,
             &entry.sha256,
         ]);
-        if let Err(error) = create!(Offer {
-            source_id,
-            generation: generation.clone(),
-            offer_key,
-            app_key,
-            provider: "xbps".to_owned(),
-            profile: "void".to_owned(),
-            native_id: entry.name.clone(),
-            version: entry.version.clone(),
-            arch: entry.arch.clone(),
-            channel: target.id.clone(),
-            display_name: entry.name.clone(),
-            summary: if entry.description.is_empty() {
-                None
-            } else {
-                Some(entry.description.clone())
-            },
-            group_name: Some(identity.group_name.clone()),
-            group_summary: identity.group_summary.clone(),
-            canonical_id: identity.canonical_id.clone(),
-            edition: identity.edition.clone(),
-            release_line: identity.release_line.clone(),
-            auto_allowed: identity.auto_allowed,
-            group_registry_version: identity.registry_version,
-            aliases_json: "[]".to_owned(),
-            icon_digest: None,
-            artifact_pin: entry.sha256.clone(),
-            download_bytes: Some(entry.size),
-            installed_bytes: Some(entry.installed_size),
-            metadata_json: metadata,
-            created_at: laravel::now(),
-        })
-        .await
-        {
-            let _ = delete_generation(source_id, &generation).await;
-            record_error(&plan.source_key, "offer_insert_failed").await;
-            return Err(Failure::Known(format!("database:{error}")));
-        }
+        publication
+            .push(NewOffer {
+                source_id,
+                generation: publication.generation.clone(),
+                offer_key,
+                app_key,
+                provider: "xbps".to_owned(),
+                profile: "void".to_owned(),
+                native_id: entry.name.clone(),
+                version: entry.version.clone(),
+                arch: entry.arch.clone(),
+                channel: target.id.clone(),
+                display_name: entry.name.clone(),
+                summary: if entry.description.is_empty() {
+                    None
+                } else {
+                    Some(entry.description.clone())
+                },
+                group_name: Some(identity.group_name.clone()),
+                group_summary: identity.group_summary.clone(),
+                canonical_id: identity.canonical_id.clone(),
+                edition: identity.edition.clone(),
+                release_line: identity.release_line.clone(),
+                auto_allowed: identity.auto_allowed,
+                group_registry_version: identity.registry_version,
+                aliases_json: "[]".to_owned(),
+                icon_digest: None,
+                artifact_pin: entry.sha256.clone(),
+                download_bytes: Some(entry.size),
+                installed_bytes: Some(entry.installed_size),
+                metadata_json: metadata,
+                created_at: laravel::now().into(),
+            })
+            .await?;
     }
-    let source_key = plan.source_key.clone();
-    let generation_for_update = generation.clone();
-    let revision = plan.source_revision;
-    let swapped = db::transaction(async |_| {
-        let updated = db::query!(
-            "UPDATE sources SET active_generation = {generation_for_update}, last_attempt_at = CURRENT_TIMESTAMP, \
-             last_success_at = CURRENT_TIMESTAMP, last_error_code = NULL, updated_at = CURRENT_TIMESTAMP \
-             WHERE public_key = {source_key} AND revision = {revision} AND enabled = TRUE AND retired_at IS NULL"
-        )
-        .update()
-        .await?;
-        if updated > 0 {
-            db::query!("UPDATE catalog_state SET revision = revision + 1, updated_at = CURRENT_TIMESTAMP WHERE id = 1")
-                .update()
-                .await?;
-            let generation = generation.clone();
-            db::query!("DELETE FROM offers WHERE source_id = {source_id} AND generation <> {generation}")
-                .update()
-                .await?;
-        }
-        Ok::<u64, laravel::Error>(updated)
-    })
-    .await
-    .map_err(|error| Failure::Known(format!("database:{error}")))?;
-    if swapped == 0 {
-        let _ = delete_generation(source_id, &generation).await;
-        record_error(&plan.source_key, "stale").await;
-        return Err(Failure::Known("stale".to_owned()));
-    }
-    Ok(())
+    publication.publish(None).await
 }
 
 async fn apply_slackware_sync(source: &Source, plan: &CatalogSyncPlan) -> Result<(), Failure> {
@@ -1014,7 +788,7 @@ async fn apply_slackware_sync(source: &Source, plan: &CatalogSyncPlan) -> Result
         }
     };
     let target = slackware::target(&native);
-    let generation = generate_key();
+    let mut publication = Publication::new(source, plan);
     let source_id = source.id;
     for entry in &snapshot.offers {
         let metadata = json!({
@@ -1061,75 +835,42 @@ async fn apply_slackware_sync(source: &Source, plan: &CatalogSyncPlan) -> Result
             &target.id,
             &entry.md5,
         ]);
-        if let Err(error) = create!(Offer {
-            source_id,
-            generation: generation.clone(),
-            offer_key,
-            app_key,
-            provider: "slackware".to_owned(),
-            profile: "slackware".to_owned(),
-            native_id: entry.name.clone(),
-            version: format!("{}-{}", entry.version, entry.build),
-            arch: entry.arch.clone(),
-            channel: target.id.clone(),
-            display_name: entry.name.clone(),
-            summary: if entry.description.is_empty() {
-                None
-            } else {
-                Some(entry.description.clone())
-            },
-            group_name: Some(identity.group_name.clone()),
-            group_summary: identity.group_summary.clone(),
-            canonical_id: identity.canonical_id.clone(),
-            edition: identity.edition.clone(),
-            release_line: identity.release_line.clone(),
-            auto_allowed: identity.auto_allowed,
-            group_registry_version: identity.registry_version,
-            aliases_json: "[]".to_owned(),
-            icon_digest: None,
-            artifact_pin: entry.md5.clone(),
-            download_bytes: Some(entry.size),
-            installed_bytes: None,
-            metadata_json: metadata,
-            created_at: laravel::now(),
-        })
-        .await
-        {
-            let _ = delete_generation(source_id, &generation).await;
-            record_error(&plan.source_key, "offer_insert_failed").await;
-            return Err(Failure::Known(format!("database:{error}")));
-        }
+        publication
+            .push(NewOffer {
+                source_id,
+                generation: publication.generation.clone(),
+                offer_key,
+                app_key,
+                provider: "slackware".to_owned(),
+                profile: "slackware".to_owned(),
+                native_id: entry.name.clone(),
+                version: format!("{}-{}", entry.version, entry.build),
+                arch: entry.arch.clone(),
+                channel: target.id.clone(),
+                display_name: entry.name.clone(),
+                summary: if entry.description.is_empty() {
+                    None
+                } else {
+                    Some(entry.description.clone())
+                },
+                group_name: Some(identity.group_name.clone()),
+                group_summary: identity.group_summary.clone(),
+                canonical_id: identity.canonical_id.clone(),
+                edition: identity.edition.clone(),
+                release_line: identity.release_line.clone(),
+                auto_allowed: identity.auto_allowed,
+                group_registry_version: identity.registry_version,
+                aliases_json: "[]".to_owned(),
+                icon_digest: None,
+                artifact_pin: entry.md5.clone(),
+                download_bytes: Some(entry.size),
+                installed_bytes: None,
+                metadata_json: metadata,
+                created_at: laravel::now().into(),
+            })
+            .await?;
     }
-    let source_key = plan.source_key.clone();
-    let generation_for_update = generation.clone();
-    let revision = plan.source_revision;
-    let swapped = db::transaction(async |_| {
-        let updated = db::query!(
-            "UPDATE sources SET active_generation = {generation_for_update}, last_attempt_at = CURRENT_TIMESTAMP, \
-             last_success_at = CURRENT_TIMESTAMP, last_error_code = NULL, updated_at = CURRENT_TIMESTAMP \
-             WHERE public_key = {source_key} AND revision = {revision} AND enabled = TRUE AND retired_at IS NULL"
-        )
-        .update()
-        .await?;
-        if updated > 0 {
-            db::query!("UPDATE catalog_state SET revision = revision + 1, updated_at = CURRENT_TIMESTAMP WHERE id = 1")
-                .update()
-                .await?;
-            let generation = generation.clone();
-            db::query!("DELETE FROM offers WHERE source_id = {source_id} AND generation <> {generation}")
-                .update()
-                .await?;
-        }
-        Ok::<u64, laravel::Error>(updated)
-    })
-    .await
-    .map_err(|error| Failure::Known(format!("database:{error}")))?;
-    if swapped == 0 {
-        let _ = delete_generation(source_id, &generation).await;
-        record_error(&plan.source_key, "stale").await;
-        return Err(Failure::Known("stale".to_owned()));
-    }
-    Ok(())
+    publication.publish(None).await
 }
 
 async fn apply_aur_sync(source: &Source, plan: &CatalogSyncPlan) -> Result<(), Failure> {
@@ -1144,7 +885,7 @@ async fn apply_aur_sync(source: &Source, plan: &CatalogSyncPlan) -> Result<(), F
             return Err(Failure::Known(error.code.to_owned()));
         }
     };
-    let generation = generate_key();
+    let mut publication = Publication::new(source, plan);
     let source_id = source.id;
     for entry in &index.entries {
         let metadata = json!({
@@ -1183,75 +924,42 @@ async fn apply_aur_sync(source: &Source, plan: &CatalogSyncPlan) -> Result<(), F
             &entry.version,
             &entry.snapshot_sha256,
         ]);
-        if let Err(error) = create!(Offer {
-            source_id,
-            generation: generation.clone(),
-            offer_key,
-            app_key,
-            provider: "aur".to_owned(),
-            profile: "arch".to_owned(),
-            native_id: entry.pkgbase.clone(),
-            version: entry.version.clone(),
-            arch: "x86_64".to_owned(),
-            channel: "aur".to_owned(),
-            display_name: entry.pkgbase.clone(),
-            summary: if entry.maintainer.is_empty() {
-                Some(entry.status.clone())
-            } else {
-                Some(format!("{} · {}", entry.maintainer, entry.status))
-            },
-            group_name: Some(identity.group_name.clone()),
-            group_summary: identity.group_summary.clone(),
-            canonical_id: identity.canonical_id.clone(),
-            edition: identity.edition.clone(),
-            release_line: identity.release_line.clone(),
-            auto_allowed: identity.auto_allowed,
-            group_registry_version: identity.registry_version,
-            aliases_json: "[]".to_owned(),
-            icon_digest: None,
-            artifact_pin: entry.snapshot_sha256.clone(),
-            download_bytes: Some(entry.snapshot_bytes),
-            installed_bytes: None,
-            metadata_json: metadata,
-            created_at: laravel::now(),
-        })
-        .await
-        {
-            let _ = delete_generation(source_id, &generation).await;
-            record_error(&plan.source_key, "offer_insert_failed").await;
-            return Err(Failure::Known(format!("database:{error}")));
-        }
+        publication
+            .push(NewOffer {
+                source_id,
+                generation: publication.generation.clone(),
+                offer_key,
+                app_key,
+                provider: "aur".to_owned(),
+                profile: "arch".to_owned(),
+                native_id: entry.pkgbase.clone(),
+                version: entry.version.clone(),
+                arch: "x86_64".to_owned(),
+                channel: "aur".to_owned(),
+                display_name: entry.pkgbase.clone(),
+                summary: if entry.maintainer.is_empty() {
+                    Some(entry.status.clone())
+                } else {
+                    Some(format!("{} · {}", entry.maintainer, entry.status))
+                },
+                group_name: Some(identity.group_name.clone()),
+                group_summary: identity.group_summary.clone(),
+                canonical_id: identity.canonical_id.clone(),
+                edition: identity.edition.clone(),
+                release_line: identity.release_line.clone(),
+                auto_allowed: identity.auto_allowed,
+                group_registry_version: identity.registry_version,
+                aliases_json: "[]".to_owned(),
+                icon_digest: None,
+                artifact_pin: entry.snapshot_sha256.clone(),
+                download_bytes: Some(entry.snapshot_bytes),
+                installed_bytes: None,
+                metadata_json: metadata,
+                created_at: laravel::now().into(),
+            })
+            .await?;
     }
-    let source_key = plan.source_key.clone();
-    let generation_for_update = generation.clone();
-    let revision = plan.source_revision;
-    let swapped = db::transaction(async |_| {
-        let updated = db::query!(
-            "UPDATE sources SET active_generation = {generation_for_update}, last_attempt_at = CURRENT_TIMESTAMP, \
-             last_success_at = CURRENT_TIMESTAMP, last_error_code = NULL, updated_at = CURRENT_TIMESTAMP \
-             WHERE public_key = {source_key} AND revision = {revision} AND enabled = TRUE AND retired_at IS NULL"
-        )
-        .update()
-        .await?;
-        if updated > 0 {
-            db::query!("UPDATE catalog_state SET revision = revision + 1, updated_at = CURRENT_TIMESTAMP WHERE id = 1")
-                .update()
-                .await?;
-            let generation = generation.clone();
-            db::query!("DELETE FROM offers WHERE source_id = {source_id} AND generation <> {generation}")
-                .update()
-                .await?;
-        }
-        Ok::<u64, laravel::Error>(updated)
-    })
-    .await
-    .map_err(|error| Failure::Known(format!("database:{error}")))?;
-    if swapped == 0 {
-        let _ = delete_generation(source_id, &generation).await;
-        record_error(&plan.source_key, "stale").await;
-        return Err(Failure::Known("stale".to_owned()));
-    }
-    Ok(())
+    publication.publish(None).await
 }
 
 async fn apply_apt_sync(source: &Source, plan: &CatalogSyncPlan) -> Result<(), Failure> {
@@ -1283,7 +991,7 @@ async fn apply_apt_sync(source: &Source, plan: &CatalogSyncPlan) -> Result<(), F
         &definition.components,
         &definition.architectures,
     );
-    let generation = generate_key();
+    let mut publication = Publication::new(source, plan);
     let source_id = source.id;
     for entry in &offers {
         let metadata = json!({
@@ -1324,75 +1032,42 @@ async fn apply_apt_sync(source: &Source, plan: &CatalogSyncPlan) -> Result<(), F
             &definition.suite,
             &entry.sha256,
         ]);
-        if let Err(error) = create!(Offer {
-            source_id,
-            generation: generation.clone(),
-            offer_key,
-            app_key,
-            provider: "apt".to_owned(),
-            profile: definition.profile.clone(),
-            native_id: entry.package.clone(),
-            version: entry.version.clone(),
-            arch: entry.architecture.clone(),
-            channel: definition.suite.clone(),
-            display_name: entry.package.clone(),
-            summary: if entry.summary.is_empty() {
-                None
-            } else {
-                Some(entry.summary.clone())
-            },
-            group_name: Some(identity.group_name.clone()),
-            group_summary: identity.group_summary.clone(),
-            canonical_id: identity.canonical_id.clone(),
-            edition: identity.edition.clone(),
-            release_line: identity.release_line.clone(),
-            auto_allowed: identity.auto_allowed,
-            group_registry_version: identity.registry_version,
-            aliases_json: "[]".to_owned(),
-            icon_digest: None,
-            artifact_pin: entry.sha256.clone(),
-            download_bytes: Some(entry.size),
-            installed_bytes: None,
-            metadata_json: metadata,
-            created_at: laravel::now(),
-        })
-        .await
-        {
-            let _ = delete_generation(source_id, &generation).await;
-            record_error(&plan.source_key, "offer_insert_failed").await;
-            return Err(Failure::Known(format!("database:{error}")));
-        }
+        publication
+            .push(NewOffer {
+                source_id,
+                generation: publication.generation.clone(),
+                offer_key,
+                app_key,
+                provider: "apt".to_owned(),
+                profile: definition.profile.clone(),
+                native_id: entry.package.clone(),
+                version: entry.version.clone(),
+                arch: entry.architecture.clone(),
+                channel: definition.suite.clone(),
+                display_name: entry.package.clone(),
+                summary: if entry.summary.is_empty() {
+                    None
+                } else {
+                    Some(entry.summary.clone())
+                },
+                group_name: Some(identity.group_name.clone()),
+                group_summary: identity.group_summary.clone(),
+                canonical_id: identity.canonical_id.clone(),
+                edition: identity.edition.clone(),
+                release_line: identity.release_line.clone(),
+                auto_allowed: identity.auto_allowed,
+                group_registry_version: identity.registry_version,
+                aliases_json: "[]".to_owned(),
+                icon_digest: None,
+                artifact_pin: entry.sha256.clone(),
+                download_bytes: Some(entry.size),
+                installed_bytes: None,
+                metadata_json: metadata,
+                created_at: laravel::now().into(),
+            })
+            .await?;
     }
-    let source_key = plan.source_key.clone();
-    let generation_for_update = generation.clone();
-    let revision = plan.source_revision;
-    let swapped = db::transaction(async |_| {
-        let updated = db::query!(
-            "UPDATE sources SET active_generation = {generation_for_update}, last_attempt_at = CURRENT_TIMESTAMP, \
-             last_success_at = CURRENT_TIMESTAMP, last_error_code = NULL, updated_at = CURRENT_TIMESTAMP \
-             WHERE public_key = {source_key} AND revision = {revision} AND enabled = TRUE AND retired_at IS NULL"
-        )
-        .update()
-        .await?;
-        if updated > 0 {
-            db::query!("UPDATE catalog_state SET revision = revision + 1, updated_at = CURRENT_TIMESTAMP WHERE id = 1")
-                .update()
-                .await?;
-            let generation = generation.clone();
-            db::query!("DELETE FROM offers WHERE source_id = {source_id} AND generation <> {generation}")
-                .update()
-                .await?;
-        }
-        Ok::<u64, laravel::Error>(updated)
-    })
-    .await
-    .map_err(|error| Failure::Known(format!("database:{error}")))?;
-    if swapped == 0 {
-        let _ = delete_generation(source_id, &generation).await;
-        record_error(&plan.source_key, "stale").await;
-        return Err(Failure::Known("stale".to_owned()));
-    }
-    Ok(())
+    publication.publish(None).await
 }
 
 pub async fn observe_sync(plan: &CatalogSyncPlan) -> crate::services::operations::Observation {
@@ -2287,49 +1962,16 @@ pub async fn visible_groups_with_state(
         .and_then(|key| index.source_index.get(key).copied());
     let has_source_filter = source_key.is_some();
     let offset = page.saturating_sub(1).saturating_mul(per_page);
-    let mut total = 0_u64;
-    let mut rows = Vec::with_capacity(per_page as usize);
-    if terms.is_empty() {
-        for group_index in 0..index.compact.len() {
-            if !index.source_matches(selected_source, has_source_filter, group_index) {
-                continue;
-            }
-            if total >= offset && rows.len() < per_page as usize {
-                let (offer_count, source_count) = index.group_counts(selected_source, group_index);
-                rows.push(group_row(&index, group_index, offer_count, source_count));
-            }
-            total += 1;
-        }
-    } else {
-        let mut matches = Vec::new();
-        for group_index in 0..index.compact.len() {
-            if !index.source_matches(selected_source, has_source_filter, group_index) {
-                continue;
-            }
-            if let Some(result) = index.compact.score(group_index, &terms) {
-                // Group index is the existing normalized name / app key tie-breaker.
-                matches.push((Reverse(result.score), Reverse(result.exact_name), group_index));
-            }
-        }
-        total = matches.len() as u64;
-        if offset < total {
-            let start = offset as usize;
-            let end = start.saturating_add(per_page as usize).min(matches.len());
-            if end < matches.len() {
-                matches.select_nth_unstable(end);
-            }
-            let page = &mut matches[..end];
-            if start > 0 {
-                page.select_nth_unstable(start);
-            }
-            let page = &mut page[start..];
-            page.sort_unstable();
-            for &(_, _, group_index) in page.iter() {
-                let (offer_count, source_count) = index.group_counts(selected_source, group_index);
-                rows.push(group_row(&index, group_index, offer_count, source_count));
-            }
-        }
-    }
+    let (total, matches) = index.compact.page(&terms, offset, per_page, |group_index| {
+        index.source_matches(selected_source, has_source_filter, group_index)
+    });
+    let rows: Vec<GroupRow> = matches
+        .into_iter()
+        .map(|group_index| {
+            let (offer_count, source_count) = index.group_counts(selected_source, group_index);
+            group_row(&index, group_index, offer_count, source_count)
+        })
+        .collect();
     let app_keys: Vec<String> = rows.iter().map(|row| row.app_key.clone()).collect();
     let mut installed = installed_by_app(&app_keys).await?;
     let show_sources = query.show_sources.unwrap_or(false);
@@ -2682,7 +2324,7 @@ async fn load_source(source_key: &str) -> Result<Source, SourceFailure> {
         .ok_or_else(|| SourceFailure::new("unknown_source", "the source does not exist"))
 }
 
-async fn record_error(source_key: &str, code: &str) {
+pub(super) async fn record_error(source_key: &str, code: &str) {
     let code = code.to_owned();
     let _ = db::query!(
         "UPDATE sources SET last_attempt_at = CURRENT_TIMESTAMP, last_error_code = {code}, updated_at = CURRENT_TIMESTAMP \
@@ -2692,7 +2334,7 @@ async fn record_error(source_key: &str, code: &str) {
     .await;
 }
 
-async fn delete_generation(source_id: u64, generation: &str) -> Result<(), laravel::Error> {
+pub(super) async fn delete_generation(source_id: u64, generation: &str) -> Result<(), laravel::Error> {
     db::query!("DELETE FROM offers WHERE source_id = {source_id} AND generation = {generation}")
         .update()
         .await?;

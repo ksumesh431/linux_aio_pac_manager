@@ -3,7 +3,7 @@
 //! Search never contacts a source or stores query history. The normalized
 //! representation is disposable and rebuilt from the current catalog revision.
 
-use std::cmp::Ordering;
+use std::cmp::{Ordering, Reverse};
 
 use unicode_normalization::UnicodeNormalization;
 
@@ -620,6 +620,51 @@ impl CompactIndex {
             score: (total / query.tokens.len() as u64) as u32,
             exact_name: false,
         })
+    }
+
+    /// Count the matching groups and return one page of their positions: best
+    /// match first, or stored order when the query is empty.
+    pub fn page(
+        &self,
+        query: &QueryTerms,
+        offset: u64,
+        limit: u64,
+        include: impl Fn(usize) -> bool,
+    ) -> (u64, Vec<usize>) {
+        let included = (0..self.len()).filter(|index| include(*index));
+        if query.is_empty() {
+            let mut total = 0_u64;
+            let mut page = Vec::with_capacity(limit as usize);
+            for index in included {
+                if total >= offset && (page.len() as u64) < limit {
+                    page.push(index);
+                }
+                total += 1;
+            }
+            return (total, page);
+        }
+        let mut matches: Vec<_> = included
+            .filter_map(|index| {
+                self.score(index, query)
+                    .map(|result| (Reverse(result.score), Reverse(result.exact_name), index))
+            })
+            .collect();
+        let total = matches.len() as u64;
+        if offset >= total {
+            return (total, Vec::new());
+        }
+        let start = offset as usize;
+        let end = start.saturating_add(limit as usize).min(matches.len());
+        if end < matches.len() {
+            matches.select_nth_unstable(end);
+        }
+        let page = &mut matches[..end];
+        if start > 0 {
+            page.select_nth_unstable(start);
+        }
+        let page = &mut page[start..];
+        page.sort_unstable();
+        (total, page.iter().map(|&(_, _, index)| index).collect())
     }
 
     fn group(&self, index: usize) -> &CompactGroup {

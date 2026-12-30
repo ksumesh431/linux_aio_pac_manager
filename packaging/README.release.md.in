@@ -114,8 +114,6 @@ schema backups. An incompatible newer database is refused rather than rewritten.
   Slackware packages are accepted but not officially supported.
 - The first start of a guest app can take up to about a minute and a half on Ubuntu and Fedora,
   because Podman copies the guest image once. Later starts take about a second.
-- With Flathub added, the Applications page lists every Flathub app at once and takes about one
-  to three seconds to open.
 - AUR recipes cannot be built from this release: they need a builder image that is not published.
 - Slackware guest packages do not automatically resolve missing dependencies (the pkgtools
   format has no solver); other package families resolve from pinned official repositories.

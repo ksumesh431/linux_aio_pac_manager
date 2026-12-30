@@ -1,6 +1,8 @@
 pub mod catalog;
 pub mod catalog_identity;
+mod catalog_publish;
 pub mod directory;
+pub mod flatpak_offers;
 pub mod installations;
 pub mod intake;
 pub mod launch;
