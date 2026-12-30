@@ -4,7 +4,9 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
-use app::services::packages::appimage::{ImageKind, exec_allowed, filesystem_allows_exec, fuse_available, inspect};
+use app::services::packages::appimage::{
+    ImageKind, exec_allowed, filesystem_allows_exec, fuse_available, inspect, lacks_fuse2,
+};
 use tempfile::tempdir;
 
 #[test]
@@ -83,4 +85,17 @@ fn runtime_and_mount_checks_are_separate_from_layout() {
     assert!(exec_allowed(table, Path::new("/home/user/data/apps")));
     assert!(!exec_allowed(table, Path::new("/home/user/apps")));
     assert!(!filesystem_allows_exec(Path::new("/proc/self")));
+}
+
+#[test]
+fn an_older_runtime_without_its_fuse_library_is_recognised() {
+    let dir = tempfile::tempdir().unwrap();
+    let payload = dir.path().join("app.AppImage");
+    std::fs::write(&payload, b"\x7fELF dlopen(): error loading libfuse.so.2").unwrap();
+    assert!(lacks_fuse2(&payload, &[dir.path()]));
+    std::fs::write(dir.path().join("libfuse.so.2"), b"").unwrap();
+    assert!(!lacks_fuse2(&payload, &[dir.path()]));
+    std::fs::remove_file(dir.path().join("libfuse.so.2")).unwrap();
+    std::fs::write(&payload, b"\x7fELF static runtime").unwrap();
+    assert!(!lacks_fuse2(&payload, &[dir.path()]));
 }

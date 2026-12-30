@@ -244,7 +244,7 @@ fn launch_with_arguments(
     for (name, value) in ordinary_environment() {
         command.env(name, value);
     }
-    let child = command.spawn().map_err(|error| {
+    let mut child = command.spawn().map_err(|error| {
         let code = if error.kind() == std::io::ErrorKind::PermissionDenied {
             "not_executable"
         } else {
@@ -252,7 +252,36 @@ fn launch_with_arguments(
         };
         LaunchError::new(code, format!("the installed copy could not start: {error}"))
     })?;
+    if record.provider == installations::PROVIDER
+        && appimage::lacks_fuse2(&payload, &FUSE2_DIRS.map(Path::new))
+        && stopped_early(&mut child)
+    {
+        return Err(LaunchError::new(
+            "missing_runtime",
+            "This AppImage needs the FUSE 2 library, which is not installed. Install your system's package for it (libfuse2t64 or libfuse2 on Ubuntu and Debian, fuse-libs on Fedora, fuse2 on Arch), then open the app again.",
+        ));
+    }
     Ok(Launched { child, _lock: lock })
+}
+
+const FUSE2_DIRS: [&str; 6] = [
+    "/lib/x86_64-linux-gnu",
+    "/usr/lib/x86_64-linux-gnu",
+    "/lib64",
+    "/usr/lib64",
+    "/usr/lib",
+    "/usr/local/lib",
+];
+
+fn stopped_early(child: &mut Child) -> bool {
+    for _ in 0..20 {
+        match child.try_wait() {
+            Ok(Some(status)) => return !status.success(),
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(50)),
+            Err(_) => return false,
+        }
+    }
+    false
 }
 
 /// Reveal `apps/<installationKey>/` in the user's file manager.

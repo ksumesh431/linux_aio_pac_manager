@@ -1580,14 +1580,19 @@ fn launch_container_arguments(profile: &GuestProfile, spec: &LaunchSpec, host: &
     for path in &host.nvidia.binaries {
         push_volume(&mut args, path, &path.display().to_string(), "ro");
     }
-    if let (Some(display), Some(authority)) = (&host.display, &host.xauthority)
+    if let Some(display) = &host.display
         && Path::new("/tmp/.X11-unix").exists()
     {
         args.push("--ipc=host".to_owned());
         push_env(&mut args, "DISPLAY", display);
-        push_env(&mut args, "XAUTHORITY", "/tmp/.Xauthority");
         push_volume(&mut args, Path::new("/tmp/.X11-unix"), "/tmp/.X11-unix", "rw");
-        push_volume(&mut args, authority, "/tmp/.Xauthority", "ro");
+        if let Some(authority) = &host.xauthority {
+            push_env(&mut args, "XAUTHORITY", "/tmp/.Xauthority");
+            push_volume(&mut args, authority, "/tmp/.Xauthority", "ro");
+        }
+    } else {
+        // Podman's 64 MB default crashes Chromium-based apps.
+        args.push("--shm-size=1g".to_owned());
     }
     for (key, value) in labels_for(profile, &spec.operation_key, &spec.installation_key, "app") {
         args.push("--label".to_owned());
@@ -1883,6 +1888,7 @@ mod tests {
         assert!(joined.contains("--env LD_LIBRARY_PATH=/run/host/nvidia/lib"));
         assert!(joined.contains("--volume /usr/bin/nvidia-smi:/usr/bin/nvidia-smi:ro"));
         assert!(joined.contains("--security-opt label=disable"));
+        assert!(joined.contains("--shm-size=1g"));
         assert!(joined.contains("--label io.aiopac.role=app"));
         assert!(args.ends_with(&[
             profile().verified_test_image_digest.clone(),
@@ -1898,6 +1904,30 @@ mod tests {
                 "/home/kp/Documents/report.pdf".to_owned()
             ]
         );
+    }
+
+    #[test]
+    fn a_display_without_an_authority_file_still_reaches_the_guest() {
+        if !Path::new("/tmp/.X11-unix").exists() {
+            return;
+        }
+        let host = LaunchHost {
+            display: Some(":9".to_owned()),
+            ..LaunchHost::default()
+        };
+        let spec = LaunchSpec {
+            image_id: profile().verified_test_image_digest.clone(),
+            operation_key: "a".repeat(32),
+            installation_key: "b".repeat(32),
+            home: PathBuf::from("/tmp/private-home"),
+            executable: vec!["/usr/bin/desk-clock".to_owned()],
+            arguments: Vec::new(),
+        };
+        let joined = launch_container_arguments(profile(), &spec, &host, "name").join(" ");
+        assert!(joined.contains("--env DISPLAY=:9"));
+        assert!(joined.contains("--ipc=host"));
+        assert!(!joined.contains("XAUTHORITY"));
+        assert!(!joined.contains("--shm-size"));
     }
 
     #[test]

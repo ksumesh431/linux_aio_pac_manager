@@ -154,6 +154,22 @@ pub fn fuse_available(device: &Path) -> bool {
             })
 }
 
+/// Older AppImage runtimes load `libfuse.so.2` themselves and stop at once without it.
+#[must_use]
+pub fn lacks_fuse2(payload: &Path, library_dirs: &[&Path]) -> bool {
+    use std::io::Read as _;
+    const LIBRARY: &[u8] = b"libfuse.so.2";
+    if library_dirs
+        .iter()
+        .any(|directory| directory.join("libfuse.so.2").exists())
+    {
+        return false;
+    }
+    let mut runtime = Vec::new();
+    std::fs::File::open(payload).is_ok_and(|file| file.take(2 * 1024 * 1024).read_to_end(&mut runtime).is_ok())
+        && runtime.windows(LIBRARY.len()).any(|window| window == LIBRARY)
+}
+
 /// Check the mount options that contain `path` for `noexec` without touching the mount.
 #[must_use]
 pub fn exec_allowed(mountinfo: &str, path: &Path) -> bool {
