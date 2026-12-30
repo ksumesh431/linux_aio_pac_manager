@@ -1497,8 +1497,14 @@ fn copy_host_certificates(scratch: &Path) -> Result<(), AptError> {
                 "this computer has no list of trusted HTTPS certificates",
             )
         })?;
-    std::fs::copy(bundle, scratch.join("ca-certificates.crt"))
-        .map(|_| ())
+    place_certificates(Path::new(bundle), scratch)
+}
+
+/// Planning and installing both do this. The host file is read-only on some
+/// distributions, so its permissions must not be copied.
+fn place_certificates(bundle: &Path, scratch: &Path) -> Result<(), AptError> {
+    std::fs::read(bundle)
+        .and_then(|content| std::fs::write(scratch.join("ca-certificates.crt"), content))
         .map_err(|error| AptError::new("storage_failed", error.to_string()))
 }
 
@@ -1965,6 +1971,21 @@ pub async fn observe_image(image_id: &str, package: &str) -> Result<InstalledObs
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_read_only_certificate_list_can_be_placed_twice() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = tempfile::tempdir().unwrap();
+        let bundle = folder.path().join("host.crt");
+        std::fs::write(&bundle, "certificates").unwrap();
+        std::fs::set_permissions(&bundle, std::fs::Permissions::from_mode(0o444)).unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        for _ in 0..2 {
+            place_certificates(&bundle, scratch.path()).unwrap();
+        }
+        let placed = std::fs::read_to_string(scratch.path().join("ca-certificates.crt")).unwrap();
+        assert_eq!(placed, "certificates");
+    }
 
     #[test]
     fn version_epochs_and_architectures_are_typed() {
