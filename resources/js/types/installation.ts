@@ -35,6 +35,7 @@ export interface InstallationRow {
     canUpdateCheck: boolean;
     canRemoveMissing: boolean;
     removalMode: 'remove' | 'missing_entry' | 'forget' | null;
+    openUpdateKey: string | null;
     update: UpdateView;
 }
 

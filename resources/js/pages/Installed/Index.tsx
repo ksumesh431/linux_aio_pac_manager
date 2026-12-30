@@ -321,6 +321,19 @@ function Installed({ installations, updateFilter, updateCount }: Props) {
                                             <p className="mt-0.5 truncate text-xs text-[#706f6c] dark:text-[#a1a09a]">
                                                 {row.version} · {row.providerLocation} · {row.sourceLabel}
                                             </p>
+                                            {row.state === 'updating' && (
+                                                <p className="mt-1 text-xs text-[#1d4ed8] dark:text-[#93b4ff]">
+                                                    This app is being updated.{' '}
+                                                    {row.openUpdateKey && (
+                                                        <Link
+                                                            href={`/activity/${row.openUpdateKey}`}
+                                                            className="font-medium underline"
+                                                        >
+                                                            Open the update
+                                                        </Link>
+                                                    )}
+                                                </p>
+                                            )}
                                             {row.problemCode && (
                                                 <p className="mt-1 text-xs text-[#7a2e1f] dark:text-[#f0b9a9]">
                                                     Needs attention: {row.problemCode.replaceAll('_', ' ')}

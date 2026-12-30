@@ -546,6 +546,27 @@ export interface UpdateCheckPlan {
     warnings: string[];
 }
 
+export interface UpdatePlan {
+    installationKey: string;
+    displayName: string;
+    provider: string;
+    profile: string;
+    sourceLabel: string;
+    currentVersion: string;
+    candidateVersion: string;
+    currentPin: string;
+    candidatePin: string;
+    retainedDataLabel: string;
+    details: {
+        permissionChanges: string[];
+        dependencyChanges: string[];
+        downloadBytes: number | null;
+        diskBytes: number | null;
+    };
+    effects: string[];
+    warnings: string[];
+}
+
 export interface UpdateCheckResult {
     installationKey: string;
     revision: number;
@@ -585,6 +606,7 @@ export interface OperationReview {
     directory: DirectorySyncPlan | null;
     selection: SelectionEvidence | null;
     updateCheck: UpdateCheckPlan | null;
+    update: UpdatePlan | null;
 }
 
 export interface InstallationAction {
@@ -622,6 +644,7 @@ export interface OperationDetail extends OperationRow {
     directory: DirectorySyncPlan | null;
     selection: SelectionEvidence | null;
     updateCheck: UpdateCheckPlan | null;
+    update: UpdatePlan | null;
     updateResults: UpdateCheckResult[];
     installation: InstallationAction | null;
     events: OperationEventRow[];

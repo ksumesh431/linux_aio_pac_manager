@@ -3,7 +3,7 @@ import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 
 import ManagerLayout from '../../layouts/ManagerLayout';
 import { requestKey } from '../../lib/request';
-import type { OperationDetail } from '../../types/operation';
+import type { OperationDetail, UpdatePlan } from '../../types/operation';
 
 interface Props {
     operation: OperationDetail;
@@ -24,7 +24,9 @@ function statusText(operation: OperationDetail, state: string, phase: string | n
                   ? 'Preparing check…'
                   : kind === 'update_check'
                     ? 'Preparing update check…'
-                    : 'Preparing package…';
+                    : kind === 'update'
+                      ? 'Preparing update…'
+                      : 'Preparing package…';
         case 'awaiting_review':
             return 'Ready to review';
         case 'awaiting_choice':
@@ -45,6 +47,9 @@ function statusText(operation: OperationDetail, state: string, phase: string | n
             if (kind === 'update_check') {
                 return 'Checking for updates…';
             }
+            if (kind === 'update') {
+                return 'Updating…';
+            }
             if (
                 operation.deb?.mode === 'native' ||
                 operation.dnf?.mode === 'native' ||
@@ -56,7 +61,11 @@ function statusText(operation: OperationDetail, state: string, phase: string | n
             }
             return 'Installing…';
         case 'verifying':
-            return kind === 'remove' ? 'Verifying removal…' : 'Verifying installation…';
+            return kind === 'remove'
+                ? 'Verifying removal…'
+                : kind === 'update'
+                  ? 'Verifying update…'
+                  : 'Verifying installation…';
         case 'publishing':
             return kind === 'remove' ? 'Finishing removal…' : 'Finishing…';
         case 'needs_repair':
@@ -72,7 +81,9 @@ function statusText(operation: OperationDetail, state: string, phase: string | n
                     ? 'Check complete'
                     : kind === 'update_check'
                       ? 'Update check complete'
-                      : stateLabel(state);
+                      : kind === 'update'
+                        ? 'Updated'
+                        : stateLabel(state);
         case 'failed':
             return 'Failed';
         case 'cancelled':
@@ -92,6 +103,46 @@ const activeStates = [
     'queued_reconcile',
     'reconciling',
 ];
+
+function size(bytes: number | null) {
+    return bytes === null ? 'Not known' : `${(bytes / 1_000_000).toFixed(1)} MB`;
+}
+
+function UpdateDetails({ update }: { update: UpdatePlan }) {
+    const label = 'text-[#706f6c] dark:text-[#a1a09a]';
+    const changes = (items: string[]) => (items.length === 0 ? 'None' : items.join(', '));
+    return (
+        <section className="mb-6 rounded-xl border border-[#e3e3e0] bg-white p-5 dark:border-[#2a2a27] dark:bg-[#161615]">
+            <h2 className="text-base font-medium">Update details</h2>
+            <dl className="mt-3 grid grid-cols-[9rem_1fr] gap-y-1 text-sm">
+                <dt className={label}>App</dt>
+                <dd>{update.displayName}</dd>
+                <dt className={label}>Installed copy</dt>
+                <dd>
+                    {update.provider} · {update.profile} · {update.installationKey.slice(0, 8)}
+                </dd>
+                <dt className={label}>Version</dt>
+                <dd>
+                    {update.currentVersion} → {update.candidateVersion}
+                </dd>
+                <dt className={label}>Source</dt>
+                <dd>{update.sourceLabel}</dd>
+                <dt className={label}>Permissions</dt>
+                <dd>{changes(update.details.permissionChanges)}</dd>
+                <dt className={label}>Other packages</dt>
+                <dd>{changes(update.details.dependencyChanges)}</dd>
+                <dt className={label}>Download</dt>
+                <dd>{size(update.details.downloadBytes)}</dd>
+                <dt className={label}>Free space needed</dt>
+                <dd>{size(update.details.diskBytes)}</dd>
+                <dt className={label}>Your data</dt>
+                <dd>{update.retainedDataLabel}</dd>
+                <dt className={label}>New file</dt>
+                <dd className="break-all font-mono text-xs">{update.candidatePin}</dd>
+            </dl>
+        </section>
+    );
+}
 
 function ActivityShow({ operation }: Props) {
     const { review } = operation;
@@ -202,15 +253,17 @@ function ActivityShow({ operation }: Props) {
                   : 'Run check'
               : review?.kind === 'update_check'
                 ? 'Check for updates'
-                : review?.kind === 'source_change'
-                  ? 'Apply source change'
-                  : review?.kind === 'directory_sync'
-                    ? 'Refresh directory'
-                    : missingEntry
-                      ? 'Remove missing entry'
-                      : removal
-                        ? 'Remove'
-                        : 'Confirm';
+                : review?.kind === 'update'
+                  ? 'Update'
+                  : review?.kind === 'source_change'
+                    ? 'Apply source change'
+                    : review?.kind === 'directory_sync'
+                      ? 'Refresh directory'
+                      : missingEntry
+                        ? 'Remove missing entry'
+                        : removal
+                          ? 'Remove'
+                          : 'Confirm';
     const reviewEffects =
         review?.install?.effects ??
         review?.tar?.effects ??
@@ -228,6 +281,7 @@ function ActivityShow({ operation }: Props) {
         review?.catalog?.effects ??
         review?.directory?.effects ??
         review?.updateCheck?.effects ??
+        review?.update?.effects ??
         [];
     const reviewWarnings =
         review?.install?.warnings ??
@@ -246,6 +300,7 @@ function ActivityShow({ operation }: Props) {
         review?.catalog?.warnings ??
         review?.directory?.warnings ??
         review?.updateCheck?.warnings ??
+        review?.update?.warnings ??
         [];
 
     useEffect(() => {
@@ -591,6 +646,8 @@ function ActivityShow({ operation }: Props) {
                         </ul>
                     </section>
                 )}
+
+                {operation.review?.update && <UpdateDetails update={operation.review.update} />}
 
                 {operation.review?.directory && (
                     <section className="mb-6 rounded-xl border border-[#e3e3e0] bg-white p-5 dark:border-[#2a2a27] dark:bg-[#161615]">
