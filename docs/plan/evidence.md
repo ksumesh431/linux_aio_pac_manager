@@ -2075,6 +2075,30 @@ The last row includes the test script's own clicks and waits. Guest installs wer
 
 **Not tested:** the administrator password dialog, Orca, a system-wide install or native `.deb` on the development machine, Ubuntu 26.04 with this candidate, H.264 in Fedora guests, long repeat runs.
 
+### S27-16 · `v0.1.1` published and verified; S27.b done
+
+**Date:** 2026-12-30 · **Tag:** `v0.1.1` on `6c46001` · **Owner approval:** "push main and tag v0.1.1 when everything passes". Required reviewers were off (D50).
+
+Hosted CI passed on `6c46001` (run `52783259699`). The release run `52784201253` passed all four jobs and published 15 files.
+
+| Check of the downloaded files | Result |
+|---|---|
+| `SHA256SUMS.asc` with the published key alone, and with the repository's key | good signature, `EF85C147DAE8E2DC0E176BE838BC4D7ED5716891` |
+| `sha256sum -c SHA256SUMS` | six files OK |
+| Detached signatures of all seven signed files | valid, same key |
+| Revision inside the `.deb` | `6c46001` |
+
+| File | SHA-256 |
+|---|---|
+| `aio-pac-manager_0.1.1-1_amd64.deb` | `5fc55ba9f415b50d8ed9d4cc6deed7681f16023e01840f52fe560da3be2dab69` |
+| `aio-pac-manager-0.1.1-1.fc43.x86_64.rpm` | `78a70cf63328f1388cad2d2d67b82a774642f2d6db3b2284119742fac1381a32` |
+| `aio-pac-manager-0.1.1-1-x86_64.pkg.tar.zst` | `3f4729027fa81fce2fbc3e5ab7bbea937f2a9f1330978c663d7dcdf2a04007ae` |
+| `RELEASE-NOTES.md` | `6a9384c3a044045107a2743da32f3f9338695f5636441b6e67c380f15f4d3482` |
+| `SBOM.cdx.json` | `d085eaa118bea2f020443a428813741f76c56f719b74dba6e85e0a6d95f7cbdd` |
+| `provenance.json` | `57e2cd8700c4e6470b19be8c60e6fb01fd357146bf7f03ac7c87bd3b8a67e1d1` |
+
+The published key file lacks the repository copy's final line break, as in `v0.1.0`; the key is the same. The published packages were not installed; the VM checks used local packages of the same code (`81db276`).
+
 ### Handoff archive · 2026-12-27
 
 **Historical. Not current.** This is the full text of `AGENT_CONTEXT.md` before it was shortened. Only its headings and link paths were adapted to this file. For the current state read [AGENT_CONTEXT.md](../../AGENT_CONTEXT.md).

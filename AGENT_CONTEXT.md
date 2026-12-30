@@ -1,13 +1,12 @@
 # AIO PAC Manager — current handoff
 
-**Updated:** 2026-12-30 · **Active card:** [S27.b](docs/plan/work/06-updates.md#s27b), gate passed, publishing `v0.1.1` · **Released:** `v0.1.0` (tag on `424930eb`) · **Limit:** 12 KB; move finished detail to the [ledger](docs/plan/evidence.md).
+**Updated:** 2026-12-30 · **Active card:** [S27.c](docs/plan/work/06-updates.md#s27c) · **Released:** `v0.1.1` (tag on `6c46001`), `v0.1.0` · **Limit:** 12 KB; move finished detail to the [ledger](docs/plan/evidence.md).
 
 Everything this page held before 2026-12-27 is in the [handoff archive](docs/plan/evidence.md#handoff-archive--2026-12-27).
 
 ## Next exact action
 
-1. **S27.b, `v0.1.1`** ([guide](docs/plan/guides/S27.b.md)). The gate passed on `81db276` ([S27-15](docs/plan/evidence.md#s27-15--guest-installs-match-a-terminal-final-v011-candidate)); the owner approved the push and the tag. Push `main`, wait for green hosted CI, tag (step 6), verify the published files (step 7), record their hashes.
-2. **S27.c** ([guide](docs/plan/guides/S27.c.md)), then stop and write the S28.a guide in a stronger session.
+1. **S27.c** ([guide](docs/plan/guides/S27.c.md)), then stop and write the S28.a guide in a stronger session.
 
 ## Starting a new chat
 
@@ -35,7 +34,7 @@ Nothing needs to be explained again. Read this page, then the [guide](docs/plan/
 | S27 | Done. Read-only update check for portable apps from a signed index, verified on M1–M4 ([S27-06](docs/plan/evidence.md#s27-06--focus-defect-fixed-s27-done)). |
 | S27.a | Done. Host packages and Flatpaks changed outside the manager always have a next step ([S27-08](docs/plan/evidence.md#s27-08--both-defects-fixed-s27a-done)). |
 | S27.d | Done. AppImage, archive and guest apps always have a next step, and a changed portable app opens again after the user accepts ([S27-10](docs/plan/evidence.md#s27-10--changed-portable-apps-open-again-s27d-done)). |
-| S27.b | In progress. The gate passed on `81db276`; not yet published. |
+| S27.b | Done. `v0.1.1` published and verified ([S27-16](docs/plan/evidence.md#s27-16--v011-published-and-verified-s27b-done)). |
 | S27.c | Next. Guide ready. |
 | Order after that | S28.a → S29 → S28.b → S29.a → S29.b (`v0.2.0`) → S35 → S34 → S34.a → S30–S30.c → S31 → S32 → S33 → S34.b → S36 |
 | Deferred | S30.d–S30.f until after S36; Snap S24–S26 (Q11 open); S18 Popular last, with the owner as publisher. |
