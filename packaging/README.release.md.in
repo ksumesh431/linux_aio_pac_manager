@@ -119,8 +119,11 @@ schema backups. An incompatible newer database is refused rather than rewritten.
   without the manager. Deleting `~/.cache/fontconfig` lets the app open.
 - Some AppImages, such as Obsidian 1.15.1, need the FUSE 2 library (`libfuse2t64` on Ubuntu
   24.04). Without it the manager says so and does not open the app.
-- Discord's `.rpm` does not list a library it needs (`libX11-xcb`), so it installs as a guest app
-  on Ubuntu but does not open. Use Discord's `.deb` there.
+- Guest apps get only the libraries their package lists. Discord's `.rpm` leaves out
+  `libX11-xcb` and its Arch package leaves out `alsa-lib`, so as guest apps both install but do
+  not open. Use the package made for your system, or Discord's `.deb`.
+- On Ubuntu 24.04, Discord's `.tar.gz` shows its setup window but then stops, because Ubuntu blocks
+  the sandbox of apps that bring no AppArmor profile. Discord's `.deb` brings one.
 - AUR recipes cannot be built from this release: they need a builder image that is not published.
 - Slackware guest packages do not automatically resolve missing dependencies (the pkgtools
   format has no solver); other package families resolve from pinned official repositories.

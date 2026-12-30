@@ -30,6 +30,7 @@
       <description>
         <p>Apps that were updated or removed by another tool can be opened, checked and removed again.</p>
         <p>Local packages install on Fedora 43, and guest apps from other distributions install on Fedora and from Arch packages.</p>
+        <p>Guest apps from .deb files can download what they need, and the Applications page opens quickly with Flathub.</p>
       </description>
     </release>
     <release version="0.1.0" date="2026-12-15">
