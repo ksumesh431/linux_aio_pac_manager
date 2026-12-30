@@ -1476,9 +1476,30 @@ fn apt_options() -> Vec<String> {
         "Acquire::AllowInsecureRepositories=false",
         "-o",
         "APT::Get::AllowUnauthenticated=false",
+        "-o",
+        "Acquire::https::CaInfo=/home/ubuntu/aio/ca-certificates.crt",
     ]
     .map(str::to_owned)
     .to_vec()
+}
+
+const HOST_CERTIFICATES: [&str; 2] = ["/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt"];
+
+/// The pinned base images contain no certificate authorities, so HTTPS sources
+/// are checked against the host's list.
+fn copy_host_certificates(scratch: &Path) -> Result<(), AptError> {
+    let bundle = HOST_CERTIFICATES
+        .iter()
+        .find(|path| Path::new(path).is_file())
+        .ok_or_else(|| {
+            AptError::new(
+                "certificates_missing",
+                "this computer has no list of trusted HTTPS certificates",
+            )
+        })?;
+    std::fs::copy(bundle, scratch.join("ca-certificates.crt"))
+        .map(|_| ())
+        .map_err(|error| AptError::new("storage_failed", error.to_string()))
 }
 
 /// Write the scoped deb822 source, its key and private APT state for one guest.
@@ -1495,6 +1516,7 @@ pub fn prepare_scratch(scratch: &Path, deb822: &str, public_key: &str, key_id: &
         std::fs::create_dir_all(scratch.join(path))
             .map_err(|error| AptError::new("storage_failed", error.to_string()))?;
     }
+    copy_host_certificates(scratch)?;
     std::fs::write(scratch.join("keyrings").join(format!("{key_id}.asc")), public_key)
         .map_err(|error| AptError::new("storage_failed", error.to_string()))?;
     std::fs::write(scratch.join("sources/aio.sources"), deb822)
@@ -1518,7 +1540,8 @@ async fn update_and_simulate(container: &str, request: &str, update: bool) -> Re
                 "/usr/bin/apt-get",
                 &apt_options()
                     .into_iter()
-                    .chain(["-q".to_owned(), "update".to_owned()])
+                    // Without this APT reports success after a failed download.
+                    .chain(["-o", "APT::Update::Error-Mode=any", "-q", "update"].map(str::to_owned))
                     .collect::<Vec<_>>(),
             ),
             Duration::from_secs(240),

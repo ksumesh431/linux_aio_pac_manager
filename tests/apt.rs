@@ -462,3 +462,11 @@ async fn a_debian_package_preview_is_ready_for_the_explicit_target(_app: laravel
     assert_eq!(batch.items[0].reason_code, Some("incompatible_arch"));
     Ok(())
 }
+
+#[test]
+fn guest_sources_carry_the_host_certificates() {
+    let scratch = tempfile::tempdir().unwrap();
+    apt::prepare_scratch(scratch.path(), "Types: deb\n", "key", "ubuntu-archive").unwrap();
+    let bundle = std::fs::read_to_string(scratch.path().join("ca-certificates.crt")).unwrap();
+    assert!(bundle.contains("BEGIN CERTIFICATE"));
+}
