@@ -13,7 +13,7 @@ A **card** says what must be true. A **guide** says exactly how to get there: wh
 | S27.d | [S27.d.md](S27.d.md) | Done, see [S27-10](../evidence.md#s27-10--changed-portable-apps-open-again-s27d-done). |
 | S27.b | [S27.b.md](S27.b.md) | Done. `v0.1.1` published. |
 | S27.c | [S27.c.md](S27.c.md) | Done. |
-| S28.a | [S28.a.md](S28.a.md) | **Ready.** Built and replayed on a clean copy. |
+| S28.a | [S28.a.md](S28.a.md) | Done, see [S28-02](../evidence.md#s28-02--s28a-done). |
 | S29 and later | none | **Guide needed**, one card ahead. Facts for S29 are at the end of the S28.a guide. |
 
 Later guides are not written early on purpose: each card moves and changes the code the next guide must quote.

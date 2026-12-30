@@ -2144,6 +2144,33 @@ The change was built in a separate copy, cut into three patches and replayed on 
 
 **Next:** S28.a, following the guide, when the owner says so.
 
+### S28-02 · S28.a done
+
+**Date:** 2026-12-30 · **Commits:** `f3fdd60`, `4cec384`, `de8110a` · **Card:** S28.a · **Guide:** followed as written; every step matched on the first run.
+
+| Check | Result |
+|---|---|
+| Start, step 1, step 2 | 279, 280 and 293 passed; 0 failed, 72 ignored each |
+| Full check on `de8110a`: fmt, clippy with and without `flatpak`, types, frontend check, build, all tests | clean; 293 passed, 0 failed, 72 ignored |
+| E28.a, X02, X03 (`tests/update_operation.rs`) | 13 passed, with the test provider only |
+| X06 (`upgrade`, `recovery`, `library`) | 20 passed; no migration in this card |
+| Signed Flatpak tests | 15 passed, 1 failed: `GTK fixture runtime is required`, the known missing test app |
+| Update review by keyboard (`tests/e2e/update_review.py`, keys through WebDriver) | 15 of 15 on GNOME Wayland, GNOME Xorg and Plasma Xorg (Ubuntu 24.04 VMs) and on PikaOS Plasma Wayland |
+| Update buttons on the Installed page | none |
+| Launch p95 cold, two runs of 20 | before 1.270 and 1.245 s, after 1.227 and 1.230 s |
+| Launch p95 warm, two runs of 20 | before 1.208 and 1.278 s, after 1.224 and 1.209 s |
+| Stripped release binary | before 56,460,144 bytes, after 56,796,144 bytes |
+| Idle, one start each, 60 s settle and 5 min | before 260.3 MiB and 0.03% CPU, after 276.6 MiB and 0.03% CPU |
+| Memory over six fresh starts each, about 25 s settle, several windows at once | median before 201.6 MiB, after 200.6 MiB |
+
+**About memory:** both builds sometimes start with about 14 MiB more private memory (before 2 of 6 starts, after 1 of 6). The single long run caught the new build in that state, so its 16 MiB difference is not caused by this card. Why some starts use more is not known. The 220 MiB idle target was already missed before this card (D14/D15). The six-start figures are lower because several windows share memory; use them only to compare the two builds.
+
+**Not counted:** the first M1 and M3 runs, because their login screen had not started; and a first idle run whose windows were closed by hand.
+
+**Not tested:** Orca, a real app format (none is enabled), Fedora and Arch with this build.
+
+**Next:** S29 has no guide. Write it first; facts are at the end of the [S28.a guide](guides/S28.a.md#finish).
+
 ### Handoff archive · 2026-12-27
 
 **Historical. Not current.** This is the full text of `AGENT_CONTEXT.md` before it was shortened. Only its headings and link paths were adapted to this file. For the current state read [AGENT_CONTEXT.md](../../AGENT_CONTEXT.md).

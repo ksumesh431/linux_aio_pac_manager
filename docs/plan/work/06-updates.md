@@ -78,7 +78,7 @@ Start S27 only at the recorded [Phase 2 entry gate](../README.md#phase-2). Follo
 
 ## S28.a
 
-**Guide:** [S28.a.md](../guides/S28.a.md), ready.
+**Done** ([S28-02](../evidence.md#s28-02--s28a-done)). Guide: [S28.a.md](../guides/S28.a.md).
 
 **Shared update operation · R28/R29 · after S27.c.** End result: one journaled `update` operation can plan, review, apply, observe and recover. No provider is enabled yet, so users see no Update action.
 

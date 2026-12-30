@@ -1,13 +1,13 @@
 # AIO PAC Manager — current handoff
 
-**Updated:** 2026-12-30 · **Active card:** [S28.a](docs/plan/work/06-updates.md#s28a), guide ready, code not started · **Released:** `v0.1.1` (tag on `6c46001`), `v0.1.0` · **Limit:** 12 KB; move finished detail to the [ledger](docs/plan/evidence.md).
+**Updated:** 2026-12-30 · **Active card:** [S29](docs/plan/work/06-updates.md#s29), guide not written · **Released:** `v0.1.1` (tag on `6c46001`), `v0.1.0` · **Limit:** 12 KB; move finished detail to the [ledger](docs/plan/evidence.md).
 
 Everything this page held before 2026-12-27 is in the [handoff archive](docs/plan/evidence.md#handoff-archive--2026-12-27).
 
 ## Next exact action
 
-1. **Do S28.a** by following [its guide](docs/plan/guides/S28.a.md): three patches, then the gate. Nothing from it is in `src/` yet. Start when the owner says so.
-2. Then stop: S29 needs its own guide, written in a stronger session.
+1. **Write the S29 guide** in a stronger session, from the facts at the end of the [S28.a guide](docs/plan/guides/S28.a.md#finish). Do not start S29 without it.
+2. `main` is ahead of GitHub. Push only when the owner asks.
 
 ## Starting a new chat
 
@@ -16,7 +16,7 @@ Nothing needs to be explained again. Read this page, then the [guide](docs/plan/
 - **What the owner wants.** Most coding will be done by a cheaper, low-effort model, so documents must be detailed, tested and step by step (D47). A stronger session writes the next guide just before it is needed. Explain things to the owner in plain language and be clear about what was not tested.
 - **What happened on 2026-12-27.** The whole plan was reviewed; the owner approved the new order, six working rules and the guides. The fixes for S27.a and S27.d and the S27.c split were built and tested in a separate Linux copy, then stored as patches and a script in `docs/plan/guides/`. S27, S27.a and S27.d were then closed.
 - **Waiting for the owner.** Q16, before S33. Required reviewers stay off until the project is almost complete (D50): a tag signs and publishes at once. Remind the owner before S36.
-- **History.** Decisions D41–D53 are in the [decision record](docs/plan/02-architecture.md#decision-record); findings and test results are in S27-02 to [S27-17](docs/plan/evidence.md#s27-17--installationsrs-split-by-app-format).
+- **History.** Decisions D41–D53 are in the [decision record](docs/plan/02-architecture.md#decision-record); findings and test results are in S27-02 to [S28-02](docs/plan/evidence.md#s28-02--s28a-done).
 
 ## Read in this order
 
@@ -37,10 +37,11 @@ Nothing needs to be explained again. Read this page, then the [guide](docs/plan/
 | S27.d | Done. AppImage, archive and guest apps always have a next step, and a changed portable app opens again after the user accepts ([S27-10](docs/plan/evidence.md#s27-10--changed-portable-apps-open-again-s27d-done)). |
 | S27.b | Done. `v0.1.1` published and verified ([S27-16](docs/plan/evidence.md#s27-16--v011-published-and-verified-s27b-done)). |
 | S27.c | Done. `installations.rs` split into 15 files, no behavior change ([S27-17](docs/plan/evidence.md#s27-17--installationsrs-split-by-app-format)). |
-| Order after that | S28.a → S29 → S28.b → S29.a → S29.b (`v0.2.0`) → S35 → S34 → S34.a → S30–S30.c → S31 → S32 → S33 → S34.b → S36 |
+| S28.a | Done. Shared update operation, no format enabled ([S28-02](docs/plan/evidence.md#s28-02--s28a-done)). |
+| Order after that | S29 → S28.b → S29.a → S29.b (`v0.2.0`) → S35 → S34 → S34.a → S30–S30.c → S31 → S32 → S33 → S34.b → S36 |
 | Deferred | S30.d–S30.f until after S36; Snap S24–S26 (Q11 open); S18 Popular last, with the owner as publisher. |
 
-**Last checks:** `81db276`: 279 tests passed, 0 failed, 72 ignored; real apps on Ubuntu 24.04, Fedora 43 and Arch pass; installs take about as long as in a terminal.
+**Last checks:** `de8110a`: 293 tests passed, 0 failed, 72 ignored; update review works by keyboard on all four desktops; launch time and memory unchanged. Real apps were last tested on `81db276`.
 
 ## Known defects
 
@@ -50,7 +51,7 @@ Nothing needs to be explained again. Read this page, then the [guide](docs/plan/
 - **Published `v0.1.0` only:** apps changed outside the manager get stuck. Fixed on `main` by S27.a and S27.d.
 - **`tests/installations.rs` fails in about 2% of parallel runs** with `in_use`; removing a damaged guest record leaves its image on disk ([S27-09](docs/plan/evidence.md#s27-09--s27d-steps-1-and-2-done-q17-open)).
 - **Update checks reach few real apps.** Flatpak, host, guest and downloaded portable apps all report that no check is available until their cards land.
-- **Pressing Cancel while an install or removal is running leaves it at "applying" until the app restarts.** In `v0.1.1` and on `main`; step 1 of the S28.a guide fixes it ([S28-01](docs/plan/evidence.md#s28-01--s28a-guide-written-and-replayed)).
+- **`v0.1.1` only:** pressing Cancel while an install or removal is running leaves it at "applying" until the app restarts. Fixed on `main` by S28.a.
 - Slackware guest packages do not resolve missing dependencies.
 - **AUR recipes cannot be built on users' computers:** the builder image is not published.
 
@@ -71,7 +72,7 @@ Nothing needs to be explained again. Read this page, then the [guide](docs/plan/
 - Non-interactive shells need `export PATH="$HOME/.cargo/bin:$HOME/.laravel/bin:$HOME/.local/opt/node/bin:$PATH"`.
 - Flatpak builds and clippy use `PKG_CONFIG_PATH` and `LIBRARY_PATH`, both `~/.cache/aio-s23/flatpak-libs`.
 - Native tests: run `tests/e2e/setup-lab.sh`, load `~/.cache/aio-lab/env.sh`, and set `AIO_DESKTOP_BIN=$PWD/target/debug/desktop`. Run one native script at a time per session; they share port 4445.
-- Desktop VMs: `~/.cache/aio-lab/vm-s27` has overlays M1, M3 and M4 with the project built. `start.sh NAME PORT` boots one (`-vga none` is required for Xorg); `PORT=… ssh.sh "bash ~/run.sh M1 smoke|updates|kb"` runs a check. They depend on `~/.cache/aio-s10`; do not delete or boot its base disk. The VMs hold the `65b6795` frontend and the `0a532cf` Rust code. Background: [VM README](tests/e2e/vm/README.md).
+- Desktop VMs: `~/.cache/aio-lab/vm-s27` has overlays M1, M3 and M4 with the project built. `start.sh NAME PORT` boots one (`-vga none` is required for Xorg); `PORT=… ssh.sh "bash ~/run.sh M1 smoke|updates|kb"` runs a check. They depend on `~/.cache/aio-s10`; do not delete or boot its base disk. On M1 and M3 the login screen does not start by itself: run `sudo systemctl start gdm3` first. `~/.cache/aio-lab/s28a-vm.sh NAME PORT BUNDLE` does all of this on a throwaway disk on the 1 TB drive. The VMs hold the `65b6795` frontend and the `0a532cf` Rust code. Background: [VM README](tests/e2e/vm/README.md).
 - Real-system tests: `~/.cache/aio-lab/vm-s27a` (Ubuntu, Fedora and Arch; see S27-07) and `~/.cache/aio-lab/flathub`. Upgrade test: `~/.cache/aio-lab/upgrade/upgrade.py`; real apps on three VMs: `~/.cache/aio-lab/vm-queue.sh` and `round.sh`. Page and memory tests with Flathub: `~/.cache/aio-lab/flathub_page.py` and `flathub_mem.py`. Build the release binary with `--features flatpak` last: `cargo test --release` overwrites it without Flatpak.
 - The server logs `GET 499` for assets that load correctly. Do not fix that from the log alone.
 - Use a new disposable data folder for every native test. Never run host package changes on the development machine.
