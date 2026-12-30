@@ -1478,10 +1478,16 @@ fn apt_options() -> Vec<String> {
         "APT::Get::AllowUnauthenticated=false",
         "-o",
         "Acquire::https::CaInfo=/home/ubuntu/aio/ca-certificates.crt",
+        "-o",
+        "Dir::Etc::preferences=/home/ubuntu/aio/preferences",
     ]
     .map(str::to_owned)
     .to_vec()
 }
+
+/// Ubuntu 24.04 lets this incomplete stand-in satisfy `libasound2`, and APT picks
+/// it over the real library. Apps then stop with missing ALSA symbols.
+const PREFERENCES: &str = "Package: liboss4-salsa-asound2\nPin: version *\nPin-Priority: -1\n";
 
 const HOST_CERTIFICATES: [&str; 2] = ["/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt"];
 
@@ -1526,6 +1532,8 @@ pub fn prepare_scratch(scratch: &Path, deb822: &str, public_key: &str, key_id: &
     std::fs::write(scratch.join("keyrings").join(format!("{key_id}.asc")), public_key)
         .map_err(|error| AptError::new("storage_failed", error.to_string()))?;
     std::fs::write(scratch.join("sources/aio.sources"), deb822)
+        .map_err(|error| AptError::new("storage_failed", error.to_string()))?;
+    std::fs::write(scratch.join("preferences"), PREFERENCES)
         .map_err(|error| AptError::new("storage_failed", error.to_string()))?;
     std::fs::write(scratch.join("empty.list"), b"")
         .map_err(|error| AptError::new("storage_failed", error.to_string()))?;
@@ -1689,6 +1697,8 @@ pub fn prepare_offline_scratch(scratch: &Path) -> Result<(), AptError> {
         std::fs::create_dir_all(scratch.join(path))
             .map_err(|error| AptError::new("storage_failed", error.to_string()))?;
     }
+    std::fs::write(scratch.join("preferences"), PREFERENCES)
+        .map_err(|error| AptError::new("storage_failed", error.to_string()))?;
     std::fs::write(scratch.join("empty.list"), b"")
         .map_err(|error| AptError::new("storage_failed", error.to_string()))?;
     std::fs::write(scratch.join("sources/empty.sources"), b"")

@@ -470,3 +470,12 @@ fn guest_sources_carry_the_host_certificates() {
     let bundle = std::fs::read_to_string(scratch.path().join("ca-certificates.crt")).unwrap();
     assert!(bundle.contains("BEGIN CERTIFICATE"));
 }
+
+#[test]
+fn guest_sources_never_choose_the_incomplete_sound_library() {
+    let scratch = tempfile::tempdir().unwrap();
+    apt::prepare_scratch(scratch.path(), "Types: deb\n", "key", "ubuntu-archive").unwrap();
+    let preferences = std::fs::read_to_string(scratch.path().join("preferences")).unwrap();
+    assert!(preferences.contains("Package: liboss4-salsa-asound2"));
+    assert!(preferences.contains("Pin-Priority: -1"));
+}
