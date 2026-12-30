@@ -123,6 +123,8 @@ schema backups. An incompatible newer database is refused rather than rewritten.
   other systems but does not open. Use the package made for your system, or Discord's `.deb`.
 - On Ubuntu 24.04, Discord's `.tar.gz` shows its setup window but then stops, because Ubuntu blocks
   the sandbox of apps that bring no AppArmor profile. Discord's `.deb` brings one.
+- Guest apps from `.rpm` files get Fedora's stand-in for the `openh264` video codec, because the
+  separate Cisco repository is not used. H.264 video may not work in apps that rely on it.
 - AUR recipes cannot be built from this release: they need a builder image that is not published.
 - Slackware guest packages do not automatically resolve missing dependencies (the pkgtools
   format has no solver); other package families resolve from pinned official repositories.

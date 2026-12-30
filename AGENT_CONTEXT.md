@@ -1,12 +1,12 @@
 # AIO PAC Manager — current handoff
 
-**Updated:** 2026-12-30 · **Active card:** [S27.b](docs/plan/work/06-updates.md#s27b), step 5 to repeat on a new candidate · **Released:** `v0.1.0` (tag on `424930eb`) · **Limit:** 12 KB; move finished detail to the [ledger](docs/plan/evidence.md).
+**Updated:** 2026-12-30 · **Active card:** [S27.b](docs/plan/work/06-updates.md#s27b), gate passed, publishing `v0.1.1` · **Released:** `v0.1.0` (tag on `424930eb`) · **Limit:** 12 KB; move finished detail to the [ledger](docs/plan/evidence.md).
 
 Everything this page held before 2026-12-27 is in the [handoff archive](docs/plan/evidence.md#handoff-archive--2026-12-27).
 
 ## Next exact action
 
-1. **S27.b, `v0.1.1`** ([guide](docs/plan/guides/S27.b.md)). The gate passed on `4f17d91` ([S27-13](docs/plan/evidence.md#s27-13--v011-candidate-passes-the-gate)), then the code changed: the Applications page is now fast with Flathub ([S27-14](docs/plan/evidence.md#s27-14--applications-page-fast-with-flathub)). Rebuild the candidate packages and rerun the clean install, upgrade and Flathub rows. **Then the owner must** enable **Required reviewers** on the GitHub `release` environment and write "go". Then set the real release date in the metainfo file, tag (step 6) and verify the published files (step 7). **Do not tag before that.**
+1. **S27.b, `v0.1.1`** ([guide](docs/plan/guides/S27.b.md)). The gate passed on `81db276` ([S27-15](docs/plan/evidence.md#s27-15--guest-installs-match-a-terminal-final-v011-candidate)); the owner approved the push and the tag. Push `main`, wait for green hosted CI, tag (step 6), verify the published files (step 7), record their hashes.
 2. **S27.c** ([guide](docs/plan/guides/S27.c.md)), then stop and write the S28.a guide in a stronger session.
 
 ## Starting a new chat
@@ -14,9 +14,9 @@ Everything this page held before 2026-12-27 is in the [handoff archive](docs/pla
 Nothing needs to be explained again. Read this page, then the [guide](docs/plan/guides/README.md) of the first unfinished card above, and continue there.
 
 - **What the owner wants.** Most coding will be done by a cheaper, low-effort model, so documents must be detailed, tested and step by step (D47). A stronger session writes the next guide just before it is needed. Explain things to the owner in plain language and be clear about what was not tested.
-- **What happened on 2026-12-27.** The whole plan was reviewed; the owner approved the new order, six working rules and the guides. The fixes for S27.a and S27.d and the S27.c split were built and tested in a separate Linux copy, then stored as patches and a script in `docs/plan/guides/`. S27, S27.a and S27.d were then closed. `main` is pushed up to `10466d2`; later commits are local.
-- **Waiting for the owner.** Required reviewers on the GitHub `release` environment, before the `v0.1.1` tag. Q16, before S33.
-- **History.** Decisions D41–D49 are in the [decision record](docs/plan/02-architecture.md#decision-record); findings and test results are in S27-02 to [S27-14](docs/plan/evidence.md#s27-14--applications-page-fast-with-flathub).
+- **What happened on 2026-12-27.** The whole plan was reviewed; the owner approved the new order, six working rules and the guides. The fixes for S27.a and S27.d and the S27.c split were built and tested in a separate Linux copy, then stored as patches and a script in `docs/plan/guides/`. S27, S27.a and S27.d were then closed.
+- **Waiting for the owner.** Q16, before S33. Required reviewers stay off until the project is almost complete (D50): a tag signs and publishes at once. Remind the owner before S36.
+- **History.** Decisions D41–D49 are in the [decision record](docs/plan/02-architecture.md#decision-record); findings and test results are in S27-02 to [S27-15](docs/plan/evidence.md#s27-15--guest-installs-match-a-terminal-final-v011-candidate).
 
 ## Read in this order
 
@@ -35,17 +35,18 @@ Nothing needs to be explained again. Read this page, then the [guide](docs/plan/
 | S27 | Done. Read-only update check for portable apps from a signed index, verified on M1–M4 ([S27-06](docs/plan/evidence.md#s27-06--focus-defect-fixed-s27-done)). |
 | S27.a | Done. Host packages and Flatpaks changed outside the manager always have a next step ([S27-08](docs/plan/evidence.md#s27-08--both-defects-fixed-s27a-done)). |
 | S27.d | Done. AppImage, archive and guest apps always have a next step, and a changed portable app opens again after the user accepts ([S27-10](docs/plan/evidence.md#s27-10--changed-portable-apps-open-again-s27d-done)). |
-| S27.b | In progress. Upgrades work and both guest defects are fixed; the gate passed on `4f17d91`; the candidate must be rebuilt after S27-14. |
+| S27.b | In progress. The gate passed on `81db276`; not yet published. |
 | S27.c | Next. Guide ready. |
 | Order after that | S28.a → S29 → S28.b → S29.a → S29.b (`v0.2.0`) → S35 → S34 → S34.a → S30–S30.c → S31 → S32 → S33 → S34.b → S36 |
 | Deferred | S30.d–S30.f until after S36; Snap S24–S26 (Q11 open); S18 Popular last, with the owner as publisher. |
 
-**Last checks:** full check after S27-14: 272 tests passed, 0 failed, 72 ignored. Hosted CI last passed on `10466d2` (run 81). Launch p95: 1.206 s cold, 1.176 s warm.
+**Last checks:** `81db276`: 279 tests passed, 0 failed, 72 ignored; real apps on Ubuntu 24.04, Fedora 43 and Arch pass; installs take about as long as in a terminal.
 
 ## Known defects
 
 - **Published `v0.1.0` only:** no guest app can be installed on Fedora (SELinux), and Arch guest packages install only on the development machine. Fixed on `main` ([S27-11](docs/plan/evidence.md#s27-11--v011-candidate-upgrades-work-two-older-guest-defects-block-the-release)).
 - **Published `v0.1.0` only:** no native install on Fedora 43, and Flathub apps with a `.Locale` extension cannot be removed. Fixed on `main` ([S27-08](docs/plan/evidence.md#s27-08--both-defects-fixed-s27a-done)).
+- **Published `v0.1.0` only:** `.deb` guest apps that need extra packages fail outside the development machine. Fixed on `main` (S27-15).
 - **Published `v0.1.0` only:** apps changed outside the manager get stuck. Fixed on `main` by S27.a and S27.d.
 - **`tests/installations.rs` fails in about 2% of parallel runs** with `in_use`; removing a damaged guest record leaves its image on disk ([S27-09](docs/plan/evidence.md#s27-09--s27d-steps-1-and-2-done-q17-open)).
 - **Update checks reach few real apps.** Flatpak, host, guest and downloaded portable apps all report that no check is available until their cards land.
@@ -56,9 +57,9 @@ Nothing needs to be explained again. Read this page, then the [guide](docs/plan/
 
 - One per-user Linux app. Only the embedded desktop may manage the machine; the browser build is preview-only (D02).
 - Hybrid installs (D40): matching packages install on the host after authorization; foreign ones run in one persistent rootless Podman container per app that shares the host home.
-- Outside updates of the same Flatpak or host package are accepted (D41). Every state has a way out (D45). Changed portable files open again only after the user accepts them (D48). Flatpak lists refresh in the background and are paged (D49). Low-effort work follows a guide (D47).
+- Outside updates of the same Flatpak or host package are accepted (D41). Every state has a way out (D45). Changed portable files open again only after the user accepts them (D48). Flatpak lists refresh in the background and are paged (D49). Installs bring in the same packages as a terminal, and no fix may name one app (D52). Low-effort work follows a guide (D47).
 - Phase 2 order and the `v0.1.1` and `v0.2.0` releases (D42, D46). Phase 2 accessibility gate (D44).
-- Supported hosts: Ubuntu 24.04 and 26.04, Fedora 43 and Arch, x86_64. Guest support covers Ubuntu, Fedora and Arch; other guest formats are not officially supported (D38, D39).
+- Supported hosts: Ubuntu 24.04 and 26.04, Fedora 43 and Arch, x86_64. Ubuntu is tested on 24.04 only from now on (D50); later release notes must say so. Guest support covers Ubuntu, Fedora and Arch; other guest formats are not officially supported (D38, D39).
 - Accessibility has never been passed. The earlier waivers (S01, S10, S23) cover only those cards.
 - The Plasma Xorg exception used in S12–S18 does not carry over. M4 is required.
 - **Open owner questions:** Q16 automatic Flatpak updates without advisories (before S33), Q13 advisory publisher (S32), Q11 Snap scope, D14/D15 idle-memory ceiling.
@@ -70,7 +71,7 @@ Nothing needs to be explained again. Read this page, then the [guide](docs/plan/
 - Flatpak builds and clippy use `PKG_CONFIG_PATH` and `LIBRARY_PATH`, both `~/.cache/aio-s23/flatpak-libs`.
 - Native tests: run `tests/e2e/setup-lab.sh`, load `~/.cache/aio-lab/env.sh`, and set `AIO_DESKTOP_BIN=$PWD/target/debug/desktop`. Run one native script at a time per session; they share port 4445.
 - Desktop VMs: `~/.cache/aio-lab/vm-s27` has overlays M1, M3 and M4 with the project built. `start.sh NAME PORT` boots one (`-vga none` is required for Xorg); `PORT=… ssh.sh "bash ~/run.sh M1 smoke|updates|kb"` runs a check. They depend on `~/.cache/aio-s10`; do not delete or boot its base disk. The VMs hold the `65b6795` frontend and the `0a532cf` Rust code. Background: [VM README](tests/e2e/vm/README.md).
-- Real-system tests: `~/.cache/aio-lab/vm-s27a` (Ubuntu, Fedora and Arch; see S27-07) and `~/.cache/aio-lab/flathub`. Upgrade test: `~/.cache/aio-lab/upgrade/upgrade.py`; candidate packages: `~/.cache/aio-lab/rc-0.1.1/dist` (older than S27-14). Page and memory tests with Flathub: `~/.cache/aio-lab/flathub_page.py` and `flathub_mem.py`. Build the release binary with `--features flatpak` last: `cargo test --release` overwrites it without Flatpak.
+- Real-system tests: `~/.cache/aio-lab/vm-s27a` (Ubuntu, Fedora and Arch; see S27-07) and `~/.cache/aio-lab/flathub`. Upgrade test: `~/.cache/aio-lab/upgrade/upgrade.py`; real apps on three VMs: `~/.cache/aio-lab/vm-queue.sh` and `round.sh`. Page and memory tests with Flathub: `~/.cache/aio-lab/flathub_page.py` and `flathub_mem.py`. Build the release binary with `--features flatpak` last: `cargo test --release` overwrites it without Flatpak.
 - The server logs `GET 499` for assets that load correctly. Do not fix that from the log alone.
 - Use a new disposable data folder for every native test. Never run host package changes on the development machine.
 

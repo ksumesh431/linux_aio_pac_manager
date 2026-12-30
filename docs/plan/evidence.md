@@ -2033,6 +2033,48 @@ Real Flathub (4,404 entries in the page test), M2. "Before" is `4f17d91`.
 
 **Next:** rebuild the `v0.1.1` candidate, rerun the clean install, upgrade and Flathub rows, then ask the owner for "go".
 
+### S27-15 · Guest installs match a terminal; final `v0.1.1` candidate
+
+**Date:** 2026-12-30 · **Candidate:** `81db276` · **Card:** S27.b · **Decisions:** D50, D51, D52 in the [decision record](02-architecture.md#decision-record).
+
+**Defects found with real apps and fixed.** All were hidden on the development machine, which uses prepared guest images.
+
+| Defect | Fix |
+|---|---|
+| Guest APT read only the release suite | `noble-updates` and `noble-security` added (`e9c18ac`) |
+| The plain Ubuntu image has no HTTPS certificates | the host's list is copied in (`3067bce`, `cc9d345`) |
+| Guests had no display or little shared memory without an Xauthority file; an AppImage without FUSE 2 failed silently | `2e8318f` |
+| Guest and host installs skipped recommended packages; Fedora guests lacked `updates` and refused library upgrades; Ubuntu guests lacked `restricted` and `multiverse` | `134337f`, which also replaces the sound library pin of `4c82ab0` |
+
+**Package lists against a terminal.** Ubuntu container: VLC, GIMP, Audacity, Blender and OBS Studio identical. Fedora container: VLC, GIMP and Inkscape identical except `noopenh264` in place of `openh264`. Arch container: Neovim, gedit and mpv install with no missing library.
+
+| Check | Result |
+|---|---|
+| `cargo test --locked`, clippy with and without `flatpak`, fmt | 279 passed, 0 failed, 72 ignored; clean |
+| Flathub upgrade row, clean install, `v0.1.0` upgrade: Ubuntu 24.04, Fedora 43, Arch | pass, with the two notes below |
+| Native Discord, VS Code, Neovim on all three; guest Discord and FeatherPad on Ubuntu, FeatherPad on Fedora, Mousepad on Arch (final packages) | 41, 33 and 33 checks passed, 0 failed |
+| Guest Discord, Mousepad and FeatherPad on all three (same code, before packaging) | 25 of 25 on each |
+| Obsidian and Neovim from Flathub, Obsidian AppImage | pass with earlier `v0.1.1` builds |
+| M2 session, real mouse, unpackaged build: drag in, drag to **Remove** | pass |
+
+**Speed against the terminal** (`81db276`, median of three rounds after a warm-up, seconds, terminal → app; the terminal command keeps recommended packages).
+
+| Step | Discord, Ubuntu | VS Code, Ubuntu (SSD) | Discord, Fedora | VS Code, Fedora |
+|---|---|---|---|---|
+| Install | 7.3 → 8.1 | 53.4 → 50.4 | 9.1 → 9.2 | 92.0 → 95.5 |
+| Plan, app only | 1.5 | 1.5 | 3.6 | 6.3 |
+| Remove | 5.5 → 6.1 | 27.1 → 26.2 | 3.9 → 3.8 | 66.9 → 66.2 |
+| Window appears | 0.1 → 0.7 | 0.8 → 1.3 | 0.1 → 0.7 | 1.1 → 1.5 |
+| File chosen to finished, app only | 15.6 | 58.3 | 18.5 | 107.6 |
+
+The last row includes the test script's own clicks and waits. Guest installs were not compared; they took 101 to 348 s with three VMs on one hard drive.
+
+**Notes.** "package 0.1.1 installed" failed in nine rows because the test compared with an old revision (`8d0a12e`); the installed revision was `81db276`, as intended. `v0.1.0` could not install a guest app on Fedora, its known defect. One earlier guest round is not counted: its script had reused two variable names, so logs went to the wrong files.
+
+**Package SHA-256 (local build):** deb `9a4f95b7…1101`, rpm `e6584e20…2b8d`, Arch `43300c90…2a45`.
+
+**Not tested:** the administrator password dialog, Orca, a system-wide install or native `.deb` on the development machine, Ubuntu 26.04 with this candidate, H.264 in Fedora guests, long repeat runs.
+
 ### Handoff archive · 2026-12-27
 
 **Historical. Not current.** This is the full text of `AGENT_CONTEXT.md` before it was shortened. Only its headings and link paths were adapted to this file. For the current state read [AGENT_CONTEXT.md](../../AGENT_CONTEXT.md).
