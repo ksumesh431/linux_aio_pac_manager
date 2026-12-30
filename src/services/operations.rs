@@ -1885,6 +1885,8 @@ async fn apply_operation<P: OperationProvider>(operation: Operation, provider: &
     } else {
         provider.apply(&plan).await
     };
+    // Pressing Cancel meanwhile changes the revision.
+    let operation = load(&operation.public_key).await?;
     match applied {
         Ok(observation) => {
             if !transition(

@@ -1,6 +1,6 @@
 use app::models::{Operation, OperationEvent};
 use app::services::library::{generate_key, sha256_hex};
-use app::services::operations::{self, Intent, OperationError, Plan};
+use app::services::operations::{self, Failure, Intent, Observation, OperationError, OperationProvider, Plan};
 use app::testing::{TestProvider, TestProviderMode};
 use laravel::testing::prelude::*;
 use laravel_rust_tauri::testing::TauriFake;
@@ -371,5 +371,45 @@ async fn a_pending_check_plan_is_superseded_by_removal(_app: Application) -> lar
         .await?
         .expect("the same-kind pending plan is reused");
     assert_eq!(existing.public_key, remove.public_key);
+    Ok(())
+}
+
+/// Presses Cancel while its own change is running.
+struct CancelledWhileApplying(TestProvider);
+
+impl OperationProvider for CancelledWhileApplying {
+    async fn apply(&self, plan: &Plan) -> Result<Observation, Failure> {
+        let operation = Operation::query()
+            .filter(Operation::state.eq("applying"))
+            .first()
+            .await
+            .unwrap()
+            .unwrap();
+        operations::cancel(&operation.public_key, operation.revision, None)
+            .await
+            .unwrap();
+        self.0.apply(plan).await
+    }
+
+    async fn observe(&self, plan: &Plan) -> Observation {
+        self.0.observe(plan).await
+    }
+}
+
+#[laravel::test]
+async fn cancelling_during_apply_does_not_leave_the_operation_stuck(_app: Application) -> laravel::Result<()> {
+    let root = tempdir().unwrap();
+    let provider = CancelledWhileApplying(TestProvider::new(root.path()));
+    let reviewed = review_operation(&provider.0, "late-cancel").await;
+    operations::confirm(
+        &reviewed.public_key,
+        reviewed.revision,
+        reviewed.plan_digest.as_deref().unwrap(),
+        &[],
+    )
+    .await
+    .unwrap();
+    operations::run_until_idle(&provider, 8).await.unwrap();
+    assert_eq!(find(&reviewed.public_key).await.state, operations::STATE_SUCCEEDED);
     Ok(())
 }
