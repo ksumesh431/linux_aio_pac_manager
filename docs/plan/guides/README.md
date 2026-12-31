@@ -14,7 +14,7 @@ A **card** says what must be true. A **guide** says exactly how to get there: wh
 | S27.b | [S27.b.md](S27.b.md) | Done. `v0.1.1` published. |
 | S27.c | [S27.c.md](S27.c.md) | Done. |
 | S28.a | [S28.a.md](S28.a.md) | Done, see [S28-02](../evidence.md#s28-02--s28a-done). |
-| S29 | [S29.md](S29.md) | **Ready.** Replayed on a clean copy; not started. |
+| S29 | [S29.md](S29.md) | Built, see [S29-02](../evidence.md#s29-02--s29-built-hosted-ci-open). Hosted CI still to run. |
 | S28.b and later | none | **Guide needed**, one card ahead. Facts for S28.b are at the end of the S29 guide. |
 
 Later guides are not written early on purpose: each card moves and changes the code the next guide must quote.

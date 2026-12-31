@@ -1,22 +1,23 @@
 # AIO PAC Manager — current handoff
 
-**Updated:** 2026-12-31 · **Active card:** [S29](docs/plan/work/06-updates.md#s29), guide ready, not started · **Released:** `v0.1.1` (tag on `6c46001`), `v0.1.0` · **Limit:** 12 KB; move finished detail to the [ledger](docs/plan/evidence.md).
+**Updated:** 2026-12-31 · **Active card:** [S29](docs/plan/work/06-updates.md#s29), built; hosted CI open · **Released:** `v0.1.1` (tag on `6c46001`), `v0.1.0` · **Limit:** 12 KB; move finished detail to the [ledger](docs/plan/evidence.md).
 
 Everything this page held before 2026-12-27 is in the [handoff archive](docs/plan/evidence.md#handoff-archive--2026-12-27).
 
 ## Next exact action
 
-1. **Implement S29** by following the [S29 guide](docs/plan/guides/S29.md) step by step, when the owner says so. Its three patches are tested; nothing of it is in `src/` yet.
-2. `main` is ahead of GitHub. Push only when the owner asks.
+1. **Close S29:** when the owner asks for a push, check that hosted CI is green with and without Flatpak. Every local check has passed.
+2. **Write the S28.b guide** in a strong session. Facts are at the end of the [S29 guide](docs/plan/guides/S29.md#finish).
+3. `main` is ahead of GitHub. Push only when the owner asks.
 
 ## Starting a new chat
 
 Nothing needs to be explained again. Read this page, then the [guide](docs/plan/guides/README.md) of the first unfinished card above, and continue there.
 
-- **What the owner wants.** Most coding will be done by a cheaper, low-effort model, so documents must be detailed, tested and step by step (D47). A stronger session only writes and tests the next guide, just before it is needed; it does not implement cards (owner, 2026-12-31). Explain things to the owner in plain language and be clear about what was not tested.
+- **What the owner wants.** Most coding will be done by a cheaper, low-effort model, so documents must be detailed, tested and step by step (D47). A stronger session only writes and tests the next guide, just before it is needed; cards are built when the owner says so, usually in a cheaper mode (owner, 2026-12-31). Explain things to the owner in plain language and be clear about what was not tested.
 - **What happened on 2026-12-27.** The whole plan was reviewed; the owner approved the new order, six working rules and the guides. The fixes for S27.a and S27.d and the S27.c split were built and tested in a separate Linux copy, then stored as patches and a script in `docs/plan/guides/`. S27, S27.a and S27.d were then closed.
 - **Waiting for the owner.** Q16, before S33. Required reviewers stay off until the project is almost complete (D50): a tag signs and publishes at once. Remind the owner before S36.
-- **History.** Decisions D41–D54 are in the [decision record](docs/plan/02-architecture.md#decision-record); findings and test results are in S27-02 to [S29-01](docs/plan/evidence.md#s29-01--s29-guide-written-and-replayed).
+- **History.** Decisions D41–D54 are in the [decision record](docs/plan/02-architecture.md#decision-record); findings and test results are in S27-02 to [S29-02](docs/plan/evidence.md#s29-02--s29-built-hosted-ci-open).
 
 ## Read in this order
 
@@ -38,10 +39,11 @@ Nothing needs to be explained again. Read this page, then the [guide](docs/plan/
 | S27.b | Done. `v0.1.1` published and verified ([S27-16](docs/plan/evidence.md#s27-16--v011-published-and-verified-s27b-done)). |
 | S27.c | Done. `installations.rs` split into 15 files, no behavior change ([S27-17](docs/plan/evidence.md#s27-17--installationsrs-split-by-app-format)). |
 | S28.a | Done. Shared update operation, no format enabled ([S28-02](docs/plan/evidence.md#s28-02--s28a-done)). |
-| Order after that | S29 → S28.b → S29.a → S29.b (`v0.2.0`) → S35 → S34 → S34.a → S30–S30.c → S31 → S32 → S33 → S34.b → S36 |
+| S29 | Built; hosted CI open. Flatpak apps can be checked, reviewed and updated ([S29-02](docs/plan/evidence.md#s29-02--s29-built-hosted-ci-open)). |
+| Order after that | S28.b → S29.a → S29.b (`v0.2.0`) → S35 → S34 → S34.a → S30–S30.c → S31 → S32 → S33 → S34.b → S36 |
 | Deferred | S30.d–S30.f until after S36; Snap S24–S26 (Q11 open); S18 Popular last, with the owner as publisher. |
 
-**Last checks:** `de8110a`: 293 tests passed, 0 failed, 72 ignored; update review works by keyboard on all four desktops; launch time and memory unchanged. Real apps were last tested on `81db276`.
+**Last checks:** `80d7a5f`: 293 tests passed, 0 failed, 72 ignored; Flatpak update by keyboard and after a hard stop works on all four desktops; launch time and memory unchanged. Real apps were last tested on `81db276`, except Calculator from Flathub (S29).
 
 ## Known defects
 
@@ -50,9 +52,9 @@ Nothing needs to be explained again. Read this page, then the [guide](docs/plan/
 - **Published `v0.1.0` only:** `.deb` guest apps that need extra packages fail outside the development machine. Fixed on `main` (S27-15).
 - **Published `v0.1.0` only:** apps changed outside the manager get stuck. Fixed on `main` by S27.a and S27.d.
 - **`tests/installations.rs` fails in about 2% of parallel runs** with `in_use`; removing a damaged guest record leaves its image on disk ([S27-09](docs/plan/evidence.md#s27-09--s27d-steps-1-and-2-done-q17-open)).
-- **Update checks reach few real apps.** Flatpak, host, guest and downloaded portable apps all report that no check is available until their cards land.
+- **Update checks reach few real apps.** Flatpak works since S29. Host, guest and downloaded portable apps report that no check is available until their cards land.
 - **`v0.1.1` only:** pressing Cancel while an install or removal is running leaves it at "applying" until the app restarts. Fixed on `main` by S28.a.
-- **All versions:** removing a Flatpak app does not free its disk space. Step 1 of the S29 guide fixes it.
+- **`v0.1.1` and older:** removing a Flatpak app does not free its disk space. Fixed on `main` by S29.
 - Slackware guest packages do not resolve missing dependencies.
 - **AUR recipes cannot be built on users' computers:** the builder image is not published.
 

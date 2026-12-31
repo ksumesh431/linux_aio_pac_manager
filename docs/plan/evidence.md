@@ -2197,6 +2197,32 @@ The change was built in a separate copy with Flatpak 1.18.4 and libflatpak crate
 
 **Next:** S29, following the guide, in a cheaper-model session when the owner says so.
 
+### S29-02 · S29 built, hosted CI open
+
+**Date:** 2026-12-31 · **Commits:** `a8ea679`, `198c93f`, `80d7a5f` · **Card:** S29 · **Guide:** followed as written.
+
+| Check | Result |
+|---|---|
+| Steps 1 and 2, all tests | 293 passed, 0 failed, 72 ignored each. Step 2 needed the allowed repeat: one test could not start (`database is locked`). |
+| Full check on `80d7a5f`: fmt, clippy with and without `flatpak`, types, frontend check, build, all tests | clean; 293 passed, 0 failed, 72 ignored |
+| Signed Flatpak tests, steps 1 and 2 | 15 and 21 passed; 1 failed each time, the known missing GTK test app |
+| Update by keyboard, and a hard stop before and after the switch (`tests/e2e/flatpak_update.py`, keys through WebDriver) | 11 of 11 on GNOME Wayland, GNOME Xorg and Plasma Xorg (Ubuntu 24.04 VMs, Flatpak 1.14.6) and on PikaOS Plasma Wayland (Flatpak 1.18.4) |
+| `update_review.py` | 0 failed, built with and without Flatpak |
+| Calculator from Flathub: install, outside change, Check, update, remove | passed; update 0.9 s |
+| X06 (`upgrade`, `recovery`, `library`) | 20 passed; no migration in this card |
+| Launch p95 cold, two runs of 20 | before 0.966 and 0.959 s, after 0.965 and 0.940 s |
+| Launch p95 warm, two runs of 20 | before 0.951 and 0.934 s, after 0.944 and 0.941 s |
+| Memory over six fresh starts each, about 25 s settle, several windows at once | median before 195.1 MiB, after 195.3 MiB |
+| Stripped release binary | before 56,796,144 bytes, after 56,895,088 bytes |
+
+"Before" is the S28.a build.
+
+**Seen on the Ubuntu machines:** `bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted`, about three times after each Flatpak change, also after a removal. Most likely Ubuntu blocks the helper Flatpak starts to refresh the menu and icon caches, because the test program is not a packaged one. No check failed. Whether the packaged program shows it too, and whether a new menu entry then appears late, was not looked at.
+
+**Not tested:** hosted CI (nothing is pushed), Fedora and Arch, the 5-minute idle run, Orca, the release packages. In the window test "the updated app opens" means that no error was shown; that the program really ran and ended well was checked in the signed tests on PikaOS only.
+
+**Next:** hosted CI after a push, then the S28.b guide.
+
 ### Handoff archive · 2026-12-27
 
 **Historical. Not current.** This is the full text of `AGENT_CONTEXT.md` before it was shortened. Only its headings and link paths were adapted to this file. For the current state read [AGENT_CONTEXT.md](../../AGENT_CONTEXT.md).
