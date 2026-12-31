@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 
 use crate::models::{Installation, InstallationUpdate, Source};
 use crate::services::catalog::{self, CatalogSyncPlan};
-use crate::services::installations::verify_installed_copy;
+use crate::services::installations::{self, verify_installed_copy};
 use crate::services::library::{DesktopPaths, Locator, Receipt, receipt_digest};
 use crate::services::operations::Failure;
 
@@ -100,6 +100,7 @@ pub struct UpdateView {
     pub candidate_version: Option<String>,
     pub candidate_source_label: Option<String>,
     pub candidate_artifact_pin: Option<String>,
+    pub candidate_digest: Option<String>,
     pub can_plan: bool,
 }
 
@@ -406,6 +407,11 @@ pub async fn run_check(
             ));
             continue;
         }
+        #[cfg(feature = "flatpak")]
+        if installation.provider == installations::FLATPAK_PROVIDER {
+            results[index] = Some(check_flatpak(&installation, &view).await?);
+            continue;
+        }
         if !matches!(installation.provider.as_str(), "appimage" | "tar") || installation.profile != "portable" {
             write_manual(&installation, REASON_PROVIDER_NOT_WIRED).await?;
             results[index] = Some(result_for_view(
@@ -568,7 +574,13 @@ pub async fn run_check(
                     .await?;
                     results[index] = Some(result_for_view(&pending.view, STATUS_BLOCKED, Some(reason), None, None));
                 } else if let Some(code) = failure_code.as_deref() {
-                    let result = write_failure(&pending, code).await?;
+                    let result = write_failure(
+                        &pending.installation,
+                        Some(&pending.binding),
+                        i64::from(pending.receipt.generation),
+                        code,
+                    )
+                    .await?;
                     results[index] = Some(result_for_view(
                         &pending.view,
                         &result.status,
@@ -633,7 +645,13 @@ pub async fn run_check(
         }
         let Some(generation) = source_after.active_generation.clone() else {
             for (index, pending) in pending {
-                let result = write_failure(&pending, "no_generation").await?;
+                let result = write_failure(
+                    &pending.installation,
+                    Some(&pending.binding),
+                    i64::from(pending.receipt.generation),
+                    "no_generation",
+                )
+                .await?;
                 results[index] = Some(result_for_view(
                     &pending.view,
                     &result.status,
@@ -828,6 +846,64 @@ pub async fn run_check(
             })
         })
         .collect())
+}
+
+/// A Flatpak app is bound to its own remote, not to one of the manager's sources.
+#[cfg(feature = "flatpak")]
+async fn check_flatpak(
+    installation: &Installation,
+    view: &UpdateCheckTargetView,
+) -> Result<UpdateCheckResult, Failure> {
+    use installations::FlatpakUpdate;
+    let (status, commit) = match installations::check_flatpak_update(installation).await {
+        FlatpakUpdate::Current => (STATUS_CURRENT, None),
+        FlatpakUpdate::Available(commit) => (STATUS_AVAILABLE, Some(commit)),
+        FlatpakUpdate::Blocked(reason) => {
+            let generation = installation_receipt_generation(installation);
+            let digest = installation.receipt_digest.as_deref();
+            write_blocked(installation, None, generation, digest, reason).await?;
+            return Ok(result_for_view(view, STATUS_BLOCKED, Some(reason), None, None));
+        }
+        FlatpakUpdate::Failed(code) => {
+            let generation = installation_receipt_generation(installation);
+            let kept = write_failure(installation, None, generation, code).await?;
+            let version = kept.candidate_version.as_deref();
+            return Ok(result_for_view(view, &kept.status, Some(code), version, None));
+        }
+    };
+    let version = commit.as_deref().map(installations::flatpak_version);
+    let now = laravel::now().timestamp();
+    save_row(&RowWrite {
+        installation_key: installation.public_key.clone(),
+        receipt_generation: installation_receipt_generation(installation),
+        receipt_digest: installation.receipt_digest.clone(),
+        stream_digest: None,
+        checked_at: Some(now),
+        verified_at: Some(now),
+        valid_until: Some(expiry_deadline(None)),
+        status: status.to_owned(),
+        reason_code: None,
+        last_error_code: None,
+        source_key: None,
+        source_revision: None,
+        generation: None,
+        offer_key: None,
+        candidate_version: version.clone(),
+        artifact_pin: commit.clone(),
+        decision_digest: Some(decision_digest(&DecisionStamp {
+            stream_digest: installations::FLATPAK_PROVIDER,
+            receipt_digest: installation.receipt_digest.as_deref(),
+            status,
+            source_key: "",
+            source_revision: 0,
+            generation: "",
+            offer_key: None,
+            candidate_version: version.as_deref(),
+            artifact_pin: commit.as_deref(),
+        })),
+    })
+    .await?;
+    Ok(result_for_view(view, status, None, version.as_deref(), None))
 }
 
 struct PendingTarget {
@@ -1236,16 +1312,21 @@ struct FailureResult {
     source_label: Option<String>,
 }
 
-async fn write_failure(pending: &PendingTarget, code: &str) -> Result<FailureResult, Failure> {
+async fn write_failure(
+    installation: &Installation,
+    binding: Option<&UpdateBinding>,
+    receipt_generation: i64,
+    code: &str,
+) -> Result<FailureResult, Failure> {
     let existing = InstallationUpdate::query()
-        .filter(InstallationUpdate::installation_key.eq(&pending.installation.public_key))
+        .filter(InstallationUpdate::installation_key.eq(&installation.public_key))
         .first()
         .await
         .map_err(|error| Failure::Known(format!("database:{error}")))?;
     if let Some(existing) = existing
         && existing.verified_at.is_some()
     {
-        let installation_key = pending.installation.public_key.clone();
+        let installation_key = installation.public_key.clone();
         let code = code.to_owned();
         db::query!(
             "UPDATE installation_updates SET checked_at = CURRENT_TIMESTAMP, last_error_code = {code}, \
@@ -1254,7 +1335,7 @@ async fn write_failure(pending: &PendingTarget, code: &str) -> Result<FailureRes
         .update()
         .await
         .map_err(|error| Failure::Known(format!("database:{error}")))?;
-        let source_key = pending.binding.source_key.clone();
+        let source_key = binding.map(|binding| binding.source_key.clone()).unwrap_or_default();
         let source_label = Source::query()
             .filter(Source::public_key.eq(&source_key))
             .first()
@@ -1269,18 +1350,18 @@ async fn write_failure(pending: &PendingTarget, code: &str) -> Result<FailureRes
         });
     }
     save_row(&RowWrite {
-        installation_key: pending.installation.public_key.clone(),
-        receipt_generation: i64::from(pending.receipt.generation),
-        receipt_digest: pending.installation.receipt_digest.clone(),
-        stream_digest: Some(pending.binding.stream_digest()),
+        installation_key: installation.public_key.clone(),
+        receipt_generation,
+        receipt_digest: installation.receipt_digest.clone(),
+        stream_digest: binding.map(UpdateBinding::stream_digest),
         checked_at: Some(laravel::now().timestamp()),
         verified_at: None,
         valid_until: None,
         status: STATUS_UNKNOWN.to_owned(),
         reason_code: Some("refresh_failed".to_owned()),
         last_error_code: Some(code.to_owned()),
-        source_key: Some(pending.binding.source_key.clone()),
-        source_revision: Some(pending.binding.source_revision),
+        source_key: binding.map(|binding| binding.source_key.clone()),
+        source_revision: binding.map(|binding| binding.source_revision),
         generation: None,
         offer_key: None,
         candidate_version: None,
@@ -1331,6 +1412,7 @@ pub fn view_for(installation: &Installation, row: Option<&InstallationUpdate>, s
             candidate_version: None,
             candidate_source_label: None,
             candidate_artifact_pin: None,
+            candidate_digest: None,
             can_plan: false,
         };
     };
@@ -1394,6 +1476,12 @@ pub fn view_for(installation: &Installation, row: Option<&InstallationUpdate>, s
             }
         }
     }
+    let can_plan = cfg!(feature = "flatpak")
+        && installation.provider == installations::FLATPAK_PROVIDER
+        && installation.state == "installed"
+        && status == STATUS_AVAILABLE
+        && freshness == FRESHNESS_FRESH
+        && row.decision_digest.is_some();
     UpdateView {
         status,
         freshness,
@@ -1405,7 +1493,8 @@ pub fn view_for(installation: &Installation, row: Option<&InstallationUpdate>, s
         candidate_version: row.candidate_version.clone(),
         candidate_source_label: source.map(|source| source.label.clone()),
         candidate_artifact_pin: row.artifact_pin.clone(),
-        can_plan: false,
+        candidate_digest: row.decision_digest.clone(),
+        can_plan,
     }
 }
 

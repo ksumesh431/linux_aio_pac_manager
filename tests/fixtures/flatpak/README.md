@@ -7,8 +7,20 @@ committed. Recreate them with a signed OpenPGP key and `flatpak build-init` /
 ## Base fixture
 
 `tests/fixtures/flatpak/build-fixture.sh DIR` builds this fixture and writes
-`DIR/env.sh`. Add `--bump` to publish a newer commit of the app. To run the lab
-tests that need only this fixture:
+`DIR/env.sh`. Add `--bump KIND` to publish a newer commit of the app:
+
+| Kind | The new version |
+|---|---|
+| `plain` | changes only the app |
+| `permission` | also asks for the network |
+| `runtime` | needs a runtime that is not installed |
+| `shared` | comes with a new version of the installed runtime |
+| `older` | is dated before the installed one |
+| `unsigned` | has no signature |
+| `phrases` | is of `org.example.Phrases` and its translations |
+
+`bin/wait` in Clock stays open until it is stopped; the other programs end at
+once. To run the lab tests that need only this fixture:
 
 ```sh
 lab="${AIO_LAB_ROOT:-$HOME/.cache/aio-lab}/flatpak"

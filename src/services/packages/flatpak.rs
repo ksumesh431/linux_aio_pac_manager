@@ -14,6 +14,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::services::flatpak_offers::FlatpakOffer;
 
+mod updates;
+pub use updates::*;
+
 pub const PROVIDER: &str = "flatpak";
 pub const PROFILE: &str = "flatpak-user";
 

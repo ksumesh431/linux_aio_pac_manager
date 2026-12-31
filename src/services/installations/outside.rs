@@ -126,7 +126,7 @@ pub(super) fn native_entry_id(entry_id: &str) -> String {
 fn version_of(locator: &Locator) -> String {
     match locator {
         Locator::Native { version, .. } => version.clone(),
-        Locator::Flatpak { commit, .. } => commit.chars().take(12).collect(),
+        Locator::Flatpak { commit, .. } => flatpak_version(commit),
         _ => String::new(),
     }
 }
@@ -246,6 +246,10 @@ async fn save_record(
         if let Locator::Native { version: found, .. } = &locator {
             version.clone_from(found);
             receipt.identity.version.clone_from(found);
+        }
+        if let Locator::Flatpak { commit, .. } = &locator {
+            version = flatpak_version(commit);
+            receipt.identity.version.clone_from(&version);
         }
         receipt.locator = locator;
     }

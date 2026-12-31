@@ -4,7 +4,9 @@ use app::models::Installation;
 use app::services::flatpak_offers::{FlatpakOffersState, FlatpakSource};
 use app::services::installations::AppImageProvider;
 use app::services::library::generate_key;
-use app::services::operations::{self, Intent, KIND_CHECK, KIND_INSTALL, KIND_REMOVE};
+use app::services::operations::{
+    self, Intent, KIND_CHECK, KIND_INSTALL, KIND_REMOVE, KIND_UPDATE, KIND_UPDATE_CHECK, OperationProvider,
+};
 use app::services::packages::flatpak;
 use laravel::testing::prelude::*;
 use laravel_rust_tauri::testing::TauriFake;
@@ -435,6 +437,16 @@ async fn a_reviewed_local_bundle_installs_and_removes_only_its_user_ref(_app: Ap
         installed.error_detail_json
     );
     assert!(flatpak::observe(REFERENCE).unwrap().is_some());
+    // The bundle names its own repository, so the app can be updated from there.
+    assert_eq!(candidate(&provider).await.status, "current");
+    bump("plain");
+    let planned = planned_update(&provider).await;
+    let updated = accept(&provider, &planned, &[]).await;
+    assert_eq!(updated.state, operations::STATE_SUCCEEDED, "{:?}", updated.error_code);
+    assert_eq!(
+        commit_of(REFERENCE),
+        review(&find(&updated.public_key).await).candidate_pin
+    );
     let current = Installation::query().first().await?.unwrap();
     let removal = operations::submit(
         &generate_key(),
@@ -1246,6 +1258,16 @@ async fn an_existing_system_copy_is_left_untouched_when_the_user_copy_is_managed
         "managing the user copy disturbed the system copy"
     );
 
+    let system_commit = || system_refs(&["info", "--show-commit", REFERENCE]).stdout;
+    let (user_before, system_before) = (commit_of(REFERENCE), system_commit());
+    assert!(system_before.starts_with(user_before.as_bytes()));
+    bump("plain");
+    let planned = planned_update(&provider).await;
+    let updated = accept(&provider, &planned, &[]).await;
+    assert_eq!(updated.state, operations::STATE_SUCCEEDED, "{:?}", updated.error_code);
+    assert_ne!(commit_of(REFERENCE), user_before);
+    assert_eq!(system_commit(), system_before, "the system copy keeps its version");
+
     let installation = Installation::query().first().await?.unwrap();
     assert_eq!(
         remove_installed(&provider, &installation).await.state,
@@ -1396,5 +1418,432 @@ async fn an_outside_flatpak_update_is_accepted_and_an_outside_removal_is_forgott
         forgotten.error_code
     );
     assert_eq!(Installation::query().first().await?.unwrap().state, "removed");
+    Ok(())
+}
+
+const NEXT_RUNTIME: &str = "runtime/org.example.Platform/x86_64/next";
+
+fn bump(kind: &str) {
+    let repo = fixture_repo();
+    let lab = repo.parent().unwrap().to_str().unwrap();
+    run("tests/fixtures/flatpak/build-fixture.sh", &[lab, "--bump", kind]);
+}
+
+fn flatpak_user(args: &[&str]) {
+    run("flatpak", &[&["--user"], args].concat());
+}
+
+/// Every installed ref with its commit and origin, except one app.
+fn others(except: &str) -> std::collections::BTreeMap<String, (String, String)> {
+    flatpak::installed_refs()
+        .unwrap()
+        .into_iter()
+        .filter(|found| found.reference != except)
+        .map(|found| (found.reference, (found.commit, found.origin)))
+        .collect()
+}
+
+fn commit_of(reference: &str) -> String {
+    flatpak::observe(reference).unwrap().unwrap().commit
+}
+
+/// A fresh Clock from the newest commit, installed through the manager.
+async fn fresh_app(temp: &tempfile::TempDir, reference: &str) -> (AppImageProvider, Installation) {
+    let provider = AppImageProvider::new(temp.path().join("data"), temp.path().join("applications"));
+    for app in [REFERENCE, PHRASES] {
+        if flatpak::observe(app).unwrap().is_some() {
+            flatpak::remove(app).unwrap();
+        }
+    }
+    if flatpak::observe_any(NEXT_RUNTIME).unwrap().is_some() {
+        flatpak_user(&["uninstall", "--noninteractive", NEXT_RUNTIME]);
+    }
+    let install = Intent {
+        flatpak_ref: Some(reference.to_owned()),
+        ..intent()
+    };
+    let installed = confirmed(&provider, KIND_INSTALL, install).await;
+    assert_eq!(
+        installed.state,
+        operations::STATE_SUCCEEDED,
+        "{:?}",
+        installed.error_code
+    );
+    (provider, app_row().await)
+}
+
+async fn app_row() -> Installation {
+    Installation::query().first().await.unwrap().unwrap()
+}
+
+async fn candidate(provider: &AppImageProvider) -> app::models::InstallationUpdate {
+    let app = app_row().await;
+    let intent = Intent {
+        marker: "update_check".to_owned(),
+        update_targets: vec![app::services::updates::UpdateTarget {
+            installation_key: app.public_key,
+            revision: app.revision,
+        }],
+        ..Intent::default()
+    };
+    let checked = confirmed(provider, KIND_UPDATE_CHECK, intent).await;
+    assert_eq!(checked.state, operations::STATE_SUCCEEDED, "{:?}", checked.error_code);
+    app::models::InstallationUpdate::query()
+        .first()
+        .await
+        .unwrap()
+        .unwrap_or_else(|| panic!("no result was stored: {:?}", checked.checkpoint_json))
+}
+
+/// Check for updates and plan the one that was found.
+async fn planned_update(provider: &AppImageProvider) -> app::models::Operation {
+    let found = candidate(provider).await;
+    assert_eq!(
+        found.status, "available",
+        "{:?} {:?}",
+        found.reason_code, found.last_error_code
+    );
+    let app = app_row().await;
+    let intent = Intent {
+        marker: "update".to_owned(),
+        installation_key: Some(app.public_key),
+        expected_revision: Some(app.revision),
+        candidate_digest: found.decision_digest,
+        ..Intent::default()
+    };
+    let operation = operations::submit(&generate_key(), KIND_UPDATE, "Clock", intent)
+        .await
+        .unwrap();
+    operations::run_until_idle(provider, 8).await.unwrap();
+    find(&operation.public_key).await
+}
+
+fn review(operation: &app::models::Operation) -> app::services::update_operation::UpdatePlan {
+    assert!(operation.error_code.is_none(), "{:?}", operation.error_code);
+    let plan: operations::Plan = serde_json::from_str(operation.plan_json.as_deref().unwrap()).unwrap();
+    plan.update.unwrap()
+}
+
+async fn accept(
+    provider: &AppImageProvider,
+    planned: &app::models::Operation,
+    acknowledgements: &[String],
+) -> app::models::Operation {
+    assert_eq!(
+        planned.state,
+        operations::STATE_AWAITING_REVIEW,
+        "{:?}",
+        planned.error_code
+    );
+    let digest = planned.plan_digest.clone().unwrap();
+    operations::confirm(&planned.public_key, planned.revision, &digest, acknowledgements)
+        .await
+        .unwrap();
+    operations::run_until_idle(provider, 8).await.unwrap();
+    find(&planned.public_key).await
+}
+
+/// The update stopped, and the old version is fully usable.
+async fn assert_untouched(ended: &app::models::Operation, code: &str, before: &Installation) {
+    assert_eq!(
+        (ended.state.as_str(), ended.error_code.as_deref()),
+        ("failed", Some(code))
+    );
+    let app = app_row().await;
+    assert_eq!((app.state.as_str(), &app.problem_code), ("installed", &None));
+    assert_eq!(app.receipt_digest, before.receipt_digest);
+}
+
+#[ignore = "lab fixture: needs tests/fixtures/flatpak/build-fixture.sh"]
+#[laravel::test]
+async fn an_update_changes_only_the_reviewed_app(app: Application) -> laravel::Result<()> {
+    let _guard = LAB.lock().await;
+    let temp = tempdir().unwrap();
+    let _tauri = app.swap(TauriFake::new().with_data_dir(temp.path().join("data")).handle());
+    let (provider, before) = fresh_app(&temp, REFERENCE).await;
+    flatpak_user(&["install", "--noninteractive", "--or-update", "fixture", PHRASES]);
+    flatpak_user(&["install", "--noninteractive", "--or-update", "fixture", BETA_REFERENCE]);
+    assert_eq!(candidate(&provider).await.status, "current");
+    let old = commit_of(REFERENCE);
+    // The shared runtime has a new version too. Other apps use it.
+    bump("shared");
+    let kept = others(REFERENCE);
+    let remotes = format!("{:?}", flatpak::list_remotes().unwrap());
+
+    let found = candidate(&provider).await;
+    assert_eq!(commit_of(REFERENCE), old, "a check downloads and changes nothing");
+    let page = app.get("/installed").await;
+    page.assert_ok();
+    let shown = page.assert_inertia();
+    let update = |name: &str| shown.prop(&format!("installations.data.0.update.{name}")).cloned();
+    assert_eq!(update("canPlan").and_then(|value| value.as_bool()), Some(true));
+    assert_eq!(
+        update("candidateDigest").and_then(|value| value.as_str().map(str::to_owned)),
+        found.decision_digest
+    );
+
+    let planned = planned_update(&provider).await;
+    let plan = review(&planned);
+    assert_eq!(plan.current_version, old[..12]);
+    assert!(plan.details.permission_changes.is_empty() && plan.details.dependency_changes.is_empty());
+    assert!(
+        plan.warnings.iter().any(|warning| warning.contains(RUNTIME)),
+        "{:?}",
+        plan.warnings
+    );
+    assert_eq!(commit_of(REFERENCE), old, "a review changes nothing");
+
+    let done = accept(&provider, &planned, &[]).await;
+    assert_eq!(done.state, operations::STATE_SUCCEEDED, "{:?}", done.error_code);
+    let new = commit_of(REFERENCE);
+    assert_eq!(new, plan.candidate_pin);
+    assert_ne!(new, old);
+    assert!(stored(&new) && !stored(&old), "the replaced version is freed");
+    assert_eq!(others(REFERENCE), kept, "every other app and runtime stays as it was");
+    assert_eq!(format!("{:?}", flatpak::list_remotes().unwrap()), remotes);
+
+    let after = app_row().await;
+    assert_eq!(
+        (after.public_key.as_str(), after.state.as_str()),
+        (before.public_key.as_str(), "installed")
+    );
+    assert_eq!(after.version, new[..12]);
+    let (_, receipt) = app::services::library::read_receipt_in(&provider.paths.app_dir(&after.public_key)).unwrap();
+    assert_eq!(receipt.generation, 2);
+    let record = app::services::launch::LaunchRecord::from(after.clone());
+    let opened = app::services::launch::launch_record(&provider.paths, temp.path(), &record)
+        .unwrap()
+        .wait()
+        .unwrap();
+    assert!(opened.success(), "{opened}");
+    assert_eq!(candidate(&provider).await.status, "current");
+    assert_eq!(
+        remove_installed(&provider, &after).await.state,
+        operations::STATE_SUCCEEDED
+    );
+    assert!(!stored(&new), "a removed app frees its files");
+    flatpak_user(&["uninstall", "--noninteractive", BETA_REFERENCE]);
+    Ok(())
+}
+
+#[ignore = "lab fixture: needs tests/fixtures/flatpak/build-fixture.sh"]
+#[laravel::test]
+async fn an_update_shows_new_permissions_translations_and_runtimes_first(_app: Application) -> laravel::Result<()> {
+    let _guard = LAB.lock().await;
+    let temp = tempdir().unwrap();
+    bump("plain");
+    let (provider, _) = fresh_app(&temp, REFERENCE).await;
+
+    bump("permission");
+    let planned = planned_update(&provider).await;
+    assert_eq!(review(&planned).details.permission_changes, ["Adds: shared: network"]);
+    let digest = planned.plan_digest.clone().unwrap();
+    assert!(
+        operations::confirm(&planned.public_key, planned.revision, &digest, &[])
+            .await
+            .is_err(),
+        "new access needs its own yes"
+    );
+    let done = accept(&provider, &planned, &["new_permissions".to_owned()]).await;
+    assert_eq!(done.state, operations::STATE_SUCCEEDED, "{:?}", done.error_code);
+
+    let runtime = flatpak::observe_any(RUNTIME).unwrap();
+    bump("runtime");
+    let planned = planned_update(&provider).await;
+    let details = review(&planned).details;
+    assert_eq!(details.permission_changes, ["Removes: shared: network"]);
+    assert_eq!(details.dependency_changes.len(), 1, "{:?}", details.dependency_changes);
+    assert!(details.dependency_changes[0].starts_with(&format!("Adds: {NEXT_RUNTIME} (")));
+    let done = accept(&provider, &planned, &[]).await;
+    assert_eq!(done.state, operations::STATE_SUCCEEDED, "{:?}", done.error_code);
+    assert!(flatpak::observe_any(NEXT_RUNTIME).unwrap().is_some());
+    assert_eq!(
+        flatpak::observe_any(RUNTIME).unwrap().map(|found| found.commit),
+        runtime.map(|found| found.commit),
+        "the old runtime stays"
+    );
+    let app = app_row().await;
+    let record = app::services::launch::LaunchRecord::from(app);
+    let opened = app::services::launch::launch_record(&provider.paths, temp.path(), &record)
+        .unwrap()
+        .wait()
+        .unwrap();
+    assert!(opened.success(), "the app opens with its new runtime");
+    flatpak::remove(REFERENCE).unwrap();
+    flatpak_user(&["uninstall", "--noninteractive", NEXT_RUNTIME]);
+    Ok(())
+}
+
+#[ignore = "lab fixture: needs tests/fixtures/flatpak/build-fixture.sh"]
+#[laravel::test]
+async fn an_update_brings_the_apps_own_translations(_app: Application) -> laravel::Result<()> {
+    let _guard = LAB.lock().await;
+    let temp = tempdir().unwrap();
+    let (provider, _) = fresh_app(&temp, PHRASES).await;
+    let old = flatpak::observe_any(PHRASES_LOCALE).unwrap().unwrap().commit;
+    bump("phrases");
+    let planned = planned_update(&provider).await;
+    let changes = review(&planned).details.dependency_changes;
+    assert_eq!(changes.len(), 1, "{changes:?}");
+    assert!(changes[0].starts_with(&format!("Updates: {PHRASES_LOCALE} (")));
+    let done = accept(&provider, &planned, &[]).await;
+    assert_eq!(done.state, operations::STATE_SUCCEEDED, "{:?}", done.error_code);
+    assert_ne!(flatpak::observe_any(PHRASES_LOCALE).unwrap().unwrap().commit, old);
+    flatpak::remove(PHRASES).unwrap();
+    Ok(())
+}
+
+#[ignore = "lab fixture: needs tests/fixtures/flatpak/build-fixture.sh"]
+#[laravel::test]
+async fn an_update_that_is_older_or_was_replaced_changes_nothing(_app: Application) -> laravel::Result<()> {
+    let _guard = LAB.lock().await;
+    let temp = tempdir().unwrap();
+    bump("plain");
+    let (provider, before) = fresh_app(&temp, REFERENCE).await;
+    let old = commit_of(REFERENCE);
+
+    bump("older");
+    let planned = planned_update(&provider).await;
+    assert_untouched(&accept(&provider, &planned, &[]).await, "older_version", &before).await;
+    assert_eq!(commit_of(REFERENCE), old);
+
+    bump("plain");
+    let planned = planned_update(&provider).await;
+    bump("plain");
+    assert_untouched(&accept(&provider, &planned, &[]).await, "candidate_changed", &before).await;
+    assert_eq!(commit_of(REFERENCE), old);
+
+    // Nobody signed the new commit.
+    bump("unsigned");
+    let planned = planned_update(&provider).await;
+    let refused = if planned.error_code.is_none() {
+        accept(&provider, &planned, &[]).await
+    } else {
+        planned
+    };
+    assert_untouched(&refused, "transaction_failed", &before).await;
+    assert_eq!(commit_of(REFERENCE), old);
+    bump("plain");
+
+    // The app's repository was switched off, or no longer checks signatures.
+    for (off, on, code) in [
+        ("--disable", "--enable", "remote_disabled"),
+        ("--no-gpg-verify", "--gpg-verify", "unsigned_remote"),
+    ] {
+        flatpak_user(&["remote-modify", off, "fixture"]);
+        let found = candidate(&provider).await;
+        flatpak_user(&["remote-modify", on, "fixture"]);
+        assert_eq!(
+            (found.status.as_str(), found.reason_code.as_deref()),
+            ("blocked", Some(code))
+        );
+    }
+
+    // The app is open: it keeps running and is not updated.
+    let mut open = std::process::Command::new("flatpak")
+        .args(["--user", "run", "--command=wait", REFERENCE])
+        .spawn()
+        .unwrap();
+    for _ in 0..100 {
+        if flatpak::running(REFERENCE).unwrap() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(flatpak::running(REFERENCE).unwrap());
+    let refused = planned_update(&provider).await;
+    run("flatpak", &["kill", "org.example.Clock"]);
+    open.wait().unwrap();
+    let closed = std::time::Instant::now();
+    while flatpak::running(REFERENCE).unwrap() {
+        assert!(closed.elapsed().as_secs() < 5, "a closed app must not count as running");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(refused.error_code.as_deref(), Some("in_use"));
+    assert_eq!(commit_of(REFERENCE), old);
+
+    // Nothing above is in the way of the next update.
+    let planned = planned_update(&provider).await;
+    let done = accept(&provider, &planned, &[]).await;
+    assert_eq!(done.state, operations::STATE_SUCCEEDED, "{:?}", done.error_code);
+    flatpak::remove(REFERENCE).unwrap();
+    Ok(())
+}
+
+#[ignore = "lab fixture: needs tests/fixtures/flatpak/build-fixture.sh"]
+#[laravel::test]
+async fn an_update_stops_when_another_tool_was_faster(_app: Application) -> laravel::Result<()> {
+    let _guard = LAB.lock().await;
+    let temp = tempdir().unwrap();
+    bump("plain");
+    let (provider, before) = fresh_app(&temp, REFERENCE).await;
+    bump("plain");
+    let planned = planned_update(&provider).await;
+    flatpak_user(&["update", "--noninteractive", "--no-related", "org.example.Clock"]);
+    let outside = commit_of(REFERENCE);
+    let ended = accept(&provider, &planned, &[]).await;
+    assert_untouched(&ended, "candidate_changed", &before).await;
+    assert_eq!(commit_of(REFERENCE), outside);
+
+    // The manager must first record what is installed now.
+    bump("plain");
+    let blocked = candidate(&provider).await;
+    assert_eq!(
+        (blocked.status.as_str(), blocked.reason_code.as_deref()),
+        ("blocked", Some("check_app_first"))
+    );
+    let checked = confirmed(&provider, KIND_CHECK, change("check", &app_row().await)).await;
+    assert_eq!(checked.state, operations::STATE_SUCCEEDED, "{:?}", checked.error_code);
+    assert_eq!(app_row().await.version, outside[..12]);
+    let planned = planned_update(&provider).await;
+    let done = accept(&provider, &planned, &[]).await;
+    assert_eq!(done.state, operations::STATE_SUCCEEDED, "{:?}", done.error_code);
+
+    flatpak_user(&["remote-modify", "--disable", "fixture"]);
+    let disabled = candidate(&provider).await;
+    flatpak_user(&["remote-modify", "--enable", "fixture"]);
+    assert_eq!(disabled.reason_code.as_deref(), Some("remote_disabled"));
+
+    // A remote that does not answer keeps the last answer and says so.
+    let repo = fixture_repo();
+    let away = repo.with_extension("away");
+    std::fs::rename(&repo, &away).unwrap();
+    let offline = candidate(&provider).await;
+    std::fs::rename(&away, &repo).unwrap();
+    assert_eq!(offline.last_error_code.as_deref(), Some("remote_unreachable"));
+    flatpak::remove(REFERENCE).unwrap();
+    Ok(())
+}
+
+#[ignore = "lab fixture: needs tests/fixtures/flatpak/build-fixture.sh"]
+#[laravel::test]
+async fn an_update_stops_when_another_tool_went_back(_app: Application) -> laravel::Result<()> {
+    let _guard = LAB.lock().await;
+    let temp = tempdir().unwrap();
+    let oldest = flatpak::remote_commit("fixture", REFERENCE).unwrap();
+    bump("plain");
+    let (provider, before) = fresh_app(&temp, REFERENCE).await;
+    let middle = commit_of(REFERENCE);
+    // Another tool went back to an older version after the review.
+    bump("plain");
+    let planned = planned_update(&provider).await;
+    let pin = format!("--commit={oldest}");
+    flatpak_user(&["update", "--noninteractive", "--no-related", &pin, "org.example.Clock"]);
+    let ended = accept(&provider, &planned, &[]).await;
+    assert_untouched(&ended, "changed", &before).await;
+    assert_eq!(commit_of(REFERENCE), oldest, "the other tool's choice stays");
+    let checked = confirmed(&provider, KIND_CHECK, change("check", &app_row().await)).await;
+    assert_eq!(checked.state, operations::STATE_SUCCEEDED, "{:?}", checked.error_code);
+
+    // The same while the update is being downloaded.
+    let planned = planned_update(&provider).await;
+    let plan = review(&planned);
+    provider.prepare_update(&plan).await.unwrap();
+    assert_eq!(commit_of(REFERENCE), oldest, "a download changes nothing");
+    let pin = format!("--commit={middle}");
+    flatpak_user(&["update", "--noninteractive", "--no-related", &pin, "org.example.Clock"]);
+    assert!(provider.apply_update(&plan).await.is_err());
+    assert_eq!(commit_of(REFERENCE), middle, "the other tool's choice stays");
+    flatpak::remove(REFERENCE).unwrap();
     Ok(())
 }

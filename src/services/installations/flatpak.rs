@@ -373,7 +373,7 @@ pub(super) async fn apply_flatpak_install(paths: &DesktopPaths, plan: &FlatpakIn
         provider: FLATPAK_PROVIDER.to_owned(),
         profile: FLATPAK_PROFILE.to_owned(),
         native_id: plan.native_id.clone(),
-        version: "unknown".to_owned(),
+        version: flatpak_version(&plan.commit),
         arch: plan.arch.clone(),
         channel: plan.branch.clone(),
         display_name: plan.display_name.clone(),
@@ -438,7 +438,7 @@ pub(super) async fn apply_flatpak_install(paths: &DesktopPaths, plan: &FlatpakIn
         profile: FLATPAK_PROFILE.to_owned(),
         identity: ReceiptIdentity {
             native_id: plan.native_id.clone(),
-            version: "unknown".to_owned(),
+            version: flatpak_version(&installed.commit),
             arch: plan.arch.clone(),
             channel: plan.branch.clone(),
         },
@@ -554,7 +554,7 @@ pub(super) async fn complete_flatpak_install(paths: &DesktopPaths, plan: &Flatpa
                 profile: FLATPAK_PROFILE.to_owned(),
                 identity: ReceiptIdentity {
                     native_id: plan.native_id.clone(),
-                    version: "unknown".to_owned(),
+                    version: flatpak_version(&plan.commit),
                     arch: plan.arch.clone(),
                     channel: plan.branch.clone(),
                 },
@@ -593,4 +593,220 @@ pub(super) async fn complete_flatpak_install(paths: &DesktopPaths, plan: &Flatpa
     .await
     .map_err(|error| Failure::Known(format!("database:{error}")))?;
     Ok(())
+}
+
+/// Flatpak apps have no version number, so the start of the commit stands in for it.
+pub(crate) fn flatpak_version(commit: &str) -> String {
+    commit.chars().take(12).collect()
+}
+
+/// What an update check found for one Flatpak app.
+#[cfg(feature = "flatpak")]
+pub(crate) enum FlatpakUpdate {
+    Current,
+    Available(String),
+    /// The app cannot be updated until something else is settled.
+    Blocked(&'static str),
+    /// No answer this time. What was known before still counts.
+    Failed(&'static str),
+}
+
+/// Compare one app with its own remote. Reads signed metadata only.
+#[cfg(feature = "flatpak")]
+pub(crate) async fn check_flatpak_update(installation: &Installation) -> FlatpakUpdate {
+    use crate::services::packages::flatpak;
+    let Some(receipt) = parse_stored_receipt(installation) else {
+        return FlatpakUpdate::Blocked("invalid_receipt");
+    };
+    let crate::services::library::Locator::Flatpak {
+        reference,
+        origin,
+        commit,
+        ..
+    } = &receipt.locator
+    else {
+        return FlatpakUpdate::Blocked("invalid_locator");
+    };
+    match outside::observe_record(&receipt).await {
+        Observed::Exact => {}
+        Observed::Unavailable(code) => return FlatpakUpdate::Failed(code),
+        _ => return FlatpakUpdate::Blocked("check_app_first"),
+    }
+    if let Err(error) = flatpak::require_update_remote(origin) {
+        return match error.code {
+            "unknown_remote" | "remote_disabled" | "unsigned_remote" => FlatpakUpdate::Blocked(error.code),
+            code => FlatpakUpdate::Failed(code),
+        };
+    }
+    match flatpak::remote_commit(origin, reference) {
+        Ok(offered) if offered == *commit => FlatpakUpdate::Current,
+        Ok(offered) => FlatpakUpdate::Available(offered),
+        Err(error) => FlatpakUpdate::Failed(error.code),
+    }
+}
+
+#[cfg(feature = "flatpak")]
+pub(super) mod update {
+    use super::*;
+    use crate::services::library::Locator;
+    use crate::services::packages::flatpak::{self, ResolvedUpdate, UpdateStage};
+    use crate::services::update_operation::{UpdateDetails, UpdateObservation, UpdatePlan, UpdateRequest, UpdatedCopy};
+
+    const ACK_PERMISSIONS: &str = "new_permissions";
+
+    struct Bound {
+        receipt: Receipt,
+        reference: String,
+        origin: String,
+        commit: String,
+    }
+
+    fn known(error: flatpak::FlatpakError) -> Failure {
+        Failure::Known(error.code.to_owned())
+    }
+
+    fn bound(receipt: Receipt) -> Result<Bound, Failure> {
+        let Locator::Flatpak {
+            reference,
+            origin,
+            commit,
+            ..
+        } = receipt.locator.clone()
+        else {
+            return Err(outside::known("invalid_locator"));
+        };
+        Ok(Bound {
+            receipt,
+            reference,
+            origin,
+            commit,
+        })
+    }
+
+    async fn load(plan: &UpdatePlan) -> Result<Bound, Failure> {
+        let installation = outside::load_row(&plan.installation_key).await?;
+        bound(parse_stored_receipt(&installation).ok_or_else(|| outside::known("invalid_receipt"))?)
+    }
+
+    fn details(update: &ResolvedUpdate) -> UpdateDetails {
+        let permission =
+            |verb: &str, names: &[String]| names.iter().map(|name| format!("{verb}: {name}")).collect::<Vec<_>>();
+        UpdateDetails {
+            permission_changes: [
+                permission("Adds", &update.added_permissions),
+                permission("Removes", &update.removed_permissions),
+            ]
+            .concat(),
+            dependency_changes: update
+                .steps
+                .iter()
+                .filter(|step| !step.reference.starts_with("app/"))
+                .map(|step| {
+                    let verb = if step.install { "Adds" } else { "Updates" };
+                    format!("{verb}: {} ({})", step.reference, flatpak_version(&step.commit))
+                })
+                .collect(),
+            download_bytes: Some(update.download_size),
+            disk_bytes: Some(update.installed_size),
+            required_acknowledgements: if update.added_permissions.is_empty() {
+                Vec::new()
+            } else {
+                vec![ACK_PERMISSIONS.to_owned()]
+            },
+            warnings: update
+                .left_alone
+                .iter()
+                .map(|name| format!("{name} also has a new version. Other apps may use it, so it is not changed."))
+                .collect(),
+        }
+    }
+
+    fn require_closed(reference: &str) -> Result<(), Failure> {
+        if flatpak::running(reference).map_err(known)? {
+            return Err(outside::known("in_use"));
+        }
+        Ok(())
+    }
+
+    /// The update must still be the one the user reviewed.
+    fn reviewed(app: &Bound, plan: &UpdatePlan) -> Result<ResolvedUpdate, Failure> {
+        require_closed(&app.reference)?;
+        let update = flatpak::resolve_update(&app.origin, &app.reference)
+            .map_err(known)?
+            .ok_or_else(|| outside::known("candidate_changed"))?;
+        let now = details(&update);
+        if update.commit != plan.candidate_pin
+            || now.permission_changes != plan.details.permission_changes
+            || now.dependency_changes != plan.details.dependency_changes
+        {
+            return Err(outside::known("candidate_changed"));
+        }
+        Ok(update)
+    }
+
+    pub(in crate::services::installations) async fn plan(request: &UpdateRequest) -> Result<UpdateDetails, Failure> {
+        let app = bound(request.receipt.clone())?;
+        if outside::observe_record(&app.receipt).await != Observed::Exact {
+            return Err(outside::known("check_app_first"));
+        }
+        require_closed(&app.reference)?;
+        let update = flatpak::resolve_update(&app.origin, &app.reference)
+            .map_err(known)?
+            .filter(|update| Some(&update.commit) == request.candidate.artifact_pin.as_ref())
+            .ok_or_else(|| outside::known("candidate_changed"))?;
+        Ok(details(&update))
+    }
+
+    pub(in crate::services::installations) async fn prepare(plan: &UpdatePlan) -> Result<(), Failure> {
+        let app = load(plan).await?;
+        let update = reviewed(&app, plan)?;
+        flatpak::run_update(&app.origin, &update, UpdateStage::Download).map_err(known)
+    }
+
+    pub(in crate::services::installations) async fn apply(plan: &UpdatePlan) -> Result<(), Failure> {
+        let app = load(plan).await?;
+        let update = reviewed(&app, plan)?;
+        // Another tool may have updated the app while it was resolved.
+        if outside::observe_record(&app.receipt).await != Observed::Exact {
+            return Err(outside::known("changed"));
+        }
+        pause("AIO_S29_PAUSE_BEFORE_SWITCH_MS");
+        flatpak::run_update(&app.origin, &update, UpdateStage::Switch).map_err(known)?;
+        pause("AIO_S29_PAUSE_AFTER_SWITCH_MS");
+        Ok(())
+    }
+
+    pub(in crate::services::installations) async fn observe(plan: &UpdatePlan) -> UpdateObservation {
+        let app = match load(plan).await {
+            Ok(app) => app,
+            Err(_) => return UpdateObservation::Unavailable("invalid_receipt"),
+        };
+        match flatpak::observe(&app.reference) {
+            Err(error) => UpdateObservation::Unavailable(error.code),
+            Ok(None) => UpdateObservation::Changed("missing_ref"),
+            Ok(Some(found)) if found.origin != app.origin => UpdateObservation::Changed("different_origin"),
+            Ok(Some(found)) if found.commit == plan.candidate_pin => UpdateObservation::New(UpdatedCopy {
+                locator: Locator::Flatpak {
+                    scope: "user".to_owned(),
+                    reference: app.reference,
+                    origin: app.origin,
+                    commit: found.commit,
+                },
+                inventory_digest: app.receipt.inventory_digest,
+                exports: app.receipt.exports,
+            }),
+            Ok(Some(found)) if found.commit == app.commit => UpdateObservation::Old,
+            Ok(Some(_)) => UpdateObservation::Changed("changed_outside"),
+        }
+    }
+
+    /// Lab fault injection for the stop tests. Release builds ignore it.
+    fn pause(name: &str) {
+        #[cfg(debug_assertions)]
+        if let Some(milliseconds) = std::env::var(name).ok().and_then(|value| value.parse::<u64>().ok()) {
+            std::thread::sleep(std::time::Duration::from_millis(milliseconds.min(30_000)));
+        }
+        #[cfg(not(debug_assertions))]
+        let _ = name;
+    }
 }

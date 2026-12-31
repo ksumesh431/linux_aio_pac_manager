@@ -2,13 +2,20 @@
 # Build the small signed Flatpak repository used by the Flatpak lab tests.
 #
 #   build-fixture.sh DIR          create DIR/repo with version 1 and an isolated user install
-#   build-fixture.sh DIR --bump   publish one more commit of org.example.Clock
+#   build-fixture.sh DIR --bump [KIND]   publish one more commit of org.example.Clock
+#
+# KIND: plain (default), permission (asks for the network), runtime (needs a runtime
+# that is not installed), shared (the installed runtime changes too), older (the new
+# commit is dated before the installed one), unsigned (nobody signed the new commit),
+# phrases (org.example.Phrases and its
+# translations instead of Clock).
 #
 # Everything stays under DIR. Nothing touches the real user or system Flatpaks.
 set -euo pipefail
 
 dir=$(realpath -m "${1:?usage: build-fixture.sh DIR [--bump]}")
 mode=${2:-create}
+kind=${3:-plain}
 probe=$(cd "$(dirname "$0")/.." && pwd)/launch-probe
 arch=$(flatpak --default-arch)
 
@@ -25,22 +32,36 @@ export_ref() { # build directory, branch, extra build-export arguments
     flatpak build-export --gpg-sign="$(key_id)" --gpg-homedir="$GNUPGHOME" "${@:3}" "$dir/repo" "$1" "$2"
 }
 
-app() { # branch, version text
+app() { # branch, version text, runtime branch, extra build-export argument, extra permissions
     local build="$dir/build/clock-$1"
     rm -rf "$build"
     mkdir -p "$build/files/bin"
-    printf '[Application]\nname=org.example.Clock\nruntime=org.example.Platform/%s/master\nsdk=org.example.Platform/%s/master\ncommand=clock\n' \
-        "$arch" "$arch" > "$build/metadata"
+    printf '[Application]\nname=org.example.Clock\nruntime=org.example.Platform/%s/%s\nsdk=org.example.Platform/%s/%s\ncommand=clock\n' \
+        "$arch" "${3:-master}" "$arch" "${3:-master}" > "$build/metadata"
     install -m 0755 "$probe" "$build/files/bin/clock"
+    cc -static -nostdlib -o "$build/files/bin/wait" "$(dirname "$0")/wait.S"
     printf '%s\n' "$2" > "$build/files/version"
-    flatpak build-finish "$build" --command=clock
-    export_ref "$build" "$1"
+    flatpak build-finish "$build" --command=clock ${5:+"$5"}
+    export_ref "$build" "$1" ${4:+"$4"}
+}
+
+platform() { # branch, version text
+    local build="$dir/build/platform-$1"
+    rm -rf "$build"
+    mkdir -p "$build/usr/bin" "$build/files"
+    printf '[Runtime]\nname=org.example.Platform\nruntime=org.example.Platform/%s/%s\nsdk=org.example.Platform/%s/%s\n' \
+        "$arch" "$1" "$arch" "$1" > "$build/metadata"
+    install -m 0755 "$probe" "$build/usr/bin/probe"
+    printf '%s\n' "$2" > "$build/usr/version"
+    export_ref "$build" "$1" --runtime --files=usr
 }
 
 # An app with its own translations. Flathub apps are built like this.
-phrases() {
+phrases() { # version text
     local build="$dir/build/phrases" locale="$dir/build/phrases-locale"
+    rm -rf "$build" "$locale"
     mkdir -p "$build/files/bin" "$build/files/share/runtime/locale" "$locale/files/en"
+    printf '%s\n' "$1" > "$build/files/version"
     printf '[Application]\nname=org.example.Phrases\nruntime=org.example.Platform/%s/master\nsdk=org.example.Platform/%s/master\ncommand=phrases\n' \
         "$arch" "$arch" > "$build/metadata"
     install -m 0755 "$probe" "$build/files/bin/phrases"
@@ -50,12 +71,26 @@ phrases() {
     export_ref "$build" master
     printf '[Runtime]\nname=org.example.Phrases.Locale\n\n[ExtensionOf]\nref=app/org.example.Phrases/%s/master\n' \
         "$arch" > "$locale/metadata"
-    echo hello > "$locale/files/en/text"
+    printf '%s\n' "$1" > "$locale/files/en/text"
     export_ref "$locale" master --runtime
 }
 
 if [ "$mode" = "--bump" ]; then
-    app master "$(date +%s%N)"
+    text=$(date +%s%N)
+    case "$kind" in
+        plain) app master "$text" ;;
+        permission) app master "$text" master "" --share=network ;;
+        runtime) platform next "$text"; app master "$text" next ;;
+        shared) platform master "$text"; app master "$text" ;;
+        older) app master "$text" master --timestamp=2020-01-01T00:00:00Z ;;
+        unsigned)
+            app master "$text"
+            commit=$(cat "$dir/repo/refs/heads/app/org.example.Clock/$arch/master")
+            rm -f "$dir/repo/objects/${commit:0:2}/${commit:2}.commitmeta"
+            ;;
+        phrases) phrases "$text" ;;
+        *) echo "unknown kind: $kind" >&2; exit 2 ;;
+    esac
     flatpak build-update-repo --gpg-sign="$(key_id)" --gpg-homedir="$GNUPGHOME" "$dir/repo"
     exit 0
 fi
@@ -67,15 +102,10 @@ gpg --batch --quiet --passphrase '' --quick-generate-key fixture@example.org ed2
 gpg --batch --armor --export fixture@example.org > "$dir/public.asc"
 gpg --batch --export fixture@example.org > "$dir/public.gpg"
 
-runtime="$dir/build/platform"
-mkdir -p "$runtime/usr/bin" "$runtime/files"
-printf '[Runtime]\nname=org.example.Platform\nruntime=org.example.Platform/%s/master\nsdk=org.example.Platform/%s/master\n' \
-    "$arch" "$arch" > "$runtime/metadata"
-install -m 0755 "$probe" "$runtime/usr/bin/probe"
-export_ref "$runtime" master --runtime --files=usr
+platform master 1
 app master 1
 app beta 1
-phrases
+phrases 1
 flatpak build-update-repo --gpg-sign="$(key_id)" --gpg-homedir="$GNUPGHOME" "$dir/repo"
 
 flatpak build-bundle --gpg-keys="$dir/public.gpg" --repo-url="file://$dir/repo" \
