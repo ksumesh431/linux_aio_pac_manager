@@ -15,7 +15,8 @@ A **card** says what must be true. A **guide** says exactly how to get there: wh
 | S27.c | [S27.c.md](S27.c.md) | Done. |
 | S28.a | [S28.a.md](S28.a.md) | Done, see [S28-02](../evidence.md#s28-02--s28a-done). |
 | S29 | [S29.md](S29.md) | Built, see [S29-02](../evidence.md#s29-02--s29-built-hosted-ci-open). Hosted CI still to run. |
-| S28.b and later | none | **Guide needed**, one card ahead. Facts for S28.b are at the end of the S29 guide. |
+| S28.b | [S28.b.md](S28.b.md) | **Ready.** Replayed on a clean copy, see [S28-03](../evidence.md#s28-03--s28b-guide-written-and-replayed). |
+| S29.a and later | none | **Guide needed**, one card ahead. Facts for S29.a are at the end of the S28.b guide. |
 
 Later guides are not written early on purpose: each card moves and changes the code the next guide must quote.
 
@@ -78,10 +79,13 @@ Expected test totals. Run them as a normal user, not as root: three tests check 
 | S28.a step 1 | 280 | 0 | 72 |
 | S28.a steps 2 and 3 | 293 | 0 | 72 |
 | S29, all steps | 293 | 0 | 72 |
+| S28.b step 1 | 293 | 0 | 72 |
+| S28.b step 2 | 303 | 0 | 73 |
+| S28.b step 3 | 304 | 0 | 73 |
 
 ## Applying a patch
 
-The files in [`patches/`](patches) are complete, tested changes. S27 patches were made against `0a532cf`, S28.a patches against `9159e6d`, S29 patches against `ed90e43`. They are applied in the order the guides give.
+The files in [`patches/`](patches) are complete, tested changes. S27 patches were made against `0a532cf`, S28.a patches against `9159e6d`, S29 patches against `ed90e43`, S28.b patches against `de91c02`. They are applied in the order the guides give.
 
 ```sh
 P=docs/plan/guides/patches/NAME.patch

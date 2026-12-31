@@ -7,7 +7,7 @@ Everything this page held before 2026-12-27 is in the [handoff archive](docs/pla
 ## Next exact action
 
 1. **Close S29:** when the owner asks for a push, check that hosted CI is green with and without Flatpak. Every local check has passed.
-2. **Write the S28.b guide** in a strong session. Facts are at the end of the [S29 guide](docs/plan/guides/S29.md#finish).
+2. **Build S28.b** when the owner says so, by following its [guide](docs/plan/guides/S28.b.md). Not started.
 3. `main` is ahead of GitHub. Push only when the owner asks.
 
 ## Starting a new chat
@@ -17,7 +17,7 @@ Nothing needs to be explained again. Read this page, then the [guide](docs/plan/
 - **What the owner wants.** Most coding will be done by a cheaper, low-effort model, so documents must be detailed, tested and step by step (D47). A stronger session only writes and tests the next guide, just before it is needed; cards are built when the owner says so, usually in a cheaper mode (owner, 2026-12-31). Explain things to the owner in plain language and be clear about what was not tested.
 - **What happened on 2026-12-27.** The whole plan was reviewed; the owner approved the new order, six working rules and the guides. The fixes for S27.a and S27.d and the S27.c split were built and tested in a separate Linux copy, then stored as patches and a script in `docs/plan/guides/`. S27, S27.a and S27.d were then closed.
 - **Waiting for the owner.** Q16, before S33. Required reviewers stay off until the project is almost complete (D50): a tag signs and publishes at once. Remind the owner before S36.
-- **History.** Decisions D41–D54 are in the [decision record](docs/plan/02-architecture.md#decision-record); findings and test results are in S27-02 to [S29-02](docs/plan/evidence.md#s29-02--s29-built-hosted-ci-open).
+- **History.** Decisions D41–D55 are in the [decision record](docs/plan/02-architecture.md#decision-record); findings and test results are in S27-02 to [S29-02](docs/plan/evidence.md#s29-02--s29-built-hosted-ci-open).
 
 ## Read in this order
 

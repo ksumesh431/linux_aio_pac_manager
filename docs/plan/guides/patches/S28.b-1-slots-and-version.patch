@@ -1,0 +1,340 @@
+diff --git a/database/migrations/2026_12_31_000000_create_installation_slot_reservations_table.rs b/database/migrations/2026_12_31_000000_create_installation_slot_reservations_table.rs
+new file mode 100644
+index 0000000..977c38a
+--- /dev/null
++++ b/database/migrations/2026_12_31_000000_create_installation_slot_reservations_table.rs
+@@ -0,0 +1,17 @@
++use laravel::db::Transaction;
++
++pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
++    tx.schema()
++        .create("installation_slot_reservations", |table| {
++            table.id();
++            table.string("ownership_key").unique();
++            table.string("installation_key");
++            table.string("operation_key");
++            table.timestamps();
++
++            table.index(["operation_key"]);
++        })
++        .await?;
++
++    Ok(())
++}
+diff --git a/src/services/catalog.rs b/src/services/catalog.rs
+index fc43262..d918caa 100644
+--- a/src/services/catalog.rs
++++ b/src/services/catalog.rs
+@@ -1095,6 +1095,7 @@ pub struct PreparedOffer {
+     pub offer_key: String,
+     pub native_id: String,
+     pub channel: String,
++    pub version: String,
+     pub profile: String,
+     pub target: Option<String>,
+ }
+@@ -1529,6 +1530,7 @@ pub async fn prepare_offer(
+         offer_key: offer_key.to_owned(),
+         native_id,
+         channel,
++        version,
+         profile,
+         target,
+     })
+diff --git a/src/services/installations/mod.rs b/src/services/installations/mod.rs
+index 4def99f..f3a2161 100644
+--- a/src/services/installations/mod.rs
++++ b/src/services/installations/mod.rs
+@@ -34,6 +34,7 @@
+ mod recipe;
+ mod rpm;
+ mod slackware;
++mod slots;
+ mod xbps;
+ 
+ pub use apk::*;
+diff --git a/src/services/installations/portable.rs b/src/services/installations/portable.rs
+index e4ace5b..37c762a 100644
+--- a/src/services/installations/portable.rs
++++ b/src/services/installations/portable.rs
+@@ -74,6 +74,15 @@ pub struct TarPlan {
+     pub warnings: Vec<String>,
+ }
+ 
++/// The file's own version. Most files carry none, so the signed offer it was
++/// downloaded from comes next.
++pub(super) fn installed_version(own: Option<&str>, intent: &Intent) -> String {
++    own.or(intent.offer_version.as_deref())
++        .filter(|version| !version.trim().is_empty())
++        .unwrap_or("unknown")
++        .to_owned()
++}
++
+ /// Inspect the staged bytes and build the exact install review.
+ pub async fn plan_install(
+     paths: &DesktopPaths,
+@@ -128,18 +137,7 @@ pub async fn plan_install(
+         .unwrap_or_else(|| format!("local.{}", &source_sha256[..16]));
+     let ownership_key = ownership_key(&native_id, &info.arch);
+ 
+-    if let Some(existing) = Installation::query()
+-        .filter(Installation::ownership_key.eq(&ownership_key))
+-        .filter(Installation::state.ne("removed"))
+-        .first()
+-        .await
+-        .map_err(database_failure)?
+-    {
+-        return Err(PlanFailure::new(
+-            "already_installed",
+-            format!("{} is already installed", existing.display_name),
+-        ));
+-    }
++    slots::require_free_to_plan(&ownership_key).await?;
+     if paths.app_dir(&installation_key).exists() {
+         return Err(PlanFailure::new(
+             "already_installed",
+@@ -161,7 +159,7 @@ pub async fn plan_install(
+         provider: PROVIDER.to_owned(),
+         profile: PROFILE.to_owned(),
+         native_id,
+-        version: info.metadata.version.clone().unwrap_or_else(|| "unknown".to_owned()),
++        version: installed_version(info.metadata.version.as_deref(), intent),
+         arch: info.arch.clone(),
+         channel: "local".to_owned(),
+         display_name,
+@@ -266,18 +264,7 @@ pub async fn plan_tar_install(
+         .unwrap_or_else(|| format!("local.{}", &source_sha256[..16]));
+     let arch = host_arch().to_owned();
+     let ownership_key = ownership_key(&native_id, &arch);
+-    if let Some(existing) = Installation::query()
+-        .filter(Installation::ownership_key.eq(&ownership_key))
+-        .filter(Installation::state.ne("removed"))
+-        .first()
+-        .await
+-        .map_err(database_failure)?
+-    {
+-        return Err(PlanFailure::new(
+-            "already_installed",
+-            format!("{} is already installed", existing.display_name),
+-        ));
+-    }
++    slots::require_free_to_plan(&ownership_key).await?;
+     if paths.app_dir(&installation_key).exists() {
+         return Err(PlanFailure::new(
+             "already_installed",
+@@ -328,7 +315,7 @@ pub async fn plan_tar_install(
+         provider: TAR_PROVIDER.to_owned(),
+         profile: PROFILE.to_owned(),
+         native_id,
+-        version: preview.metadata.version.clone().unwrap_or_else(|| "unknown".to_owned()),
++        version: installed_version(preview.metadata.version.as_deref(), intent),
+         arch,
+         channel: "local".to_owned(),
+         display_name,
+@@ -397,16 +384,7 @@ pub(super) async fn apply_install(
+         return Err(Failure::Known("already_installed".to_owned()));
+     }
+     let ownership = ownership_key(&plan.native_id, &plan.arch);
+-    if Installation::query()
+-        .filter(Installation::ownership_key.eq(&ownership))
+-        .filter(Installation::state.ne("removed"))
+-        .first()
+-        .await
+-        .map_err(|error| Failure::Known(format!("database:{error}")))?
+-        .is_some()
+-    {
+-        return Err(Failure::Known("already_installed".to_owned()));
+-    }
++    slots::require_free(&ownership).await?;
+ 
+     // I1: reserve the slot before any other effect.
+     let origin_json = serde_json::json!({
+@@ -508,16 +486,7 @@ pub(super) async fn apply_tar_install(
+         return Err(Failure::Known("already_installed".to_owned()));
+     }
+     let ownership = ownership_key(&plan.native_id, &plan.arch);
+-    if Installation::query()
+-        .filter(Installation::ownership_key.eq(&ownership))
+-        .filter(Installation::state.ne("removed"))
+-        .first()
+-        .await
+-        .map_err(|error| Failure::Known(format!("database:{error}")))?
+-        .is_some()
+-    {
+-        return Err(Failure::Known("already_installed".to_owned()));
+-    }
++    slots::require_free(&ownership).await?;
+ 
+     let origin_json = serde_json::json!({
+         "kind": if plan.source_key.is_some() { "source" } else { "file" },
+diff --git a/src/services/installations/slots.rs b/src/services/installations/slots.rs
+new file mode 100644
+index 0000000..68bb813
+--- /dev/null
++++ b/src/services/installations/slots.rs
+@@ -0,0 +1,46 @@
++//! One app, one copy: which installation holds an ownership slot.
++//!
++//! The slot of an app without its own ID contains the file's digest, so an
++//! update can move the app to another slot. That slot is reserved until the
++//! update ends. Otherwise the same file could be installed as a second app
++//! while an interrupted update still needs it.
++
++use super::*;
++
++/// The app that holds or has reserved this slot.
++async fn holder(ownership: &str) -> Result<Option<Installation>, laravel::Error> {
++    if let Some(installation) = Installation::query()
++        .filter(Installation::ownership_key.eq(ownership))
++        .filter(Installation::state.ne("removed"))
++        .first()
++        .await?
++    {
++        return Ok(Some(installation));
++    }
++    let reserved =
++        db::query!("SELECT installation_key FROM installation_slot_reservations WHERE ownership_key = {ownership}")
++            .select()
++            .await?;
++    match reserved.first() {
++        Some(row) => load_installation(&row.try_get::<String>("installation_key")?).await,
++        None => Ok(None),
++    }
++}
++
++pub(super) async fn require_free_to_plan(ownership: &str) -> Result<(), PlanFailure> {
++    match holder(ownership).await.map_err(database_failure)? {
++        Some(existing) => Err(PlanFailure::new(
++            "already_installed",
++            format!("{} is already installed", existing.display_name),
++        )),
++        None => Ok(()),
++    }
++}
++
++pub(super) async fn require_free(ownership: &str) -> Result<(), Failure> {
++    match holder(ownership).await {
++        Ok(None) => Ok(()),
++        Ok(Some(_)) => Err(Failure::Known("already_installed".to_owned())),
++        Err(error) => Err(Failure::Known(format!("database:{error}"))),
++    }
++}
+diff --git a/src/services/library.rs b/src/services/library.rs
+index a76f0e1..2e90df7 100644
+--- a/src/services/library.rs
++++ b/src/services/library.rs
+@@ -15,7 +15,7 @@
+ const RECEIPT_LIMIT: usize = 64 * 1024;
+ 
+ /// Every migration compiled into the first supported release schema.
+-pub const KNOWN_MIGRATIONS: [&str; 10] = [
++pub const KNOWN_MIGRATIONS: [&str; 11] = [
+     "0001_01_01_000000_create_users_table",
+     "0001_01_01_000001_create_cache_table",
+     "0001_01_01_000002_create_jobs_table",
+@@ -26,6 +26,7 @@
+     "2026_12_12_040000_create_directory_state_table",
+     "2026_12_12_050000_add_catalog_group_columns",
+     "2026_12_18_000000_add_update_bindings_and_installation_updates",
++    "2026_12_31_000000_create_installation_slot_reservations_table",
+ ];
+ 
+ #[derive(Debug, thiserror::Error)]
+@@ -280,7 +281,8 @@ pub fn verify_schema_compatibility(paths: &DesktopPaths) -> Result<(), LibraryEr
+     let names: Vec<String> = rows
+         .collect::<Result<Vec<_>, _>>()
+         .map_err(|error| LibraryError::Backup(error.to_string()))?;
+-    if names.len() > KNOWN_MIGRATIONS.len() {
++    let newest = KNOWN_MIGRATIONS[KNOWN_MIGRATIONS.len() - 1];
++    if names.len() > KNOWN_MIGRATIONS.len() || names.iter().any(|name| name.as_str() > newest) {
+         return Err(LibraryError::NewerSchema);
+     }
+     Ok(())
+diff --git a/src/services/operations.rs b/src/services/operations.rs
+index 6a63a58..b6b83d9 100644
+--- a/src/services/operations.rs
++++ b/src/services/operations.rs
+@@ -79,6 +79,8 @@ pub struct Intent {
+     #[serde(default)]
+     pub offer_channel: Option<String>,
+     #[serde(default)]
++    pub offer_version: Option<String>,
++    #[serde(default)]
+     pub generation: Option<String>,
+     #[serde(default)]
+     pub source_revision: Option<i64>,
+@@ -763,6 +765,14 @@ pub async fn recover_pending(workspace: Option<&Path>) -> Result<(), OperationEr
+     .update()
+     .await?;
+ 
++    db::query!(
++        "DELETE FROM installation_slot_reservations WHERE NOT EXISTS (SELECT 1 FROM operations \
++         WHERE operations.public_key = installation_slot_reservations.operation_key \
++         AND operations.state NOT IN ('succeeded', 'failed', 'cancelled'))"
++    )
++    .delete()
++    .await?;
++
+     if let Some(workspace) = workspace {
+         recover_terminal_offer_staging(workspace).await?;
+     }
+@@ -1397,6 +1407,7 @@ async fn plan_operation<P: OperationProvider>(operation: Operation, provider: &P
+                 inner.offer_key = Some(prepared.offer_key);
+                 inner.offer_native_id = Some(prepared.native_id);
+                 inner.offer_channel = Some(prepared.channel);
++                inner.offer_version = Some(prepared.version);
+                 inner.target = prepared.target.clone();
+                 let result = if is_apt {
+                     if plan_deb_branch(&operation, &mut plan, workspace, &inner, selected.as_deref()).await? {
+diff --git a/src/services/updates.rs b/src/services/updates.rs
+index e1b42b0..920e413 100644
+--- a/src/services/updates.rs
++++ b/src/services/updates.rs
+@@ -1123,7 +1123,11 @@ enum Decision {
+ }
+ 
+ fn decide(installed_version: &str, installed_pin: &str, offers: &[StreamOffer]) -> Decision {
+-    let Some(installed) = portable_version(installed_version) else {
++    // An app installed before its version was recorded is current while the list names its file.
++    let listed = || offers.iter().find(|offer| offer.artifact_pin == installed_pin);
++    let Some(installed) =
++        portable_version(installed_version).or_else(|| listed().and_then(|offer| portable_version(&offer.version)))
++    else {
+         return Decision::Unknown(REASON_VERSION_UNKNOWN);
+     };
+     if offers.is_empty() {
+diff --git a/tests/e2e/updates_lifecycle.py b/tests/e2e/updates_lifecycle.py
+index 56ed6be..20c7f7e 100644
+--- a/tests/e2e/updates_lifecycle.py
++++ b/tests/e2e/updates_lifecycle.py
+@@ -288,7 +288,7 @@ def run_prior_schema_smoke(root: Path) -> None:
+     process = port = session = None
+     try:
+         process, port, session = live.start_driver(str(root / "prior"), CA)
+-        assert db_scalar(database, "SELECT count(*) FROM migrations")[0] == 10
++        assert db_scalar(database, "SELECT count(*) FROM migrations")[0] == 11
+         after = db_scalar(database, "SELECT public_key, receipt_digest FROM installations ORDER BY public_key")
+         assert before == after, "prior receipts changed during migration"
+         live.execute(port, session, "location.href = '/installed'; return true;")
+diff --git a/tests/support.rs b/tests/support.rs
+index a4f5a82..bb5d287 100644
+--- a/tests/support.rs
++++ b/tests/support.rs
+@@ -38,7 +38,7 @@ fn diagnostics_are_aggregate_and_redacted(_app: Application) {
+     assert!(!text.contains("?q="), "{text}");
+     assert!(!text.contains("display_label"), "{text}");
+     assert_eq!(summary["database"]["appliedMigrations"], 1);
+-    assert_eq!(summary["database"]["knownMigrations"], 10);
++    assert_eq!(summary["database"]["knownMigrations"], 11);
+     assert_eq!(
+         summary["installations"]["anonymizedKeys"][0].as_str().unwrap().len(),
+         12
+@@ -89,7 +89,7 @@ async fn diagnostics_route_is_desktop_only_and_redacted(app: Application) -> lar
+     );
+     let text = response.text();
+     assert!(text.contains("\"schema\": 1"), "{text}");
+-    assert!(text.contains("\"knownMigrations\": 10"), "{text}");
++    assert!(text.contains("\"knownMigrations\": 11"), "{text}");
+     assert!(!text.contains("/home/"), "{text}");
+     Ok(())
+ }

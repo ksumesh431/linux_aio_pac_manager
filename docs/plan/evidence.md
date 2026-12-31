@@ -2223,6 +2223,31 @@ The change was built in a separate copy with Flatpak 1.18.4 and libflatpak crate
 
 **Next:** hosted CI after a push, then the S28.b guide.
 
+### S28-03 · S28.b guide written and replayed
+
+**Date:** 2026-12-31 · **Base:** `de91c02` · **Card:** S28.b, not started. No file in `src/`, `resources/`, `database/` or `tests/` changed in this repository.
+
+The change was built in a separate copy, cut into three patches and replayed on a clean clone with [the guide](guides/S28.b.md). PikaOS, Plasma Wayland. Every result matched on the first run.
+
+| Check on the clean clone | Result |
+|---|---|
+| All tests, steps 1, 2 and 3 | 293, 303 and 304 passed; 0 failed; 72, 73 and 73 ignored |
+| fmt, clippy with and without `flatpak`, types, frontend check and build | clean |
+| Update of a signed `.tar` app by keyboard, with a hard stop before and after the swap (`portable_update.py`) | 11 of 11 |
+| `updates_lifecycle.py`, which also opens a `v0.1.0` database | passed |
+| `flatpak_update.py` | 11 of 11 |
+| Update on a 40 MB disk | refused with `not_enough_space`; the old version still opens |
+
+**Covered by tests with real files:** signed AppImage and `.tar`, a chosen newer `.tar`, forged bytes, a Slackware package signed as `tar`, the user's own files, an edited menu entry, a stop at six points, and the new file kept reserved during an interrupted update.
+
+**Deliberate breaks, in the working copy:** 11 of 12 caught, two of them only after tests were added. Not caught: skipping the second digest check while an AppImage is copied, because the check just before it stops the same case.
+
+**Found while building:** signed AppImages without their own version were never offered an update, and a database from a newer manager was only recognised when it had more migrations. Step 1 fixes both. The plan's two renames became one swap (D55).
+
+**Not run:** choosing a file in the real file window, a real published AppImage, the three test machines, Fedora and Arch, memory and launch time, signed Flatpak tests, Orca, hosted CI.
+
+**Next:** S28.b, following the guide, in a cheaper-model session when the owner says so.
+
 ### Handoff archive · 2026-12-27
 
 **Historical. Not current.** This is the full text of `AGENT_CONTEXT.md` before it was shortened. Only its headings and link paths were adapted to this file. For the current state read [AGENT_CONTEXT.md](../../AGENT_CONTEXT.md).
