@@ -68,7 +68,7 @@ Provider and matrix work is part of the **current** card's evidence even when CI
 
 **Receipt changes:** add a versioned reader before writing a new format. Keep backup bytes and old digest until a staged new receipt, SQL digest and launcher agree. Unknown schema version disables mutation for that copy. A change in catalog or directory schema invalidates only rebuildable data; preserve trust high-water marks and the installed registry.
 
-**Failed startup / DB restore:**
+#### Failed startup / DB restore
 
 1. Stop all manager writers. Preserve the damaged database, relevant SQLite side files, receipts and manager-owned logs in a private recovery area. Do not touch provider storage.
 2. Identify the last verified backup compatible with the selected manager build. Validate integrity and metadata in a separate directory. If no trustworthy backup exists, offer read-only receipt discovery and explicit reconciliation; never initialize an empty registry over unknown apps.
