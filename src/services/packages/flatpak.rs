@@ -553,7 +553,6 @@ pub fn remove(reference: &str) -> Result<(), FlatpakError> {
     let transaction =
         libflatpak::Transaction::for_installation(&installation, Option::<&libflatpak::gio::Cancellable>::None)
             .map_err(|error| FlatpakError::new("transaction_failed", error.to_string()))?;
-    transaction.set_disable_prune(true);
     transaction
         .add_uninstall(&wanted.format())
         .map_err(|error| FlatpakError::new("transaction_failed", error.to_string()))?;

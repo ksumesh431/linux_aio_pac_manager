@@ -124,6 +124,15 @@ async fn unreadable_flatpak_folders_never_look_like_a_removed_app(_app: Applicat
     Ok(())
 }
 
+/// Whether Flatpak still stores a version on disk.
+fn stored(commit: &str) -> bool {
+    std::path::PathBuf::from(std::env::var("XDG_DATA_HOME").unwrap())
+        .join("flatpak/repo/objects")
+        .join(&commit[..2])
+        .join(format!("{}.commit", &commit[2..]))
+        .exists()
+}
+
 #[ignore = "lab fixture: needs the signed Flatpak repository and isolated XDG roots"]
 #[laravel::test]
 async fn removing_an_app_also_removes_its_translations(_app: Application) -> laravel::Result<()> {
@@ -132,9 +141,12 @@ async fn removing_an_app_also_removes_its_translations(_app: Application) -> lar
     flatpak_user(&["install", "--noninteractive", "--or-update", "fixture", PHRASES]);
     flatpak_user(&["install", "--noninteractive", "--or-update", "fixture", REFERENCE]);
     assert!(flatpak::observe_any(PHRASES_LOCALE).unwrap().is_some());
+    let commit = flatpak::observe(PHRASES).unwrap().unwrap().commit;
+    assert!(stored(&commit));
 
     flatpak::remove(PHRASES).unwrap();
 
+    assert!(!stored(&commit), "a removed app frees its files");
     assert!(flatpak::observe(PHRASES).unwrap().is_none());
     assert!(flatpak::observe_any(PHRASES_LOCALE).unwrap().is_none());
     assert!(flatpak::observe_any(RUNTIME).unwrap().is_some(), "the runtime stays");
