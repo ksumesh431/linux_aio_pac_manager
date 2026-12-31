@@ -2171,6 +2171,32 @@ The change was built in a separate copy, cut into three patches and replayed on 
 
 **Next:** S29 has no guide. Write it first; facts are at the end of the [S28.a guide](guides/S28.a.md#finish).
 
+### S29-01 · S29 guide written and replayed
+
+**Date:** 2026-12-31 · **Base:** `ed90e43` · **Card:** S29, not started. No file in `src/`, `resources/` or `tests/` changed in this repository.
+
+The change was built in a separate copy with Flatpak 1.18.4 and libflatpak crate 0.7, cut into three patches and replayed on a clean clone with [the guide](guides/S29.md). PikaOS, Plasma Wayland.
+
+| Check on the clean clone | Result |
+|---|---|
+| Full suite, step 1 | 293 passed, 0 failed, 72 ignored |
+| Full suite, step 2 | first run 292 passed, 1 failed (`database is locked` while starting a test); repeated 293 passed, 0 failed |
+| fmt, clippy with and without `flatpak`, types, frontend check and build | clean |
+| Signed Flatpak tests, steps 1 and 2 | 15 and 21 passed; 1 failed each time, the known missing GTK test app |
+| Update by keyboard in the real window, with a hard stop before and after the switch | 11 of 11 |
+| `update_review.py`, built with and without Flatpak | 15 of 15 each |
+| Calculator from Flathub: install, outside change to the previous version, Check, update, remove | passed; the update took about 1 s and the shared runtime did not change |
+
+**The replay corrected the guide:** its first signed-test command failed one test with `Invalid cross-device link`, because the temporary folder was on another disk. The corrected command was run as written for both steps.
+
+**Deliberate breaks, in the working copy:** seven of eight caught. Removing the last look at the installed version before the switch is not caught, because the comparison of the reviewed steps stops the same case. A new test covers the behavior.
+
+**Found while building:** removing a Flatpak app does not free its files; this is in published `v0.1.1` and step 1 fixes it. Updates had the same gap; step 2 closes it. Two rules in the plan did not fit what Flatpak offers and were changed (D54).
+
+**Not run:** the three test machines, Fedora and Arch, memory and launch time, Orca, hosted CI.
+
+**Next:** S29, following the guide, in a cheaper-model session when the owner says so.
+
 ### Handoff archive · 2026-12-27
 
 **Historical. Not current.** This is the full text of `AGENT_CONTEXT.md` before it was shortened. Only its headings and link paths were adapted to this file. For the current state read [AGENT_CONTEXT.md](../../AGENT_CONTEXT.md).

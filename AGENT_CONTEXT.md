@@ -1,22 +1,22 @@
 # AIO PAC Manager — current handoff
 
-**Updated:** 2026-12-30 · **Active card:** [S29](docs/plan/work/06-updates.md#s29), guide not written · **Released:** `v0.1.1` (tag on `6c46001`), `v0.1.0` · **Limit:** 12 KB; move finished detail to the [ledger](docs/plan/evidence.md).
+**Updated:** 2026-12-31 · **Active card:** [S29](docs/plan/work/06-updates.md#s29), guide ready, not started · **Released:** `v0.1.1` (tag on `6c46001`), `v0.1.0` · **Limit:** 12 KB; move finished detail to the [ledger](docs/plan/evidence.md).
 
 Everything this page held before 2026-12-27 is in the [handoff archive](docs/plan/evidence.md#handoff-archive--2026-12-27).
 
 ## Next exact action
 
-1. **Write the S29 guide** in a stronger session, from the facts at the end of the [S28.a guide](docs/plan/guides/S28.a.md#finish). Do not start S29 without it.
+1. **Implement S29** by following the [S29 guide](docs/plan/guides/S29.md) step by step, when the owner says so. Its three patches are tested; nothing of it is in `src/` yet.
 2. `main` is ahead of GitHub. Push only when the owner asks.
 
 ## Starting a new chat
 
 Nothing needs to be explained again. Read this page, then the [guide](docs/plan/guides/README.md) of the first unfinished card above, and continue there.
 
-- **What the owner wants.** Most coding will be done by a cheaper, low-effort model, so documents must be detailed, tested and step by step (D47). A stronger session writes the next guide just before it is needed. Explain things to the owner in plain language and be clear about what was not tested.
+- **What the owner wants.** Most coding will be done by a cheaper, low-effort model, so documents must be detailed, tested and step by step (D47). A stronger session only writes and tests the next guide, just before it is needed; it does not implement cards (owner, 2026-12-31). Explain things to the owner in plain language and be clear about what was not tested.
 - **What happened on 2026-12-27.** The whole plan was reviewed; the owner approved the new order, six working rules and the guides. The fixes for S27.a and S27.d and the S27.c split were built and tested in a separate Linux copy, then stored as patches and a script in `docs/plan/guides/`. S27, S27.a and S27.d were then closed.
 - **Waiting for the owner.** Q16, before S33. Required reviewers stay off until the project is almost complete (D50): a tag signs and publishes at once. Remind the owner before S36.
-- **History.** Decisions D41–D53 are in the [decision record](docs/plan/02-architecture.md#decision-record); findings and test results are in S27-02 to [S28-02](docs/plan/evidence.md#s28-02--s28a-done).
+- **History.** Decisions D41–D54 are in the [decision record](docs/plan/02-architecture.md#decision-record); findings and test results are in S27-02 to [S29-01](docs/plan/evidence.md#s29-01--s29-guide-written-and-replayed).
 
 ## Read in this order
 
@@ -52,6 +52,7 @@ Nothing needs to be explained again. Read this page, then the [guide](docs/plan/
 - **`tests/installations.rs` fails in about 2% of parallel runs** with `in_use`; removing a damaged guest record leaves its image on disk ([S27-09](docs/plan/evidence.md#s27-09--s27d-steps-1-and-2-done-q17-open)).
 - **Update checks reach few real apps.** Flatpak, host, guest and downloaded portable apps all report that no check is available until their cards land.
 - **`v0.1.1` only:** pressing Cancel while an install or removal is running leaves it at "applying" until the app restarts. Fixed on `main` by S28.a.
+- **All versions:** removing a Flatpak app does not free its disk space. Step 1 of the S29 guide fixes it.
 - Slackware guest packages do not resolve missing dependencies.
 - **AUR recipes cannot be built on users' computers:** the builder image is not published.
 
@@ -59,7 +60,7 @@ Nothing needs to be explained again. Read this page, then the [guide](docs/plan/
 
 - One per-user Linux app. Only the embedded desktop may manage the machine; the browser build is preview-only (D02).
 - Hybrid installs (D40): matching packages install on the host after authorization; foreign ones run in one persistent rootless Podman container per app that shares the host home.
-- Outside updates of the same Flatpak or host package are accepted (D41). Every state has a way out (D45). Changed portable files open again only after the user accepts them (D48). Flatpak lists refresh in the background and are paged (D49). Installs bring in the same packages as a terminal, and no fix may name one app (D52). Low-effort work follows a guide (D47).
+- Outside updates of the same Flatpak or host package are accepted (D41). Every state has a way out (D45). Changed portable files open again only after the user accepts them (D48). Flatpak lists refresh in the background and are paged (D49). Installs bring in the same packages as a terminal, and no fix may name one app (D52). Flatpak updates never pin a commit and never change a shared runtime (D54). Low-effort work follows a guide (D47).
 - Phase 2 order and the `v0.1.1` and `v0.2.0` releases (D42, D46). Phase 2 accessibility gate (D44).
 - Supported hosts: Ubuntu 24.04 and 26.04, Fedora 43 and Arch, x86_64. Ubuntu is tested on 24.04 only from now on (D50); later release notes must say so. Guest support covers Ubuntu, Fedora and Arch; other guest formats are not officially supported (D38, D39).
 - Accessibility has never been passed. The earlier waivers (S01, S10, S23) cover only those cards.

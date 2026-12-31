@@ -14,7 +14,8 @@ A **card** says what must be true. A **guide** says exactly how to get there: wh
 | S27.b | [S27.b.md](S27.b.md) | Done. `v0.1.1` published. |
 | S27.c | [S27.c.md](S27.c.md) | Done. |
 | S28.a | [S28.a.md](S28.a.md) | Done, see [S28-02](../evidence.md#s28-02--s28a-done). |
-| S29 and later | none | **Guide needed**, one card ahead. Facts for S29 are at the end of the S28.a guide. |
+| S29 | [S29.md](S29.md) | **Ready.** Replayed on a clean copy; not started. |
+| S28.b and later | none | **Guide needed**, one card ahead. Facts for S28.b are at the end of the S29 guide. |
 
 Later guides are not written early on purpose: each card moves and changes the code the next guide must quote.
 
@@ -48,7 +49,7 @@ cargo test --locked --no-fail-fast 2>&1 | tee /tmp/aio-test.log | grep -E '^test
 awk '/^test result/ {p+=$4; f+=$6; i+=$8} END {print p " passed, " f " failed, " i " ignored"}' /tmp/aio-test.log
 ```
 
-**Two failures that can come from the machine and not from the change:** `timed out waiting for a database connection` (a busy disk; `sync` above lets it settle) and `in_use` in `tests/installations.rs` (a known defect). If **every** failure has one of these two messages, wait a minute and run the fast check once more. Record both results. Continue only if the second run shows the expected totals. Stop at any other failure.
+**Failures that can come from the machine and not from the change:** `timed out waiting for a database connection` and `database is locked` (a busy disk; `sync` above lets it settle), and `in_use` in `tests/installations.rs` (a known defect). If **every** failure has one of these messages, wait a minute and run the fast check once more. Record both results. Continue only if the second run shows the expected totals. Stop at any other failure.
 
 **Full check**, before a card is finished:
 
@@ -76,10 +77,11 @@ Expected test totals. Run them as a normal user, not as root: three tests check 
 | `v0.1.1` and S27.c as finished | 279 | 0 | 72 |
 | S28.a step 1 | 280 | 0 | 72 |
 | S28.a steps 2 and 3 | 293 | 0 | 72 |
+| S29, all steps | 293 | 0 | 72 |
 
 ## Applying a patch
 
-The files in [`patches/`](patches) are complete, tested changes. S27 patches were made against `0a532cf`, S28.a patches against `9159e6d`. They are applied in the order the guides give.
+The files in [`patches/`](patches) are complete, tested changes. S27 patches were made against `0a532cf`, S28.a patches against `9159e6d`, S29 patches against `ed90e43`. They are applied in the order the guides give.
 
 ```sh
 P=docs/plan/guides/patches/NAME.patch
