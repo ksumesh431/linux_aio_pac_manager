@@ -108,7 +108,7 @@ Start S27 only at the recorded [Phase 2 entry gate](../README.md#phase-2). Follo
 
 **Manual portable update and file publication · R28/R29 · after S29.** End result: exact AppImage and tar updates retain their own installation key, launcher and data and recover to a verified revision after interruption.
 
-**Not started. Guide:** [S28.b](../guides/S28.b.md), with tested code ([D55](../02-architecture.md#decision-record)). **Read:** [update request/review](../16-updates.md#request-and-review-shapes), [manual file replacements](../16-updates.md#manual-file-replacements), [transaction and recovery](../16-updates.md#update-transaction), [portable contract](../16-updates.md#portable), [E28.b](../13-scenarios.md#e28b).
+**Built, hosted CI open** ([S28-04](../evidence.md#s28-04--s28b-built-hosted-ci-open)). **Guide:** [S28.b](../guides/S28.b.md), with tested code ([D55](../02-architecture.md#decision-record)). **Read:** [update request/review](../16-updates.md#request-and-review-shapes), [manual file replacements](../16-updates.md#manual-file-replacements), [transaction and recovery](../16-updates.md#update-transaction), [portable contract](../16-updates.md#portable), [E28.b](../13-scenarios.md#e28b).
 
 1. Extend F11 for signed AppImage/tar successors, local known-ID replacements, invalid bytes and duplicate target digest. Add portable slot reservations in a forward migration. Existing install paths must honor them.
 2. Extract reusable **private** entry population from the existing installer where necessary. Plan for the exact candidate or validated native intake item, using the same classifier and verified immutable pins. Add **Review update** and **Select a newer file…** for portable rows; the file route opens the native file window itself.

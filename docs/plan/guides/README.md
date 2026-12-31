@@ -15,7 +15,7 @@ A **card** says what must be true. A **guide** says exactly how to get there: wh
 | S27.c | [S27.c.md](S27.c.md) | Done. |
 | S28.a | [S28.a.md](S28.a.md) | Done, see [S28-02](../evidence.md#s28-02--s28a-done). |
 | S29 | [S29.md](S29.md) | Built, see [S29-02](../evidence.md#s29-02--s29-built-hosted-ci-open). Hosted CI still to run. |
-| S28.b | [S28.b.md](S28.b.md) | **Ready.** Replayed on a clean copy, see [S28-03](../evidence.md#s28-03--s28b-guide-written-and-replayed). |
+| S28.b | [S28.b.md](S28.b.md) | Built, see [S28-04](../evidence.md#s28-04--s28b-built-hosted-ci-open). Hosted CI still to run. |
 | S29.a and later | none | **Guide needed**, one card ahead. Facts for S29.a are at the end of the S28.b guide. |
 
 Later guides are not written early on purpose: each card moves and changes the code the next guide must quote.

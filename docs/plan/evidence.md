@@ -2248,6 +2248,34 @@ The change was built in a separate copy, cut into three patches and replayed on 
 
 **Next:** S28.b, following the guide, in a cheaper-model session when the owner says so.
 
+### S28-04 · S28.b built, hosted CI open
+
+**Date:** 2026-12-31 · **Commits:** `3d8fc91`, `3000cad`, `70e3616` · **Card:** S28.b · **Guide:** followed as written; every step matched on the first run.
+
+| Check | Result |
+|---|---|
+| All tests, steps 1, 2 and 3 | 293, 303 and 304 passed; 0 failed; 72, 73 and 73 ignored |
+| Full check on `70e3616`: fmt, clippy with and without `flatpak`, types, frontend check, build, all tests | clean; 304 passed, 0 failed, 73 ignored |
+| Update on a 40 MB disk | refused; the old version still opens |
+| Update by keyboard, and a hard stop before and after the swap (`tests/e2e/portable_update.py`, keys through WebDriver) | 11 of 11 on GNOME Wayland, GNOME Xorg and Plasma Xorg (Ubuntu 24.04 VMs) and on PikaOS Plasma Wayland, there built with and without Flatpak |
+| Real GTK file window, driven with `xdotool` on GNOME Xorg and Plasma Xorg | 4 of 4 each: closing it changes nothing, the unsigned warning, one app with the new version, start from the menu entry with the manager closed |
+| `flatpak_update.py` and `updates_lifecycle.py` | 11 of 11; passed |
+| Signed Flatpak tests | 21 passed; 1 failed, the known missing GTK test app |
+| X06 (`upgrade`, `recovery`, `library`) | 20 passed |
+| Data made by the published `v0.1.1` program, opened with this build | one migration added, the app is listed and can be updated. `v0.1.1` then refuses that data and changes nothing. |
+| Launch p95 cold, two runs of 20 | before 0.982 and 0.972 s, after 0.955 and 0.966 s |
+| Launch p95 warm, two runs of 20 | before 0.945 and 0.946 s, after 0.952 and 0.968 s |
+| Memory over six fresh starts each, about 25 s settle, several windows at once | median before 199.5 MiB, after 197.9 MiB |
+| Stripped release binary | before 56,895,088 bytes, after 57,190,640 bytes |
+
+"Before" is the S29 build.
+
+**Not tested:** hosted CI, the file window on Wayland, a real published AppImage, Fedora and Arch, the 5-minute idle run, Orca, the release packages.
+
+**For the `v0.2.0` release notes:** after the first start of the new version, `v0.1.1` no longer opens the same data.
+
+**Next:** hosted CI after the push, then the S29.a guide.
+
 ### Handoff archive · 2026-12-27
 
 **Historical. Not current.** This is the full text of `AGENT_CONTEXT.md` before it was shortened. Only its headings and link paths were adapted to this file. For the current state read [AGENT_CONTEXT.md](../../AGENT_CONTEXT.md).
