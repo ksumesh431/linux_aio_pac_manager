@@ -32,6 +32,7 @@ pub struct InstallationRow {
     pub can_check: bool,
     pub can_accept_changes: bool,
     pub can_update_check: bool,
+    pub can_select_file: bool,
     pub can_remove_missing: bool,
     pub removal_mode: Option<&'static str>,
     pub open_update_key: Option<String>,
@@ -138,6 +139,7 @@ impl InstallationRow {
     fn from_installation(installation: Installation, update: UpdateView, open_update_key: Option<String>) -> Self {
         let removal_mode = installation.removal_mode();
         let can_accept_changes = installation.can_accept_changes();
+        let can_select_file = installation.can_update_from_file();
         let Installation {
             public_key,
             revision,
@@ -187,6 +189,7 @@ impl InstallationRow {
             can_check: installed || needs_repair,
             can_accept_changes,
             can_update_check: installed,
+            can_select_file,
             can_remove_missing: matches!(removal_mode, Some("missing_entry" | "forget")),
             removal_mode,
             open_update_key,

@@ -116,6 +116,10 @@ function Installed({ installations, updateFilter, updateCount }: Props) {
         () => Object.fromEntries(rows.map((row) => [row.installationKey, requestKey()])),
         [installations],
     );
+    const fileKeys = useMemo(
+        () => Object.fromEntries(rows.map((row) => [row.installationKey, requestKey()])),
+        [installations],
+    );
     const batchUpdateKey = useMemo(() => requestKey(), [installations]);
 
     useEffect(() => {
@@ -477,6 +481,30 @@ function Installed({ installations, updateFilter, updateCount }: Props) {
                                                             className="rounded-md border border-[#1d4ed8]/40 px-3 py-1.5 text-xs font-medium text-[#1d4ed8] disabled:opacity-50 dark:border-[#93b4ff]/40 dark:text-[#93b4ff]"
                                                         >
                                                             Review update
+                                                        </button>
+                                                    </>
+                                                )}
+                                            </Form>
+                                        )}
+                                        {row.canSelectFile && (
+                                            <Form
+                                                action={`/installations/${row.installationKey}/file-updates`}
+                                                method="post"
+                                            >
+                                                {({ processing }) => (
+                                                    <>
+                                                        <input
+                                                            type="hidden"
+                                                            name="request_key"
+                                                            value={fileKeys[row.installationKey]}
+                                                        />
+                                                        <input type="hidden" name="revision" value={row.revision} />
+                                                        <button
+                                                            type="submit"
+                                                            disabled={processing}
+                                                            className="rounded-md border border-[#1b1b18]/15 px-3 py-1.5 text-xs font-medium disabled:opacity-50 dark:border-white/20"
+                                                        >
+                                                            Select a newer file…
                                                         </button>
                                                     </>
                                                 )}

@@ -7,6 +7,7 @@ pub mod flatpak_install_plans;
 pub mod install_plans;
 pub mod installation_change_acceptances;
 pub mod installation_checks;
+pub mod installation_file_updates;
 pub mod installation_launches;
 pub mod installation_reveals;
 pub mod installations;

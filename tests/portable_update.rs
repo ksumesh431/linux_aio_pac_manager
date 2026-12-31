@@ -17,6 +17,7 @@ use app::services::operations::{
 };
 use app::services::update_operation::UpdatePlan;
 use laravel::testing::prelude::*;
+use laravel_rust_tauri::testing::TauriFake;
 use stopping::{Stop, Stopping};
 use tempfile::{TempDir, tempdir};
 
@@ -447,4 +448,42 @@ async fn a_full_disk_changes_nothing(_app: Application) -> laravel::Result<()> {
     lab.assert_no_leftovers(&planned.public_key);
     assert!(lab.opens().await);
     Ok(())
+}
+
+#[laravel::test]
+async fn the_file_button_leads_to_the_review(app: Application) -> laravel::Result<()> {
+    let lab = Lab::installed().await;
+    let fake = TauriFake::new().with_data_dir(&lab.data);
+    let _tauri = app.swap(fake.handle());
+    app.get("/installed")
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("installations.data.0.canSelectFile", true);
+
+    let url = format!("/installations/{}/file-updates", lab.key);
+    let revision = lab.row().await.revision;
+    let body = |revision: i64| serde_json::json!({ "request_key": generate_key(), "revision": revision });
+    fake.script_open_files(None);
+    app.post(&url).json(body(revision)).await.assert_redirect();
+    app.post(&url).json(body(revision + 1)).await.assert_redirect();
+    assert_eq!(updates().await, 0);
+
+    fake.script_open_files(Some(vec![lab.file("newer.tar", ID, "1.10.0", &[])]));
+    let response = app.post(&url).json(body(revision)).await;
+    assert!(response.header("location").unwrap().contains("/activity/"));
+    operations::run_until_idle(&lab.provider, 8).await.unwrap();
+    assert_eq!(updates().await, 1);
+    let operation = Operation::query()
+        .filter(Operation::kind.eq(KIND_UPDATE))
+        .first()
+        .await?
+        .unwrap();
+    assert_eq!(operation.state, "awaiting_review", "{:?}", operation.error_code);
+    Ok(())
+}
+
+async fn updates() -> usize {
+    let all = Operation::query().filter(Operation::kind.eq(KIND_UPDATE)).get().await;
+    all.unwrap().len()
 }

@@ -34,6 +34,7 @@ export interface InstallationRow {
     canCheck: boolean;
     canAcceptChanges: boolean;
     canUpdateCheck: boolean;
+    canSelectFile: boolean;
     canRemoveMissing: boolean;
     removalMode: 'remove' | 'missing_entry' | 'forget' | null;
     openUpdateKey: string | null;

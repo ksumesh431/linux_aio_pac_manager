@@ -37,6 +37,15 @@ pub struct Installation {
 }
 
 impl Installation {
+    /// True when a chosen file can prove that it is a newer version of this app.
+    pub fn can_update_from_file(&self) -> bool {
+        self.state == "installed"
+            && matches!(self.provider.as_str(), "appimage" | "tar")
+            && self.source_key.is_none()
+            && !self.native_id.starts_with("local.")
+            && crate::services::updates::portable_version(&self.version).is_some()
+    }
+
     /// True when a check found changed files that the user may accept.
     pub fn can_accept_changes(&self) -> bool {
         matches!(self.provider.as_str(), "appimage" | "tar")
