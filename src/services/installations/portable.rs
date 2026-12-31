@@ -74,6 +74,15 @@ pub struct TarPlan {
     pub warnings: Vec<String>,
 }
 
+/// The file's own version. Most files carry none, so the signed offer it was
+/// downloaded from comes next.
+pub(super) fn installed_version(own: Option<&str>, intent: &Intent) -> String {
+    own.or(intent.offer_version.as_deref())
+        .filter(|version| !version.trim().is_empty())
+        .unwrap_or("unknown")
+        .to_owned()
+}
+
 /// Inspect the staged bytes and build the exact install review.
 pub async fn plan_install(
     paths: &DesktopPaths,
@@ -128,18 +137,7 @@ pub async fn plan_install(
         .unwrap_or_else(|| format!("local.{}", &source_sha256[..16]));
     let ownership_key = ownership_key(&native_id, &info.arch);
 
-    if let Some(existing) = Installation::query()
-        .filter(Installation::ownership_key.eq(&ownership_key))
-        .filter(Installation::state.ne("removed"))
-        .first()
-        .await
-        .map_err(database_failure)?
-    {
-        return Err(PlanFailure::new(
-            "already_installed",
-            format!("{} is already installed", existing.display_name),
-        ));
-    }
+    slots::require_free_to_plan(&ownership_key).await?;
     if paths.app_dir(&installation_key).exists() {
         return Err(PlanFailure::new(
             "already_installed",
@@ -161,7 +159,7 @@ pub async fn plan_install(
         provider: PROVIDER.to_owned(),
         profile: PROFILE.to_owned(),
         native_id,
-        version: info.metadata.version.clone().unwrap_or_else(|| "unknown".to_owned()),
+        version: installed_version(info.metadata.version.as_deref(), intent),
         arch: info.arch.clone(),
         channel: "local".to_owned(),
         display_name,
@@ -266,18 +264,7 @@ pub async fn plan_tar_install(
         .unwrap_or_else(|| format!("local.{}", &source_sha256[..16]));
     let arch = host_arch().to_owned();
     let ownership_key = ownership_key(&native_id, &arch);
-    if let Some(existing) = Installation::query()
-        .filter(Installation::ownership_key.eq(&ownership_key))
-        .filter(Installation::state.ne("removed"))
-        .first()
-        .await
-        .map_err(database_failure)?
-    {
-        return Err(PlanFailure::new(
-            "already_installed",
-            format!("{} is already installed", existing.display_name),
-        ));
-    }
+    slots::require_free_to_plan(&ownership_key).await?;
     if paths.app_dir(&installation_key).exists() {
         return Err(PlanFailure::new(
             "already_installed",
@@ -328,7 +315,7 @@ pub async fn plan_tar_install(
         provider: TAR_PROVIDER.to_owned(),
         profile: PROFILE.to_owned(),
         native_id,
-        version: preview.metadata.version.clone().unwrap_or_else(|| "unknown".to_owned()),
+        version: installed_version(preview.metadata.version.as_deref(), intent),
         arch,
         channel: "local".to_owned(),
         display_name,
@@ -397,16 +384,7 @@ pub(super) async fn apply_install(
         return Err(Failure::Known("already_installed".to_owned()));
     }
     let ownership = ownership_key(&plan.native_id, &plan.arch);
-    if Installation::query()
-        .filter(Installation::ownership_key.eq(&ownership))
-        .filter(Installation::state.ne("removed"))
-        .first()
-        .await
-        .map_err(|error| Failure::Known(format!("database:{error}")))?
-        .is_some()
-    {
-        return Err(Failure::Known("already_installed".to_owned()));
-    }
+    slots::require_free(&ownership).await?;
 
     // I1: reserve the slot before any other effect.
     let origin_json = serde_json::json!({
@@ -508,16 +486,7 @@ pub(super) async fn apply_tar_install(
         return Err(Failure::Known("already_installed".to_owned()));
     }
     let ownership = ownership_key(&plan.native_id, &plan.arch);
-    if Installation::query()
-        .filter(Installation::ownership_key.eq(&ownership))
-        .filter(Installation::state.ne("removed"))
-        .first()
-        .await
-        .map_err(|error| Failure::Known(format!("database:{error}")))?
-        .is_some()
-    {
-        return Err(Failure::Known("already_installed".to_owned()));
-    }
+    slots::require_free(&ownership).await?;
 
     let origin_json = serde_json::json!({
         "kind": if plan.source_key.is_some() { "source" } else { "file" },

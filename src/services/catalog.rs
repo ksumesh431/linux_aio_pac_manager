@@ -1095,6 +1095,7 @@ pub struct PreparedOffer {
     pub offer_key: String,
     pub native_id: String,
     pub channel: String,
+    pub version: String,
     pub profile: String,
     pub target: Option<String>,
 }
@@ -1529,6 +1530,7 @@ pub async fn prepare_offer(
         offer_key: offer_key.to_owned(),
         native_id,
         channel,
+        version,
         profile,
         target,
     })

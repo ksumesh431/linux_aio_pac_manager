@@ -1123,7 +1123,11 @@ enum Decision {
 }
 
 fn decide(installed_version: &str, installed_pin: &str, offers: &[StreamOffer]) -> Decision {
-    let Some(installed) = portable_version(installed_version) else {
+    // An app installed before its version was recorded is current while the list names its file.
+    let listed = || offers.iter().find(|offer| offer.artifact_pin == installed_pin);
+    let Some(installed) =
+        portable_version(installed_version).or_else(|| listed().and_then(|offer| portable_version(&offer.version)))
+    else {
         return Decision::Unknown(REASON_VERSION_UNKNOWN);
     };
     if offers.is_empty() {

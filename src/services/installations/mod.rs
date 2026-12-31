@@ -34,6 +34,7 @@ mod portable;
 mod recipe;
 mod rpm;
 mod slackware;
+mod slots;
 mod xbps;
 
 pub use apk::*;

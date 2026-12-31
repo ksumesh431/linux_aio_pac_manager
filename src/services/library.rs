@@ -15,7 +15,7 @@ pub const DATABASE_FILE: &str = "aio-pac-manager.sqlite";
 const RECEIPT_LIMIT: usize = 64 * 1024;
 
 /// Every migration compiled into the first supported release schema.
-pub const KNOWN_MIGRATIONS: [&str; 10] = [
+pub const KNOWN_MIGRATIONS: [&str; 11] = [
     "0001_01_01_000000_create_users_table",
     "0001_01_01_000001_create_cache_table",
     "0001_01_01_000002_create_jobs_table",
@@ -26,6 +26,7 @@ pub const KNOWN_MIGRATIONS: [&str; 10] = [
     "2026_12_12_040000_create_directory_state_table",
     "2026_12_12_050000_add_catalog_group_columns",
     "2026_12_18_000000_add_update_bindings_and_installation_updates",
+    "2026_12_31_000000_create_installation_slot_reservations_table",
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -280,7 +281,8 @@ pub fn verify_schema_compatibility(paths: &DesktopPaths) -> Result<(), LibraryEr
     let names: Vec<String> = rows
         .collect::<Result<Vec<_>, _>>()
         .map_err(|error| LibraryError::Backup(error.to_string()))?;
-    if names.len() > KNOWN_MIGRATIONS.len() {
+    let newest = KNOWN_MIGRATIONS[KNOWN_MIGRATIONS.len() - 1];
+    if names.len() > KNOWN_MIGRATIONS.len() || names.iter().any(|name| name.as_str() > newest) {
         return Err(LibraryError::NewerSchema);
     }
     Ok(())

@@ -79,6 +79,8 @@ pub struct Intent {
     #[serde(default)]
     pub offer_channel: Option<String>,
     #[serde(default)]
+    pub offer_version: Option<String>,
+    #[serde(default)]
     pub generation: Option<String>,
     #[serde(default)]
     pub source_revision: Option<i64>,
@@ -763,6 +765,14 @@ pub async fn recover_pending(workspace: Option<&Path>) -> Result<(), OperationEr
     .update()
     .await?;
 
+    db::query!(
+        "DELETE FROM installation_slot_reservations WHERE NOT EXISTS (SELECT 1 FROM operations \
+         WHERE operations.public_key = installation_slot_reservations.operation_key \
+         AND operations.state NOT IN ('succeeded', 'failed', 'cancelled'))"
+    )
+    .delete()
+    .await?;
+
     if let Some(workspace) = workspace {
         recover_terminal_offer_staging(workspace).await?;
     }
@@ -1397,6 +1407,7 @@ async fn plan_operation<P: OperationProvider>(operation: Operation, provider: &P
                 inner.offer_key = Some(prepared.offer_key);
                 inner.offer_native_id = Some(prepared.native_id);
                 inner.offer_channel = Some(prepared.channel);
+                inner.offer_version = Some(prepared.version);
                 inner.target = prepared.target.clone();
                 let result = if is_apt {
                     if plan_deb_branch(&operation, &mut plan, workspace, &inner, selected.as_deref()).await? {

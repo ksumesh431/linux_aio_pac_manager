@@ -288,7 +288,7 @@ def run_prior_schema_smoke(root: Path) -> None:
     process = port = session = None
     try:
         process, port, session = live.start_driver(str(root / "prior"), CA)
-        assert db_scalar(database, "SELECT count(*) FROM migrations")[0] == 10
+        assert db_scalar(database, "SELECT count(*) FROM migrations")[0] == 11
         after = db_scalar(database, "SELECT public_key, receipt_digest FROM installations ORDER BY public_key")
         assert before == after, "prior receipts changed during migration"
         live.execute(port, session, "location.href = '/installed'; return true;")
