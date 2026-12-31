@@ -137,7 +137,7 @@ function UpdateDetails({ update }: { update: UpdatePlan }) {
                 <dd>{size(update.details.diskBytes)}</dd>
                 <dt className={label}>Your data</dt>
                 <dd>{update.retainedDataLabel}</dd>
-                <dt className={label}>New file</dt>
+                <dt className={label}>Exact version</dt>
                 <dd className="break-all font-mono text-xs">{update.candidatePin}</dd>
             </dl>
         </section>

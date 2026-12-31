@@ -112,6 +112,10 @@ function Installed({ installations, updateFilter, updateCount }: Props) {
         () => Object.fromEntries(rows.map((row) => [row.installationKey, requestKey()])),
         [installations],
     );
+    const reviewKeys = useMemo(
+        () => Object.fromEntries(rows.map((row) => [row.installationKey, requestKey()])),
+        [installations],
+    );
     const batchUpdateKey = useMemo(() => requestKey(), [installations]);
 
     useEffect(() => {
@@ -442,6 +446,37 @@ function Installed({ installations, updateFilter, updateCount }: Props) {
                                                             className="rounded-md border border-[#1b1b18]/15 px-3 py-1.5 text-xs font-medium disabled:opacity-50 dark:border-white/20"
                                                         >
                                                             Accept changes…
+                                                        </button>
+                                                    </>
+                                                )}
+                                            </Form>
+                                        )}
+                                        {row.update.canPlan && (
+                                            <Form action="/update-plans" method="post">
+                                                {({ processing }) => (
+                                                    <>
+                                                        <input
+                                                            type="hidden"
+                                                            name="request_key"
+                                                            value={reviewKeys[row.installationKey]}
+                                                        />
+                                                        <input
+                                                            type="hidden"
+                                                            name="installation_key"
+                                                            value={row.installationKey}
+                                                        />
+                                                        <input type="hidden" name="revision" value={row.revision} />
+                                                        <input
+                                                            type="hidden"
+                                                            name="candidate_digest"
+                                                            value={row.update.candidateDigest ?? ''}
+                                                        />
+                                                        <button
+                                                            type="submit"
+                                                            disabled={processing}
+                                                            className="rounded-md border border-[#1d4ed8]/40 px-3 py-1.5 text-xs font-medium text-[#1d4ed8] disabled:opacity-50 dark:border-[#93b4ff]/40 dark:text-[#93b4ff]"
+                                                        >
+                                                            Review update
                                                         </button>
                                                     </>
                                                 )}

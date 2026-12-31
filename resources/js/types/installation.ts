@@ -9,6 +9,7 @@ export interface UpdateView {
     candidateVersion: string | null;
     candidateSourceLabel: string | null;
     candidateArtifactPin: string | null;
+    candidateDigest: string | null;
     canPlan: boolean;
 }
 
