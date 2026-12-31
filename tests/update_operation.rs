@@ -124,6 +124,7 @@ impl OperationProvider for Store {
             disk_bytes: Some(4_000_000),
             required_acknowledgements: vec!["new_permissions".to_owned()],
             warnings: vec!["This version asks for network access.".to_owned()],
+            ..UpdateDetails::default()
         })
     }
 

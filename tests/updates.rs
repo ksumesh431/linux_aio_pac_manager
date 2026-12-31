@@ -1,4 +1,6 @@
 mod common;
+#[path = "common/stopping.rs"]
+mod stopping;
 
 use std::fs;
 use std::io::Write;
@@ -7,7 +9,7 @@ use app::models::{Installation, InstallationUpdate, Operation, Source};
 use app::services::catalog;
 use app::services::installations::AppImageProvider;
 use app::services::library::{generate_key, sha256_hex};
-use app::services::operations::{self, Intent, KIND_INSTALL, KIND_SOURCE_CHANGE, KIND_UPDATE_CHECK};
+use app::services::operations::{self, Intent, KIND_INSTALL, KIND_SOURCE_CHANGE, KIND_UPDATE, KIND_UPDATE_CHECK};
 use app::services::sources::{PortableOptions, SourceDefinition, VerificationInput};
 use app::services::updates::{
     self, STATUS_AVAILABLE, STATUS_BLOCKED, STATUS_CURRENT, STATUS_MANUAL_INPUT, STATUS_UNKNOWN, UpdateCheckResult,
@@ -20,6 +22,7 @@ use laravel::http::client;
 use laravel::testing::prelude::*;
 use laravel_rust_tauri::testing::TauriFake;
 use serde_json::{Value, json};
+use stopping::{Stop, Stopping};
 use tempfile::tempdir;
 
 fn signing(seed: u8) -> (SigningKey, String) {
@@ -220,6 +223,7 @@ async fn install_offer(provider: &AppImageProvider, source: &Source, offer: &cat
                 .and_then(|json| serde_json::from_str::<Value>(json).ok())
                 .and_then(|plan| {
                     plan.pointer("/tar/installationKey")
+                        .or_else(|| plan.pointer("/install/installationKey"))
                         .and_then(|value| value.as_str())
                         .map(str::to_owned)
                 })
@@ -450,7 +454,7 @@ async fn update_check_reports_only_the_matching_stream_and_preserves_the_install
         .find(|row| row["installationKey"] == installation_key)
         .unwrap();
     assert_eq!(primary["update"]["status"], "available");
-    assert_eq!(primary["update"]["canPlan"], false);
+    assert_eq!(primary["update"]["canPlan"], true);
     assert_eq!(primary["update"]["candidateVersion"], "1.10.0");
     let sentinel_row = rows
         .iter()
@@ -967,5 +971,320 @@ async fn installed_update_projection_uses_a_bounded_number_of_queries(app: Appli
         .component("Installed/Index");
     let queries = counter.load(Ordering::SeqCst);
     assert!(queries <= 10, "Installed page used {queries} queries");
+    Ok(())
+}
+
+/// A Type 2 AppImage, which names neither its ID nor its version.
+fn image_bytes(temp: &tempfile::TempDir, salt: &str) -> Vec<u8> {
+    let path = common::appimage_type2(&temp.path().join("fixture.AppImage"));
+    let mut bytes = fs::read(path).unwrap();
+    let end = bytes.len() - salt.len();
+    bytes[end..].copy_from_slice(salt.as_bytes());
+    bytes
+}
+
+fn slackware_bytes() -> Vec<u8> {
+    let mut builder = tar::Builder::new(flate2::write::GzEncoder::new(
+        Vec::new(),
+        flate2::Compression::default(),
+    ));
+    for (path, mode, data) in [
+        ("install/slack-desc", 0o644, b"clock: desc\n".to_vec()),
+        ("usr/bin/clock", 0o755, common::probe_bytes()),
+    ] {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(data.len() as u64);
+        header.set_mode(mode);
+        header.set_cksum();
+        builder.append_data(&mut header, path, data.as_slice()).unwrap();
+    }
+    builder.into_inner().unwrap().finish().unwrap()
+}
+
+fn image_entry(version: &str, bytes: &[u8]) -> Value {
+    tar_entry(
+        "Clock",
+        "org.example.Clock",
+        "appimage",
+        version,
+        "x86_64",
+        "stable",
+        bytes,
+    )
+}
+
+async fn row(key: &str) -> Installation {
+    Installation::query()
+        .filter(Installation::public_key.eq(key))
+        .first()
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+async fn check_one(provider: &AppImageProvider, installation: &Installation) -> UpdateCheckResult {
+    let target = UpdateTarget {
+        installation_key: installation.public_key.clone(),
+        revision: installation.revision,
+    };
+    results(&check_updates(provider, vec![target]).await).remove(0)
+}
+
+async fn review_update(provider: &AppImageProvider, key: &str) -> Operation {
+    let candidate = InstallationUpdate::query()
+        .filter(InstallationUpdate::installation_key.eq(key))
+        .first()
+        .await
+        .unwrap()
+        .unwrap();
+    let intent = Intent {
+        marker: "update".to_owned(),
+        installation_key: Some(key.to_owned()),
+        expected_revision: Some(row(key).await.revision),
+        candidate_digest: candidate.decision_digest,
+        ..Intent::default()
+    };
+    let operation = operations::submit(&generate_key(), KIND_UPDATE, "Clock", intent)
+        .await
+        .unwrap();
+    operations::run_until_idle(provider, 8).await.unwrap();
+    find_op(&operation.public_key).await
+}
+
+async fn confirm_update(provider: &AppImageProvider, planned: &Operation) -> Operation {
+    assert_eq!(planned.state, "awaiting_review", "{:?}", planned.error_code);
+    let digest = planned.plan_digest.clone().unwrap();
+    operations::confirm(&planned.public_key, planned.revision, &digest, &[])
+        .await
+        .unwrap();
+    operations::run_until_idle(provider, 8).await.unwrap();
+    find_op(&planned.public_key).await
+}
+
+#[laravel::test]
+async fn a_signed_archive_updates_and_forged_bytes_do_not(app: Application) -> laravel::Result<()> {
+    let temp = tempdir().unwrap();
+    let (key, public) = signing(41);
+    let (provider, source, installation, _) = install_fixture(&app, &temp, &key, &public).await;
+    let newer = tar_bytes("1.10.0", "b");
+    let index = envelope(&key, 2, vec![matching_entry("1.10.0", &newer)]);
+    let id = installation.public_key.as_str();
+
+    let forged = client::fake()
+        .with("source.example/portable/index.json", index.clone())
+        .with(
+            "source.example/portable/artifacts/*",
+            client::response().body(tar_bytes("1.10.0", "forged")),
+        );
+    assert_eq!(check_one(&provider, &installation).await.status, STATUS_AVAILABLE);
+    let refused = review_update(&provider, id).await;
+    assert_eq!(refused.error_code.as_deref(), Some("artifact_changed"));
+    assert!(!temp.path().join("data/staging").join(&refused.public_key).exists());
+    drop(forged);
+
+    // A signed entry says `tar`, but the file is a Slackware package.
+    let package = slackware_bytes();
+    {
+        let _fake = client::fake()
+            .with(
+                "source.example/portable/index.json",
+                envelope(&key, 3, vec![matching_entry("1.11.0", &package)]),
+            )
+            .with("source.example/portable/artifacts/*", client::response().body(package));
+        assert_eq!(check_one(&provider, &installation).await.status, STATUS_AVAILABLE);
+        let refused = review_update(&provider, id).await;
+        assert_eq!(refused.error_code.as_deref(), Some("provider_mismatch"));
+        assert_eq!(row(id).await.version, "1.9.0");
+    }
+    let index = envelope(&key, 4, vec![matching_entry("1.10.0", &newer)]);
+
+    let _fake = client::fake().with("source.example/portable/index.json", index).with(
+        "source.example/portable/artifacts/*",
+        client::response().body(newer.clone()),
+    );
+    assert_eq!(check_one(&provider, &installation).await.status, STATUS_AVAILABLE);
+    // The source can go away between the review and the confirmation.
+    let planned = review_update(&provider, id).await;
+    let source_key = source.public_key.clone();
+    laravel::db::query!("UPDATE sources SET enabled = FALSE WHERE public_key = {source_key}")
+        .update()
+        .await?;
+    let refused = confirm_update(&provider, &planned).await;
+    assert_eq!(refused.error_code.as_deref(), Some("candidate_changed"));
+    assert_eq!(row(id).await.version, "1.9.0");
+    laravel::db::query!("UPDATE sources SET enabled = TRUE WHERE public_key = {source_key}")
+        .update()
+        .await?;
+
+    let planned = review_update(&provider, id).await;
+    let done = confirm_update(&provider, &planned).await;
+    assert_eq!(done.state, "succeeded", "{:?}", done.error_code);
+    let after = row(id).await;
+    assert_eq!((after.state.as_str(), after.version.as_str()), ("installed", "1.10.0"));
+    assert_eq!(after.artifact_pin, sha256_hex(&newer));
+    assert_eq!(check_one(&provider, &after).await.status, STATUS_CURRENT);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_signed_appimage_without_its_own_version_updates(app: Application) -> laravel::Result<()> {
+    let temp = tempdir().unwrap();
+    let _ = app;
+    let data = temp.path().join("data");
+    let provider = AppImageProvider::new(&data, temp.path().join("applications"));
+    let (key, public) = signing(42);
+    let (old, new) = (image_bytes(&temp, "one"), image_bytes(&temp, "two"));
+    {
+        let _fake = client::fake()
+            .with(
+                "source.example/portable/index.json",
+                envelope(&key, 1, vec![image_entry("1.9.0", &old)]),
+            )
+            .with(
+                "source.example/portable/artifacts/*",
+                client::response().body(old.clone()),
+            );
+        let source = create_source(&provider, definition(&public, "https://source.example/portable/")).await;
+        sync_source(&provider, &source).await;
+        let offer = catalog::visible_offers(1, 50).await.unwrap().remove(0);
+        install_offer(&provider, &source, &offer).await;
+    }
+    let installed = Installation::query().first().await?.unwrap();
+    assert_eq!(installed.version, "1.9.0", "the signed list names the version");
+    assert!(installed.native_id.starts_with("local."));
+
+    let id = installed.public_key.clone();
+    let _fake = client::fake()
+        .with(
+            "source.example/portable/index.json",
+            envelope(&key, 2, vec![image_entry("1.10.0", &new)]),
+        )
+        .with(
+            "source.example/portable/artifacts/*",
+            client::response().body(new.clone()),
+        );
+    let before = row(&id).await;
+    let checked = check_one(&provider, &before).await;
+    assert_eq!(checked.status, STATUS_AVAILABLE, "{:?}", checked.reason_code);
+    let planned = review_update(&provider, &id).await;
+
+    let done = confirm_update(&provider, &planned).await;
+    assert_eq!(done.state, "succeeded", "{:?}", done.error_code);
+    let after = row(&id).await;
+    assert_eq!((after.state.as_str(), after.version.as_str()), ("installed", "1.10.0"));
+    assert_eq!(after.native_id, format!("local.{}", &sha256_hex(&new)[..16]));
+    let held = laravel::db::query!("SELECT id FROM installation_slot_reservations")
+        .select()
+        .await?;
+    assert!(held.is_empty());
+    assert_eq!(check_one(&provider, &after).await.status, STATUS_CURRENT);
+
+    // An older manager recorded no version. The list still names the installed file.
+    let mut receipt: app::services::library::Receipt =
+        serde_json::from_str(after.receipt_json.as_deref().unwrap()).unwrap();
+    receipt.identity.version = "unknown".to_owned();
+    let digest = app::services::library::replace_receipt_in(&data.join("apps").join(&id), &receipt).unwrap();
+    let json = String::from_utf8(app::services::library::receipt_bytes(&receipt).unwrap()).unwrap();
+    laravel::db::query!(
+        "UPDATE installations SET version = 'unknown', receipt_json = {json}, receipt_digest = {digest} WHERE public_key = {id}"
+    )
+    .update()
+    .await?;
+    assert_eq!(check_one(&provider, &row(&id).await).await.status, STATUS_CURRENT);
+    Ok(())
+}
+
+/// Try to install this file as a separate app.
+async fn install_copy(provider: &AppImageProvider, temp: &tempfile::TempDir, bytes: &[u8]) -> Operation {
+    let file = temp.path().join("same.AppImage");
+    fs::write(&file, bytes).unwrap();
+    let batch = app::services::intake::accept_paths(&Default::default(), &temp.path().join("data"), vec![file])
+        .await
+        .unwrap();
+    let item = &batch.items[0];
+    let intent = Intent {
+        marker: "install".to_owned(),
+        intake_key: Some(item.intake_key.clone()),
+        source_name: Some(item.safe_name.clone()),
+        source_sha256: Some(item.sha256.clone()),
+        installation_key: Some(generate_key()),
+        ..Intent::default()
+    };
+    let operation = operations::submit(&generate_key(), KIND_INSTALL, "Clock", intent)
+        .await
+        .unwrap();
+    operations::run_until_idle(provider, 8).await.unwrap();
+    find_op(&operation.public_key).await
+}
+
+/// The new file of an interrupted update cannot become a second app meanwhile.
+#[laravel::test]
+async fn an_interrupted_update_keeps_its_new_file_reserved(_app: Application) -> laravel::Result<()> {
+    let temp = tempdir().unwrap();
+    let data = temp.path().join("data");
+    let provider = AppImageProvider::new(&data, temp.path().join("applications"));
+    let (key, public) = signing(43);
+    let first = image_bytes(&temp, "first");
+    let source = {
+        let _fake = client::fake()
+            .with(
+                "source.example/portable/index.json",
+                envelope(&key, 1, vec![image_entry("1.0.0", &first)]),
+            )
+            .with("source.example/portable/artifacts/*", client::response().body(first));
+        let source = create_source(&provider, definition(&public, "https://source.example/portable/")).await;
+        sync_source(&provider, &source).await;
+        source
+    };
+    let offer = catalog::visible_offers(1, 50).await.unwrap().remove(0);
+    let first = image_bytes(&temp, "first");
+    {
+        let _fake = client::fake().with("source.example/portable/artifacts/*", client::response().body(first));
+        install_offer(&provider, &source, &offer).await;
+    }
+    let id = Installation::query().first().await?.unwrap().public_key;
+
+    for (round, stop) in Stop::ALL.into_iter().enumerate() {
+        let before = row(&id).await;
+        let (version, sequence) = (format!("1.{}.0", round + 1), round as u64 + 2);
+        let new = image_bytes(&temp, &version);
+        let _fake = client::fake()
+            .with(
+                "source.example/portable/index.json",
+                envelope(&key, sequence, vec![image_entry(&version, &new)]),
+            )
+            .with(
+                "source.example/portable/artifacts/*",
+                client::response().body(new.clone()),
+            );
+        assert_eq!(check_one(&provider, &before).await.status, STATUS_AVAILABLE);
+        let planned = review_update(&provider, &id).await;
+        let digest = planned.plan_digest.clone().unwrap();
+        operations::confirm(&planned.public_key, planned.revision, &digest, &[])
+            .await
+            .unwrap();
+        Stopping::run(AppImageProvider::new(&data, temp.path().join("applications")), stop).await;
+        operations::recover_pending(Some(&data)).await.unwrap();
+
+        let second = install_copy(&provider, &temp, &new).await;
+        assert_eq!(second.error_code.as_deref(), Some("already_installed"), "{stop:?}");
+
+        let interrupted = find_op(&planned.public_key).await;
+        if interrupted.state == "needs_repair" {
+            operations::reconcile(&interrupted.public_key, interrupted.revision)
+                .await
+                .unwrap();
+        }
+        operations::run_until_idle(&provider, 8).await.unwrap();
+        let after = row(&id).await;
+        let slot = format!("local.{}", &sha256_hex(&new)[..16]);
+        assert_eq!(after.state, "installed", "{stop:?}");
+        assert_eq!(after.native_id == slot, stop.swapped(), "{stop:?}");
+        assert_eq!(after.ownership_key == before.ownership_key, !stop.swapped(), "{stop:?}");
+        let held = laravel::db::query!("SELECT id FROM installation_slot_reservations")
+            .select()
+            .await?;
+        assert!(held.is_empty(), "{stop:?}");
+    }
     Ok(())
 }

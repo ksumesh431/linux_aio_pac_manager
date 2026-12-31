@@ -23,7 +23,42 @@ pub struct UpdateRequest {
     pub operation_key: String,
     pub installation: Installation,
     pub receipt: Receipt,
-    pub candidate: InstallationUpdate,
+    /// The result of the latest check, for an app with an update source.
+    pub candidate: Option<InstallationUpdate>,
+    /// The file the user chose instead.
+    pub file: Option<ChosenFile>,
+}
+
+/// A local file the user chose for one installed app. Still only staged.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChosenFile {
+    pub intake_key: String,
+    pub provider: String,
+    pub name: String,
+    pub sha256: String,
+}
+
+/// The new version of an app that is one file.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FileUpdate {
+    pub intake_key: String,
+    pub name: String,
+    pub sha256: String,
+    pub version: String,
+    pub entry: String,
+    pub wrapper: Option<String>,
+    pub inventory_digest: String,
+    pub bytes: u64,
+}
+
+/// Who the app is after the update, when its ID can depend on the file.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateIdentity {
+    pub native_id: String,
+    pub app_key: String,
+    pub ownership_key: String,
 }
 
 /// What the provider adds to the review.
@@ -36,6 +71,10 @@ pub struct UpdateDetails {
     pub disk_bytes: Option<u64>,
     pub required_acknowledgements: Vec<String>,
     pub warnings: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file: Option<FileUpdate>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub identity: Option<UpdateIdentity>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -60,6 +99,9 @@ pub struct UpdatePlan {
     pub details: UpdateDetails,
     pub effects: Vec<String>,
     pub warnings: Vec<String>,
+    /// The user chose a file, so there is no check result to compare with.
+    #[serde(default)]
+    pub from_file: bool,
 }
 
 /// The facts of the new version, read back from the provider.
@@ -132,25 +174,28 @@ pub(crate) async fn plan<P: OperationProvider>(
         return Err(refuse("changed", "the installation changed; reload it"));
     }
     let receipt = stored_receipt(&installation).map_err(|code| refuse(code, "the installation receipt is damaged"))?;
-    let candidate = current_candidate(&installation, intent.candidate_digest.as_deref())
-        .await
-        .map_err(|error| ("database".to_owned(), error.to_string()))?
-        .ok_or_else(|| refuse("candidate_changed", "check for updates again before updating"))?;
-    let (Some(candidate_version), Some(candidate_pin), Some(candidate_digest)) = (
-        candidate.candidate_version.clone(),
-        candidate.artifact_pin.clone(),
-        candidate.decision_digest.clone(),
-    ) else {
-        return Err(refuse("candidate_changed", "check for updates again before updating"));
+    let file = chosen_file(intent);
+    let candidate = if file.is_some() {
+        None
+    } else {
+        let candidate = current_candidate(&installation, intent.candidate_digest.as_deref())
+            .await
+            .map_err(database)?
+            .ok_or_else(|| refuse("candidate_changed", "check for updates again before updating"))?;
+        Some(candidate)
     };
     let request = UpdateRequest {
         operation_key: operation_key.to_owned(),
         installation,
         receipt,
         candidate,
+        file,
     };
     let details = provider.plan_update(&request).await.map_err(|failure| match failure {
-        Failure::Known(code) | Failure::Unknown(code) => (code.clone(), code),
+        Failure::Known(code) | Failure::Unknown(code) => {
+            let message = explain(&code).to_owned();
+            (code, message)
+        }
     })?;
     let UpdateRequest {
         installation,
@@ -158,6 +203,22 @@ pub(crate) async fn plan<P: OperationProvider>(
         candidate,
         ..
     } = request;
+    let target = match (&candidate, &details.file) {
+        (Some(row), _) => (
+            row.candidate_version.clone(),
+            row.artifact_pin.clone(),
+            row.decision_digest.clone(),
+        ),
+        (None, Some(file)) => (
+            Some(file.version.clone()),
+            Some(file.sha256.clone()),
+            Some(sha256_hex(format!("update-file-v1\0{}", file.sha256))),
+        ),
+        (None, None) => (None, None, None),
+    };
+    let (Some(candidate_version), Some(candidate_pin), Some(candidate_digest)) = target else {
+        return Err(refuse("candidate_changed", "check for updates again before updating"));
+    };
     Ok(UpdatePlan {
         effects: vec![
             format!(
@@ -175,9 +236,13 @@ pub(crate) async fn plan<P: OperationProvider>(
         display_name: installation.display_name,
         provider: installation.provider,
         profile: installation.profile,
-        source_label: receipt.origin.label,
-        source_revision: candidate.source_revision,
-        offer_key: candidate.offer_key,
+        source_label: details
+            .file
+            .as_ref()
+            .map_or(receipt.origin.label, |file| file.name.clone()),
+        source_revision: candidate.as_ref().and_then(|row| row.source_revision),
+        offer_key: candidate.as_ref().and_then(|row| row.offer_key.clone()),
+        from_file: candidate.is_none(),
         current_version: installation.version,
         candidate_version,
         current_pin: installation.artifact_pin,
@@ -224,10 +289,7 @@ pub(crate) async fn apply<P: OperationProvider>(
     ) else {
         return fail(operation, "changed").await;
     };
-    if current_candidate(&installation, Some(&update.candidate_digest))
-        .await?
-        .is_none()
-    {
+    if !still_offered(&installation, update).await? {
         return fail(operation, "candidate_changed").await;
     }
     if !run.mark(&installation).await? {
@@ -248,10 +310,7 @@ pub(crate) async fn apply<P: OperationProvider>(
         UpdateObservation::Unavailable(code) => return run.undo(STATE_FAILED, Some(code)).await,
         _ => return run.undo(STATE_FAILED, Some("changed")).await,
     }
-    if current_candidate(&installation, Some(&update.candidate_digest))
-        .await?
-        .is_none()
-    {
+    if !still_offered(&installation, update).await? {
         return run.undo(STATE_FAILED, Some("candidate_changed")).await;
     }
 
@@ -286,7 +345,13 @@ pub(crate) async fn reconcile<P: OperationProvider>(
         paths: &paths,
     };
     // Something else, such as a restored backup, already took the row back.
-    if !run.row().await?.is_some_and(|row| row.state == "updating") {
+    let row = run.row().await?;
+    if !row.as_ref().is_some_and(|row| row.state == "updating") {
+        // Put back the version the row describes, so Check finds it.
+        let _ = match row.and_then(|row| row.receipt_digest) {
+            Some(digest) if digest == update.receipt_digest => provider.discard_update(update).await,
+            _ => provider.retire_update(update).await,
+        };
         return fail(operation, "interrupted_update").await;
     }
     match recorded_step(operation) {
@@ -295,7 +360,10 @@ pub(crate) async fn reconcile<P: OperationProvider>(
         Some(Step::Committed) => match provider.observe_update(update).await {
             UpdateObservation::New(_) => run.finish().await,
             UpdateObservation::Unavailable(code) => run.needs_repair("reconcile_unresolved", code).await,
-            UpdateObservation::Changed(code) => run.release(code).await,
+            UpdateObservation::Changed(code) => {
+                let _ = provider.retire_update(update).await;
+                run.release(code).await
+            }
             UpdateObservation::Old => run.release("changed_outside").await,
         },
     }
@@ -344,11 +412,31 @@ impl<P: OperationProvider> Run<'_, P> {
             .update()
             .await?;
             if updated > 0 {
+                self.reserve(installation).await?;
                 self.step(Step::Marked, json!({ "beforeReceipt": before })).await?;
             }
             Ok::<bool, laravel::Error>(updated > 0)
         })
         .await?)
+    }
+
+    /// Hold the app's next slot, so nothing else can take it before the update ends.
+    async fn reserve(&self, installation: &Installation) -> laravel::Result<()> {
+        let Some(identity) = &self.update.details.identity else {
+            return Ok(());
+        };
+        let slot = &identity.ownership_key;
+        if *slot == installation.ownership_key {
+            return Ok(());
+        }
+        let (key, operation) = (&installation.public_key, &self.operation.public_key);
+        db::query!(
+            "INSERT INTO installation_slot_reservations (ownership_key, installation_key, operation_key, created_at, updated_at)
+             VALUES ({slot}, {key}, {operation}, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+        )
+        .insert()
+        .await?;
+        Ok(())
     }
 
     /// Write the receipt file first and the row second. The old receipt stays
@@ -366,6 +454,15 @@ impl<P: OperationProvider> Run<'_, P> {
         receipt.locator = copy.locator.clone();
         receipt.inventory_digest.clone_from(&copy.inventory_digest);
         receipt.exports.clone_from(&copy.exports);
+        let identity = self.update.details.identity.clone().unwrap_or_else(|| UpdateIdentity {
+            native_id: row.native_id.clone(),
+            app_key: row.app_key.clone(),
+            ownership_key: row.ownership_key.clone(),
+        });
+        receipt.identity.native_id.clone_from(&identity.native_id);
+        let label = &self.update.source_label;
+        receipt.origin.label.clone_from(label);
+        let (native_id, app_key, slot) = (&identity.native_id, &identity.app_key, &identity.ownership_key);
         let bytes = receipt_bytes(&receipt).map_err(|error| error.to_string())?;
         let digest = sha256_hex(&bytes);
         if !self.receipt_on_disk_is(&digest) {
@@ -382,7 +479,8 @@ impl<P: OperationProvider> Run<'_, P> {
             let updated = db::query!(
                 "UPDATE installations SET version = {version}, artifact_pin = {pin}, locator_json = {locator_json},
                  receipt_json = {receipt_json}, receipt_digest = {digest}, update_binding_json = {binding},
-                 source_revision = {source_revision}, revision = revision + 1, updated_at = CURRENT_TIMESTAMP
+                 source_revision = {source_revision}, native_id = {native_id}, app_key = {app_key},
+                 ownership_key = {slot}, origin_json = json_set(origin_json, '$.label', {label}), revision = revision + 1, updated_at = CURRENT_TIMESTAMP
                  WHERE public_key = {key} AND state = 'updating'"
             )
             .update()
@@ -469,6 +567,10 @@ impl<P: OperationProvider> Run<'_, P> {
 
     async fn end(&self, state: &str, code: Option<&str>, progress: Option<i64>) -> laravel::Result<()> {
         let operation = operations::load(&self.operation.public_key).await.map_err(database)?;
+        let key = &operation.public_key;
+        db::query!("DELETE FROM installation_slot_reservations WHERE operation_key = {key}")
+            .delete()
+            .await?;
         let checkpoint = json!({ "failure": code });
         operations::finish_now(&operation, state, code, progress, &checkpoint).await
     }
@@ -528,6 +630,45 @@ impl<P: OperationProvider> Run<'_, P> {
     async fn needs_repair(&self, event: &str, reason: &str) -> Result<(), OperationError> {
         repair(self.operation, event, reason).await
     }
+}
+
+/// Why an update cannot start, for the activity page.
+fn explain(code: &str) -> &str {
+    match code {
+        "no_verified_update_path" => {
+            "this file does not say which app or version it is, so the manager cannot tell that it is newer; \
+             the installed app was not changed, and you can install the file as a separate app"
+        }
+        "different_app" => "this file is a different app; the installed app was not changed",
+        "different_format" => "choose a file of the same type as the installed app",
+        "not_newer" => "this file is not newer than the installed version",
+        "signed_source_required" => "this app is updated from its signed source; use Check for updates",
+        "main_file_missing" => "the new version has no clear program to start; the installed app was not changed",
+        "check_app_first" => "the installed app changed; run Check on the Installed page first",
+        "candidate_changed" => "check for updates again before updating",
+        "already_installed" => "this version is already installed as a separate app; remove one of them first",
+        "in_use" => "close the app first",
+        "provider_mismatch" => "the downloaded file is not the type its source announced; nothing was changed",
+        other => other,
+    }
+}
+
+/// The file the user chose for this app, if the request names one.
+fn chosen_file(intent: &Intent) -> Option<ChosenFile> {
+    Some(ChosenFile {
+        intake_key: intent.intake_key.clone()?,
+        provider: intent.provider.clone()?,
+        name: intent.source_name.clone()?,
+        sha256: intent.source_sha256.clone()?,
+    })
+}
+
+/// A chosen file is compared by its digest while it is prepared.
+async fn still_offered(installation: &Installation, update: &UpdatePlan) -> Result<bool, laravel::Error> {
+    Ok(update.from_file
+        || current_candidate(installation, Some(&update.candidate_digest))
+            .await?
+            .is_some())
 }
 
 /// The candidate of the latest check, only while it is fresh and unchanged.

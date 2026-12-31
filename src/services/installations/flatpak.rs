@@ -706,6 +706,8 @@ pub(super) mod update {
                     format!("{verb}: {} ({})", step.reference, flatpak_version(&step.commit))
                 })
                 .collect(),
+            file: None,
+            identity: None,
             download_bytes: Some(update.download_size),
             disk_bytes: Some(update.installed_size),
             required_acknowledgements: if update.added_permissions.is_empty() {
@@ -752,7 +754,10 @@ pub(super) mod update {
         require_closed(&app.reference)?;
         let update = flatpak::resolve_update(&app.origin, &app.reference)
             .map_err(known)?
-            .filter(|update| Some(&update.commit) == request.candidate.artifact_pin.as_ref())
+            .filter(|update| {
+                let checked = request.candidate.as_ref();
+                Some(&update.commit) == checked.and_then(|row| row.artifact_pin.as_ref())
+            })
             .ok_or_else(|| outside::known("candidate_changed"))?;
         Ok(details(&update))
     }

@@ -10,7 +10,6 @@ use crate::services::operations::{
     Failure, Intent, KIND_CHECK, KIND_INSTALL, KIND_REMOVE, Observation, OperationProvider, Plan,
 };
 use crate::services::packages::appimage::{self, AppImageError};
-#[cfg(feature = "flatpak")]
 use crate::services::update_operation::{UpdateDetails, UpdateObservation, UpdatePlan, UpdateRequest};
 use laravel::db;
 use laravel::model::create;
@@ -31,6 +30,7 @@ mod outside;
 mod own_files;
 mod pacman;
 mod portable;
+mod portable_update;
 mod recipe;
 mod rpm;
 mod slackware;
@@ -838,45 +838,64 @@ impl OperationProvider for AppImageProvider {
         Ok(())
     }
 
-    #[cfg(feature = "flatpak")]
     async fn plan_update(&self, request: &UpdateRequest) -> Result<UpdateDetails, Failure> {
-        require_update_provider(&request.installation.provider)?;
-        flatpak::update::plan(request).await
-    }
-
-    #[cfg(feature = "flatpak")]
-    async fn prepare_update(&self, plan: &UpdatePlan) -> Result<(), Failure> {
-        require_update_provider(&plan.provider)?;
-        flatpak::update::prepare(plan).await
-    }
-
-    #[cfg(feature = "flatpak")]
-    async fn apply_update(&self, plan: &UpdatePlan) -> Result<(), Failure> {
-        require_update_provider(&plan.provider)?;
-        flatpak::update::apply(plan).await
-    }
-
-    #[cfg(feature = "flatpak")]
-    async fn observe_update(&self, plan: &UpdatePlan) -> UpdateObservation {
-        if require_update_provider(&plan.provider).is_err() {
-            return UpdateObservation::Unavailable("provider_not_wired");
+        match request.installation.provider.as_str() {
+            PROVIDER | TAR_PROVIDER => portable_update::plan(&self.paths, request).await,
+            #[cfg(feature = "flatpak")]
+            FLATPAK_PROVIDER => flatpak::update::plan(request).await,
+            _ => Err(not_wired()),
         }
-        flatpak::update::observe(plan).await
     }
 
-    /// Flatpak keeps what it downloaded and uses it for the next update.
-    #[cfg(feature = "flatpak")]
+    async fn prepare_update(&self, plan: &UpdatePlan) -> Result<(), Failure> {
+        match plan.provider.as_str() {
+            PROVIDER | TAR_PROVIDER => portable_update::prepare(&self.paths, plan).await,
+            #[cfg(feature = "flatpak")]
+            FLATPAK_PROVIDER => flatpak::update::prepare(plan).await,
+            _ => Err(not_wired()),
+        }
+    }
+
+    async fn apply_update(&self, plan: &UpdatePlan) -> Result<(), Failure> {
+        match plan.provider.as_str() {
+            PROVIDER | TAR_PROVIDER => portable_update::apply(&self.paths, plan).await,
+            #[cfg(feature = "flatpak")]
+            FLATPAK_PROVIDER => flatpak::update::apply(plan).await,
+            _ => Err(not_wired()),
+        }
+    }
+
+    async fn observe_update(&self, plan: &UpdatePlan) -> UpdateObservation {
+        match plan.provider.as_str() {
+            PROVIDER | TAR_PROVIDER => portable_update::observe(&self.paths, plan).await,
+            #[cfg(feature = "flatpak")]
+            FLATPAK_PROVIDER => flatpak::update::observe(plan).await,
+            _ => UpdateObservation::Unavailable("provider_not_wired"),
+        }
+    }
+
     async fn discard_update(&self, plan: &UpdatePlan) -> Result<(), Failure> {
-        require_update_provider(&plan.provider)
+        match plan.provider.as_str() {
+            PROVIDER | TAR_PROVIDER => portable_update::discard(&self.paths, plan).await,
+            // Flatpak keeps what it downloaded and uses it for the next update.
+            #[cfg(feature = "flatpak")]
+            FLATPAK_PROVIDER => Ok(()),
+            _ => Err(not_wired()),
+        }
     }
 
-    #[cfg(feature = "flatpak")]
     async fn retire_update(&self, plan: &UpdatePlan) -> Result<(), Failure> {
-        require_update_provider(&plan.provider)?;
-        // Only disk space is at stake, so a failure must not block the updated app.
-        // The next update or removal frees it.
-        let _ = crate::services::packages::flatpak::free_old_versions();
-        Ok(())
+        match plan.provider.as_str() {
+            PROVIDER | TAR_PROVIDER => portable_update::retire(&self.paths, plan).await,
+            #[cfg(feature = "flatpak")]
+            FLATPAK_PROVIDER => {
+                // Only disk space is at stake, so a failure must not block the updated app.
+                // The next update or removal frees it.
+                let _ = crate::services::packages::flatpak::free_old_versions();
+                Ok(())
+            }
+            _ => Err(not_wired()),
+        }
     }
 
     fn workspace(&self) -> Option<&Path> {
@@ -888,12 +907,13 @@ impl OperationProvider for AppImageProvider {
     }
 }
 
-#[cfg(feature = "flatpak")]
-fn require_update_provider(provider: &str) -> Result<(), Failure> {
-    if provider == FLATPAK_PROVIDER {
-        return Ok(());
-    }
-    Err(Failure::Known("provider_not_wired".to_owned()))
+/// Formats this build can update.
+pub fn can_update(provider: &str) -> bool {
+    matches!(provider, PROVIDER | TAR_PROVIDER) || (cfg!(feature = "flatpak") && provider == FLATPAK_PROVIDER)
+}
+
+fn not_wired() -> Failure {
+    Failure::Known("provider_not_wired".to_owned())
 }
 
 async fn publish_export(applications: &Path, name: &str, bytes: &[u8]) -> Result<(), Failure> {

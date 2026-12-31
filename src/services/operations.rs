@@ -781,10 +781,14 @@ pub async fn recover_pending(workspace: Option<&Path>) -> Result<(), OperationEr
 }
 
 fn has_offer_staging(operation: &Operation) -> bool {
-    operation.kind == KIND_INSTALL
-        && serde_json::from_str::<Intent>(&operation.intent_json).is_ok_and(|intent| {
-            intent.offer_key.is_some() && intent.intake_key.is_none() && intent.flatpak_ref.is_none()
-        })
+    let Ok(intent) = serde_json::from_str::<Intent>(&operation.intent_json) else {
+        return false;
+    };
+    match operation.kind.as_str() {
+        KIND_INSTALL => intent.offer_key.is_some() && intent.intake_key.is_none() && intent.flatpak_ref.is_none(),
+        KIND_UPDATE => intent.intake_key.is_none(),
+        _ => false,
+    }
 }
 
 async fn discard_offer_staging(workspace: &Path, operation: &Operation) {
@@ -850,7 +854,7 @@ async fn recover_terminal_offer_staging(workspace: &Path) -> Result<(), Operatio
     let mut last_id = 0;
     loop {
         let rows = Operation::query()
-            .filter(Operation::kind.eq(KIND_INSTALL))
+            .filter(Operation::kind.is_in([KIND_INSTALL, KIND_UPDATE].map(str::to_owned).to_vec()))
             .filter(
                 Operation::state.is_in(
                     [STATE_SUCCEEDED, STATE_FAILED, STATE_CANCELLED]

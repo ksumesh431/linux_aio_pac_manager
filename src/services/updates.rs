@@ -1004,6 +1004,9 @@ pub(crate) fn binding_after_update(
 ) -> Option<String> {
     let mut binding = parse_binding(installation.update_binding_json.as_deref()?)?;
     binding.artifact_pin.clone_from(&plan.candidate_pin);
+    if let Some(identity) = &plan.details.identity {
+        binding.installed_native_id.clone_from(&identity.native_id);
+    }
     binding.offer_key.clone_from(&plan.offer_key);
     if let Some(revision) = plan.source_revision {
         binding.source_revision = revision;
@@ -1480,8 +1483,7 @@ pub fn view_for(installation: &Installation, row: Option<&InstallationUpdate>, s
             }
         }
     }
-    let can_plan = cfg!(feature = "flatpak")
-        && installation.provider == installations::FLATPAK_PROVIDER
+    let can_plan = installations::can_update(&installation.provider)
         && installation.state == "installed"
         && status == STATUS_AVAILABLE
         && freshness == FRESHNESS_FRESH
